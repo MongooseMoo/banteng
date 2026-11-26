@@ -231,11 +231,12 @@ public final class DurableTaskCodec {
 
     handlerGroups.sort(
         java.util.Comparator.comparingInt(ImportedHandlerGroup::baseDepth).reversed());
+    int[] operandDepths = translatedDepths(consumed);
     List<VmSnapshot.HandlerState> handlers =
         handlerGroups.stream()
             .flatMap(
                 group -> {
-                  int operandDepth = translatedDepth(consumed, group.baseDepth());
+                  int operandDepth = operandDepths[group.baseDepth()];
                   return group.handlers().stream()
                       .map(
                           handler ->
@@ -263,13 +264,14 @@ public final class DurableTaskCodec {
     List<VmSnapshot.IndexState> indices = new ArrayList<>();
     for (ToastV17ProgramModel.StructuralStackEntry entry : shape.entriesBaseToTop()) {
       if (entry instanceof ToastV17ProgramModel.IndexContext index) {
-        indices.addFirst(new VmSnapshot.IndexState(
+        indices.add(new VmSnapshot.IndexState(
             baseToTop.get(index.baseDepth()).value().orElseThrow(),
             index.keyDepth().isPresent()
                 ? baseToTop.get(index.keyDepth().getAsInt()).value() : Optional.empty(),
-            translatedDepth(consumed, index.baseDepth()) + 1));
+            operandDepths[index.baseDepth()] + 1));
       }
     }
+    Collections.reverse(indices);
     return new ImportedActivationStack(ordinary, handlers, finalizers, loops, indices);
   }
 
@@ -492,12 +494,10 @@ public final class DurableTaskCodec {
     return baseToTop.get(depth);
   }
 
-  private static int translatedDepth(boolean[] consumed, int rawDepth) {
-    int result = 0;
-    for (int depth = 0; depth < rawDepth; depth++) {
-      if (!consumed[depth]) {
-        result++;
-      }
+  private static int[] translatedDepths(boolean[] consumed) {
+    int[] result = new int[consumed.length + 1];
+    for (int depth = 0; depth < consumed.length; depth++) {
+      result[depth + 1] = result[depth] + (consumed[depth] ? 0 : 1);
     }
     return result;
   }
@@ -712,8 +712,9 @@ public final class DurableTaskCodec {
     groups.sort(
         java.util.Comparator.comparingInt(ImportedHandlerGroup::baseDepth).reversed());
     int actualIndex = 0;
+    int[] operandDepths = translatedDepths(structural);
     for (ImportedHandlerGroup group : groups) {
-      int operandDepth = translatedDepth(structural, group.baseDepth());
+      int operandDepth = operandDepths[group.baseDepth()];
       for (ImportedHandler expected : group.handlers()) {
         if (actualIndex >= actualHandlers.size()) {
           throw new IllegalStateException("missing Banteng handler state");

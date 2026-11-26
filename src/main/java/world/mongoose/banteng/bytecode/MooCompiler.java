@@ -265,8 +265,9 @@ public final class MooCompiler {
               ? OptionalInt.of(1)
               : OptionalInt.of(instructions.get(firstImplicitInstruction - 1).sourceLine()));
     }
-    List<String> names = new ArrayList<>(LayoutCompiler.variableNames(program));
-    List<String> spellings = new ArrayList<>(LayoutCompiler.variableSpellings(program));
+    LayoutCompiler.Variables variables = LayoutCompiler.variables(program);
+    List<String> names = new ArrayList<>(variables.names());
+    List<String> spellings = new ArrayList<>(variables.spellings());
     collectTemporaryNames(instructions, forkVectors, names);
     spellings.addAll(names.subList(spellings.size(), names.size()));
     return slotProgram(new BytecodeProgram(instructions, forkVectors, MooUnparser.unparse(program)), names, spellings);
@@ -303,11 +304,11 @@ public final class MooCompiler {
           spec.catchTarget(), spec.catchVariable(), spec.catchesAny(), spec.caughtErrors(),
           spec.structuredCatchBinding(), spec.finallyTarget(), spec.endTarget(),
           spec.catchVariable().map(names::indexOf).orElse(-1), spec.dynamicErrors()));
+      int slot = local ? names.indexOf(instruction.text().orElseThrow()
+          .toLowerCase(java.util.Locale.ROOT)) : -1;
       code.add(new Instruction(opcode,
-          local ? java.util.OptionalLong.of(names.indexOf(instruction.text().orElseThrow()
-              .toLowerCase(java.util.Locale.ROOT))) : instruction.operand(),
-          opcode == Opcode.LOAD_LOCAL ? Optional.of(spellings.get(names.indexOf(
-              instruction.text().orElseThrow().toLowerCase(java.util.Locale.ROOT))))
+          local ? java.util.OptionalLong.of(slot) : instruction.operand(),
+          opcode == Opcode.LOAD_LOCAL ? Optional.of(spellings.get(slot))
               : local ? Optional.empty() : instruction.text(), handler, instruction.sourceLine(),
           instruction.astPath(), local ? Math.toIntExact(instruction.operand().orElse(0)) : 0,
           destinations));
@@ -320,9 +321,12 @@ public final class MooCompiler {
   /** Toast's reverse basic-block pass: only definite replacement/end makes a read clearable. */
   private static void clearLastReads(List<Instruction> code) {
     java.util.SortedSet<Integer> boundaries = new java.util.TreeSet<>();
+    java.util.BitSet insideHandler = new java.util.BitSet(code.size());
+    int protectedUntil = 0;
     boundaries.add(0);
     boundaries.add(code.size());
     for (int index = 0; index < code.size(); index++) {
+      if (index < protectedUntil) insideHandler.set(index);
       Instruction instruction = code.get(index);
       switch (instruction.opcode()) {
         case JUMP, JUMP_IF_FALSE, JUMP_IF_TRUE, ITERATE, ITERATE_RANGE -> {
@@ -332,6 +336,10 @@ public final class MooCompiler {
         case ENTER_HANDLER -> {
           boundaries.add(index); boundaries.add(index + 1);
           HandlerSpec handler = instruction.handler().orElseThrow();
+          int protectedEnd =
+              handler.finallyTarget() >= 0 ? handler.finallyTarget() : handler.endTarget();
+          if (handler.catchTarget() >= 0) protectedEnd = Math.min(protectedEnd, handler.catchTarget());
+          protectedUntil = Math.max(protectedUntil, protectedEnd);
           if (handler.catchTarget() >= 0) boundaries.add(handler.catchTarget());
           if (handler.finallyTarget() >= 0) boundaries.add(handler.finallyTarget());
           boundaries.add(handler.endTarget());
@@ -360,8 +368,8 @@ public final class MooCompiler {
           default -> 0;
         };
         switch (instruction.opcode()) {
-          case RETURN -> { if (!insideHandler(code, index)) unused.set(0, 32); }
-          case STORE_LOCAL -> { if (slot < 32 && !insideHandler(code, index)) unused.set(slot); }
+          case RETURN -> { if (!insideHandler.get(index)) unused.set(0, 32); }
+          case STORE_LOCAL -> { if (slot < 32 && !insideHandler.get(index)) unused.set(slot); }
           case LOAD_LOCAL -> {
             if (slot < 32 && unused.get(slot)) {
               unused.clear(slot);
@@ -381,19 +389,6 @@ public final class MooCompiler {
         }
       }
     }
-  }
-
-  private static boolean insideHandler(List<Instruction> code, int index) {
-    for (int earlier = 0; earlier < index; earlier++) {
-      Instruction instruction = code.get(earlier);
-      if (instruction.opcode() == Opcode.ENTER_HANDLER) {
-        HandlerSpec handler = instruction.handler().orElseThrow();
-        int protectedEnd = handler.finallyTarget() >= 0 ? handler.finallyTarget() : handler.endTarget();
-        if (handler.catchTarget() >= 0) protectedEnd = Math.min(protectedEnd, handler.catchTarget());
-        if (index < protectedEnd) return true;
-      }
-    }
-    return false;
   }
 
   private AstPath callPath(Ast.Expression call) {
