@@ -14,7 +14,8 @@ import org.jspecify.annotations.Nullable;
  * group nested inside it must have branches of one length. Java accepts bounded variable-width
  * lookbehinds and rejects every backreference inside one, so this pass rejects what PCRE2 rejects
  * and rewrites each fixed-length backreference inside a lookbehind into an equivalent fixed-width
- * lookahead that Java accepts. The returned source is still PCRE syntax.
+ * lookahead that Java accepts. It also drops (?#...) comments. The returned source is still PCRE
+ * syntax.
  */
 final class PcreLookbehind {
   private static final int VARIABLE = -1;
@@ -57,13 +58,37 @@ final class PcreLookbehind {
 
   private int sequence() {
     int length = 0;
+    skipComments();
     while (position < source.length() && !peek('|') && !peek(')')) {
       length = add(length, quantified(item()));
+      skipComments();
     }
     return length;
   }
 
+  /**
+   * Drops (?#...) comments, which PCRE2 10.42 removes while parsing and Java does not accept. A
+   * quantifier after a comment still applies to the item before it, and a digit after one starts
+   * a new literal rather than extending a preceding escape such as \1 or \01, so such a digit is
+   * written as a hexadecimal escape.
+   */
+  private void skipComments() {
+    boolean skipped = false;
+    while (source.startsWith("(?#", position)) {
+      int end = source.indexOf(')', position + 3);
+      if (end < 0) {
+        throw new PatternSyntaxException("missing ) after (?# comment", source, position);
+      }
+      position = end + 1;
+      skipped = true;
+    }
+    if (skipped && position < source.length() && isDigit(source.charAt(position))) {
+      output.append("\\x3");
+    }
+  }
+
   private int quantified(int length) {
+    skipComments();
     if (position >= source.length()) {
       return length;
     }
@@ -303,7 +328,7 @@ final class PcreLookbehind {
   }
 
   private int group() {
-    if (source.startsWith("(*", position) || source.startsWith("(?#", position)) {
+    if (source.startsWith("(*", position)) {
       skipPastClose();
       return 0;
     }
