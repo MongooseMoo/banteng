@@ -205,7 +205,8 @@ final class JsonCodec {
         || endsWith(value, "|int")
         || endsWith(value, "|float")
         || endsWith(value, "|err")
-        || endsWith(value, "|str");
+        || endsWith(value, "|str")
+        || endsWith(value, "|bool");
   }
 
   private static boolean endsWith(byte[] value, String suffix) {
@@ -457,6 +458,9 @@ final class JsonCodec {
       }
       if (endsWith(value, "|str")) {
         return StringValue.of(prefix(value, 4));
+      }
+      if (endsWith(value, "|bool")) {
+        return BooleanValue.of(prefix(value, 5).equals("true"));
       }
       return string;
     }
