@@ -1859,15 +1859,138 @@ final class BuiltinCatalogTest {
               ));
       assertEquals(List.of(2L), transaction.players());
       assertEquals(
-          Optional.of(new IntegerValue(0)),
-          value(invoke(
+          Optional.of(ErrorValue.E_PERM),
+          error(invoke(
+                  catalog,
+                  spec,
+                  List.of(new ObjectValue(2), new IntegerValue(0)),
+                  transaction,
+                  2)
+              ));
+      assertEquals(
+          Optional.of(ErrorValue.E_INVARG),
+          error(invoke(
+                  catalog,
+                  spec,
+                  List.of(new ObjectValue(99), new IntegerValue(0)),
+                  transaction,
+                  2)
+              ));
+      assertEquals(List.of(2L), transaction.players());
+      assertEquals(
+          new BuiltinResult.BootPlayer(2),
+          invoke(
                   catalog,
                   spec,
                   List.of(new ObjectValue(2), new ListValue(List.of())),
                   transaction,
-                  1)
-              ));
+                  1));
       assertEquals(List.of(), transaction.players());
+    }
+  }
+
+  @Test
+  void twoArgumentAtanRaisesFloatWhenANonzeroYUnderflowsToZero() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec atan = catalog.spec("atan").orElseThrow();
+    BuiltinSpec atan2 = catalog.spec("atan2").orElseThrow();
+    try (WorldTxn transaction = world().begin()) {
+      for (List<MooValue> underflow :
+          List.of(
+              List.<MooValue>of(new FloatValue(1e-300), new FloatValue(1e300)),
+              List.<MooValue>of(new FloatValue(-1e-300), new FloatValue(1e300)),
+              List.<MooValue>of(new FloatValue(1.0E-310), new FloatValue(3e300)))) {
+        assertEquals(
+            Optional.of(ErrorValue.E_FLOAT), error(invoke(catalog, atan, underflow, transaction, 1)));
+      }
+      assertEquals(
+          Optional.of(new FloatValue(1.0E-310)),
+          value(invoke(catalog, atan,
+              List.of(new FloatValue(1e-300), new FloatValue(1e10)), transaction, 1)));
+      assertEquals(
+          Optional.of(new FloatValue(0.0)),
+          value(invoke(catalog, atan,
+              List.of(new FloatValue(0.0), new FloatValue(5.0)), transaction, 1)));
+      assertEquals(
+          Optional.of(new FloatValue(Math.PI)),
+          value(invoke(catalog, atan,
+              List.of(new FloatValue(1e-310), new FloatValue(-1e300)), transaction, 1)));
+      assertEquals(
+          Optional.of(new FloatValue(0.0)),
+          value(invoke(catalog, atan,
+              List.of(new FloatValue(1e-300), new FloatValue(Double.POSITIVE_INFINITY)),
+              transaction, 1)));
+      assertEquals(
+          Optional.of(new FloatValue(0.0)),
+          value(invoke(catalog, atan2,
+              List.of(new FloatValue(1e-300), new FloatValue(1e300)), transaction, 1)));
+    }
+  }
+
+  @Test
+  void threadPoolReadsTheThreadCountAsACInt() {
+    List<MooValue> hostCounts = new ArrayList<>();
+    BuiltinCatalog catalog =
+        new BuiltinCatalog(
+            BuiltinHosts.builder()
+                .threadPool(
+                    call -> {
+                      hostCounts.add(call.arguments().get(2));
+                      return BuiltinResult.value(new IntegerValue(1));
+                    })
+                .build());
+    BuiltinSpec threadPool = catalog.spec("thread_pool").orElseThrow();
+    try (WorldTxn transaction = world().begin()) {
+      assertEquals(
+          new BuiltinResult.RaisedError(
+              ErrorValue.E_INVARG,
+              new ListValue(List.of(string("Invalid number of threads"), new IntegerValue(-1),
+                  new ListValue(List.of())))),
+          invoke(catalog, threadPool,
+              List.of(string("INIT"), string("MAIN"), new IntegerValue(4294967295L)),
+              transaction, 1));
+      assertEquals(
+          new BuiltinResult.RaisedError(
+              ErrorValue.E_INVARG,
+              new ListValue(
+                  List.of(string("Invalid number of threads"), new IntegerValue(-2147483648L),
+                      new ListValue(List.of())))),
+          invoke(catalog, threadPool,
+              List.of(string("INIT"), string("MAIN"), new IntegerValue(2147483648L)),
+              transaction, 1));
+      assertEquals(
+          Optional.of(new IntegerValue(1)),
+          value(invoke(catalog, threadPool,
+              List.of(string("INIT"), string("MAIN"), new IntegerValue(4294967297L)),
+              transaction, 1)));
+      assertEquals(List.of(new IntegerValue(1)), hostCounts);
+    }
+  }
+
+  @Test
+  void parseJsonEmbeddedTypesReadsBooleanSuffix() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec parse = catalog.spec("parse_json").orElseThrow();
+    BuiltinSpec generate = catalog.spec("generate_json").orElseThrow();
+    try (WorldTxn transaction = world().begin()) {
+      assertEquals(
+          Optional.of(BooleanValue.TRUE),
+          value(invoke(catalog, parse,
+              List.of(string("\"true|bool\""), string("embedded-types")), transaction, 1)));
+      for (String falseText : List.of("\"false|bool\"", "\"yes|bool\"", "\"|bool\"")) {
+        assertEquals(
+            Optional.of(BooleanValue.FALSE),
+            value(invoke(catalog, parse,
+                List.of(string(falseText), string("embedded-types")), transaction, 1)));
+      }
+      assertEquals(
+          Optional.of(string("true|bool")),
+          value(invoke(catalog, parse,
+              List.of(string("\"true|bool\"")), transaction, 1)));
+      assertEquals(
+          Optional.of(string("\"true|bool|str\"")),
+          value(invoke(catalog, generate,
+              List.of(string("true|bool"), string("embedded-types")), transaction, 1)));
     }
   }
 

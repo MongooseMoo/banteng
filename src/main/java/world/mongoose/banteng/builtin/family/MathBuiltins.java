@@ -192,11 +192,18 @@ public final class MathBuiltins {
 
     private static BuiltinResult atan(List<MooValue> arguments) {
         double y = numericDouble(arguments.getFirst());
-        double result =
-                arguments.size() == 2
-                        ? Math.atan2(y, numericDouble(arguments.get(1)))
-                        : Math.atan(y);
-        return Double.isFinite(result)
+        boolean underflow = false;
+        double result;
+        if (arguments.size() == 2) {
+            double x = numericDouble(arguments.get(1));
+            result = Math.atan2(y, x);
+            // glibc atan2 sets ERANGE when a nonzero y with finite x underflows to zero;
+            // Toast's bf_atan (numbers.cc:595-598) maps any errno other than EDOM to E_FLOAT.
+            underflow = result == 0.0 && y != 0.0 && Double.isFinite(x);
+        } else {
+            result = Math.atan(y);
+        }
+        return !underflow && Double.isFinite(result)
                 ? BuiltinResult.value(new FloatValue(result))
                 : BuiltinResult.error(ErrorValue.E_FLOAT);
     }

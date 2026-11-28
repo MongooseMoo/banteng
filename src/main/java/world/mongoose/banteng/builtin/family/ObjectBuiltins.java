@@ -67,7 +67,7 @@ public final class ObjectBuiltins {
         registrar.builtin("recycled_objects", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).implementation(call -> recycledObjects(call.world()));
         registrar.builtin("next_recycled_object", List.of(new CallShape(List.of(), List.of(OBJECT), Optional.empty()))).implementation(call -> nextRecycledObject(call.arguments(), call.world()));
         registrar.builtin("owned_objects", List.of(new CallShape(List.of(OBJECT), List.of(), Optional.empty()))).implementation(call -> ownedObjects(call.arguments(), call.world()));
-        registrar.builtin("set_player_flag", List.of(new CallShape(List.of(OBJECT, ANY), List.of(), Optional.empty()))).implementation(call -> setPlayerFlag(call.arguments(), call.world()));
+        registrar.builtin("set_player_flag", List.of(new CallShape(List.of(OBJECT, ANY), List.of(), Optional.empty()))).implementation(call -> setPlayerFlag(call.arguments(), call.world(), call.programmer()));
     }
 
     public static void registerMovementAndWaifs(List<BuiltinSpec> entries) {
@@ -581,10 +581,23 @@ public final class ObjectBuiltins {
         return BuiltinResult.error(ErrorValue.E_TYPE);
     }
 
-    private static BuiltinResult setPlayerFlag(List<MooValue> arguments, WorldTxn world) {
+    /** Toast objects.cc bf_set_player_flag: E_INVARG, then E_PERM, and clearing boots the player. */
+    private static BuiltinResult setPlayerFlag(
+            List<MooValue> arguments, WorldTxn world, long programmer) {
         ObjectValue object = (ObjectValue) arguments.get(0);
-        return mutationResult(
-                world.setPlayerFlag(object.value(), arguments.get(1).isTruthy()), new IntegerValue(0));
+        if (world.object(object.value()).isEmpty()) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        if (!world.isWizard(programmer)) {
+            return BuiltinResult.error(ErrorValue.E_PERM);
+        }
+        boolean enabled = arguments.get(1).isTruthy();
+        BuiltinResult cleared = mutationResult(
+                world.setPlayerFlag(object.value(), enabled), new IntegerValue(0));
+        if (enabled || !(cleared instanceof BuiltinResult.Value)) {
+            return cleared;
+        }
+        return new BuiltinResult.BootPlayer(object.value());
     }
 
     private static BuiltinResult move(List<MooValue> arguments, WorldTxn world, long programmer) {

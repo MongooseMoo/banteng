@@ -1077,31 +1077,41 @@ public final class PublicationScheduler implements AutoCloseable {
       }
       return;
     }
-    FutureTask<BuiltinResult> submitted = new FutureTask<>(hostWork.orElseThrow());
+    Callable<BuiltinResult> work = hostWork.orElseThrow();
+    OptionalLong readingPlayer =
+        work instanceof ConnectionIo.ReadWait read
+            ? OptionalLong.of(read.player())
+            : OptionalLong.empty();
+    FutureTask<BuiltinResult> submitted = new FutureTask<>(work);
     if (!taskRegistry.registerHost(
         entry.taskId(),
         snapshot,
-        submitted)) {
+        submitted,
+        readingPlayer)) {
       cancelWaiting(suspended);
       return;
     }
-    if (backgroundWorkers == 0) {
+    if (readingPlayer.isPresent()) {
+      // Toast parks a reading task on its player's queue; read() never uses the thread pool.
+      Thread.ofVirtual().name("moo-read-" + entry.taskId()).start(submitted);
+    } else if (backgroundWorkers == 0) {
       if (taskRegistry.claimHostTerminal(entry.taskId())) {
         enqueueWake(suspended, BuiltinResult.error(ErrorValue.E_QUOTA));
       } else {
         cancelWaiting(suspended);
       }
       return;
-    }
-    try {
-      executor.execute(submitted);
-    } catch (RejectedExecutionException rejected) {
-      if (taskRegistry.claimHostTerminal(entry.taskId())) {
-        enqueueWake(suspended, BuiltinResult.error(ErrorValue.E_QUOTA));
-      } else {
-        cancelWaiting(suspended);
+    } else {
+      try {
+        executor.execute(submitted);
+      } catch (RejectedExecutionException rejected) {
+        if (taskRegistry.claimHostTerminal(entry.taskId())) {
+          enqueueWake(suspended, BuiltinResult.error(ErrorValue.E_QUOTA));
+        } else {
+          cancelWaiting(suspended);
+        }
+        return;
       }
-      return;
     }
     Thread.ofVirtual()
         .name("moo-host-wake-" + entry.taskId())

@@ -93,21 +93,24 @@ public final class TaskBuiltins {
     private static BuiltinResult configureThreadPool(BuiltinCall call) {
         StringValue function = (StringValue) call.arguments().get(0);
         StringValue pool = (StringValue) call.arguments().get(1);
-        long requested =
-                call.arguments().size() == 3 ? ((IntegerValue) call.arguments().get(2)).value() : 0;
+        // Toast's bf_thread_pool reads the count into a C int (background.cc:300), so the MOO
+        // integer is truncated to its low 32 bits before any check.
+        int requested =
+                call.arguments().size() == 3 ? (int) ((IntegerValue) call.arguments().get(2)).value() : 0;
         if (!pool.text().equals("MAIN")) {
             return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("Invalid thread pool"), pool);
         }
         if (!function.text().equals("INIT")) {
             return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("Invalid function"), function);
         }
-        if (requested < 0 || requested > Integer.MAX_VALUE) {
+        if (requested < 0) {
             return BuiltinResult.raised(
                     ErrorValue.E_INVARG,
                     StringValue.of("Invalid number of threads"),
                     new IntegerValue(requested));
         }
-        return call.hosts().threadPool().invoke(call);
+        return call.hosts().threadPool().invoke(
+                call.withArguments(List.of(function, pool, new IntegerValue(requested))));
     }
 
     private static BuiltinResult callFunction(BuiltinCall call, BuiltinCatalog catalog) {
