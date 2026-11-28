@@ -25,18 +25,32 @@ application {
     applicationDefaultJvmArgs = listOf("--enable-native-access=ALL-UNNAMED")
 }
 
-val nativeSignals = tasks.register<Exec>("nativeSignals") {
-    val source = layout.projectDirectory.file("src/main/c/signals.c")
-    val library = layout.buildDirectory.file("native/libbanteng-signals.so")
-    inputs.file(source)
-    outputs.file(library)
-    doFirst { library.get().asFile.parentFile.mkdirs() }
-    commandLine("cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC", "-shared",
-        source.asFile.absolutePath, "-o", library.get().asFile.absolutePath)
+val launcherJavaHome = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(25)
+}.map { it.metadata.installationPath.asFile.absolutePath }
+
+tasks.installDist {
+    val javaHome = launcherJavaHome
+    val javaHomeFile = layout.buildDirectory.file("launcher-java-home.txt")
+    inputs.property("launcherJavaHome", javaHome)
+    outputs.file(javaHomeFile)
+    doLast { javaHomeFile.get().asFile.writeText(javaHome.get()) }
 }
 
-tasks.processResources {
-    from(nativeSignals)
+if (!System.getProperty("os.name").startsWith("Windows")) {
+    val nativeSignals = tasks.register<Exec>("nativeSignals") {
+        val source = layout.projectDirectory.file("src/main/c/signals.c")
+        val library = layout.buildDirectory.file("native/libbanteng-signals.so")
+        inputs.file(source)
+        outputs.file(library)
+        doFirst { library.get().asFile.parentFile.mkdirs() }
+        commandLine("cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-fPIC", "-shared",
+            source.asFile.absolutePath, "-o", library.get().asFile.absolutePath)
+    }
+
+    tasks.processResources {
+        from(nativeSignals)
+    }
 }
 
 val jcstress = sourceSets.create("jcstress") {
