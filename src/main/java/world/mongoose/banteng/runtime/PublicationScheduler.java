@@ -1077,42 +1077,50 @@ public final class PublicationScheduler implements AutoCloseable {
       }
       return;
     }
-    Callable<BuiltinResult> work = hostWork.orElseThrow();
-    OptionalLong readingPlayer =
-        work instanceof ConnectionIo.ReadWait read
-            ? OptionalLong.of(read.player())
-            : OptionalLong.empty();
-    FutureTask<BuiltinResult> submitted = new FutureTask<>(work);
+    if (hostWork.orElseThrow() instanceof ConnectionIo.ReadWait read) {
+      // Toast parks a reading task on its player's queue; read() never uses the thread pool.
+      FutureTask<BuiltinResult> reading = new FutureTask<>(read);
+      if (!taskRegistry.registerHost(
+          entry.taskId(), snapshot, reading, OptionalLong.of(read.player()))) {
+        cancelWaiting(suspended);
+        return;
+      }
+      Thread.ofVirtual().name("moo-read-" + entry.taskId()).start(reading);
+      awaitHostCompletion(entry, suspended, reading);
+      return;
+    }
+    FutureTask<BuiltinResult> submitted = new FutureTask<>(hostWork.orElseThrow());
     if (!taskRegistry.registerHost(
         entry.taskId(),
         snapshot,
-        submitted,
-        readingPlayer)) {
+        submitted)) {
       cancelWaiting(suspended);
       return;
     }
-    if (readingPlayer.isPresent()) {
-      // Toast parks a reading task on its player's queue; read() never uses the thread pool.
-      Thread.ofVirtual().name("moo-read-" + entry.taskId()).start(submitted);
-    } else if (backgroundWorkers == 0) {
+    if (backgroundWorkers == 0) {
       if (taskRegistry.claimHostTerminal(entry.taskId())) {
         enqueueWake(suspended, BuiltinResult.error(ErrorValue.E_QUOTA));
       } else {
         cancelWaiting(suspended);
       }
       return;
-    } else {
-      try {
-        executor.execute(submitted);
-      } catch (RejectedExecutionException rejected) {
-        if (taskRegistry.claimHostTerminal(entry.taskId())) {
-          enqueueWake(suspended, BuiltinResult.error(ErrorValue.E_QUOTA));
-        } else {
-          cancelWaiting(suspended);
-        }
-        return;
-      }
     }
+    try {
+      executor.execute(submitted);
+    } catch (RejectedExecutionException rejected) {
+      if (taskRegistry.claimHostTerminal(entry.taskId())) {
+        enqueueWake(suspended, BuiltinResult.error(ErrorValue.E_QUOTA));
+      } else {
+        cancelWaiting(suspended);
+      }
+      return;
+    }
+    awaitHostCompletion(entry, suspended, submitted);
+  }
+
+  /** Wakes the suspended task with the host work's single completion, unless it was killed. */
+  private void awaitHostCompletion(
+      Entry entry, SuspendedWork suspended, FutureTask<BuiltinResult> submitted) {
     Thread.ofVirtual()
         .name("moo-host-wake-" + entry.taskId())
         .start(

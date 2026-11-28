@@ -47,5 +47,13 @@ The eleventh batch addresses the last ten stock failures. `PcreLookbehind` appli
 
 ## Next step
 
-1. Finish the focused WSL run (`builtin.family.*` and `BuiltinCatalogTest`) after the NullAway fix in `renamePropertyDefinition`, then push the eleventh batch and verify all hosted jobs on PR #140.
-2. Merge PR #140, then rebase PR #141 onto master.
+The eleventh batch is on PR #140. Focused WSL runs passed (PcreLookbehindTest 22, SqliteStatementsTest 3, BuiltinCatalogTest 104), and all hosted jobs except conformance passed. Hosted conformance fixed all ten targeted cases but suite main had added about 340 fixtures: 45 failures, 13,348 passes and 1,168 skips. The conformance job is a required check and merges go through a merge queue that reruns it.
+
+The twelfth batch is split across four agents in worktrees branched from the eleventh batch: conf/errors (20 error-value cases), conf/props (12 property rename/delete and WAIF cases), conf/regex (5 PCRE comment-group and match() cases), conf/misc (8 atan, thread_pool, JSON, queued_tasks and time cases). Reports are in the session scratchpad's reports/ folder.
+
+The four agents stalled after their WSL runs finished: they idled waiting for completion notices that never woke them. This session ran agent-guards hooks loaded before 0.1.26, whose idle-copy guard blocked the check-ins (0.1.26 allows one after 15 minutes). The agents were stopped. Their branches were reviewed against Toast source, two Error Prone test-compile errors were fixed (an inline format string, a subnormal literal spelled 1.0E-310), and all four were merged here and pushed. The props and regex branches passed their focused WSL runs (BuiltinCatalogTest, MooVmTest, WorldTxnTest, PcreLookbehindTest, ToastRegexServiceTest). The errors and misc branches are verified only by hosted CI.
+
+Hosted Java tests on the merged batch found five failures, all corrected locally. `ArchitectureTest` requires WorldTxn's private `addPropertyFor`, so `addProperty` delegates to it again. Four tests encoded behavior Toast does not have. Toast's `add_property` and `add_verb` require `is_obj()`, which is `TYPE_OBJ == type` (structures.h:223), at both aecc51e and HEAD. Toast's canned Anon1.db and Anon2.db scripts therefore raise E_TYPE on their anonymous `add_verb` and `add_property` calls. Anon1 leaves a verbless pending root, and Anon2 never creates B. The persistence tests now assert that. The test of a locally defined anonymous property was removed, because Toast cannot create one. The finalizer blocked in `read()` no longer occupies a background thread, so `threads()` is empty.
+
+1. Wait for the running hosted conformance job, fold its failures into the same push, then push and verify all jobs.
+2. Merge PR #140, then rebase PR #141 and PR #142 onto master.

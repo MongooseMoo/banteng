@@ -1473,6 +1473,11 @@ public final class WorldTxn implements AutoCloseable {
    */
   public WorldResult<Boolean> addProperty(
       long objectId, String name, MooValue value, long owner, PropertyPerms permissions) {
+    return addPropertyFor(objectId, name, value, owner, permissions);
+  }
+
+  private WorldResult<Boolean> addPropertyFor(
+      long objectId, String name, MooValue value, long owner, PropertyPerms permissions) {
     Objects.requireNonNull(name, "name");
     Objects.requireNonNull(value, "value");
     Objects.requireNonNull(permissions, "permissions");

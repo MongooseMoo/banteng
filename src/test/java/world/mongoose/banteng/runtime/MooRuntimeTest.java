@@ -640,55 +640,6 @@ final class MooRuntimeTest {
   }
 
   @Test
-  void locallyDefinedAnonymousPropertyDoesNotJoinTheSameRecycleWave() throws Exception {
-    WorldTxn world = new LambdaMooV4Reader(new LambdaMooV17Codec()).read(FIXTURE).world();
-    MooRuntime runtime = runtimeFor(world);
-    long connectionId = -47;
-    assertEquals(List.of(), runtime.openConnection(connectionId));
-    assertEquals(List.of("*** Connected ***"), runtime.executeLine(connectionId, "connect Wizard"));
-    long anonymousClass = world.snapshot().objects().size();
-
-    assertEquals(
-        List.of(CONNECTION_PREFIX, "{1, #" + anonymousClass + "}", CONNECTION_SUFFIX),
-        runtime.executeLine(
-            connectionId,
-            """
-            ; class = create(#-1);
-            add_property(class, "recycle_called", 0, {player, ""});
-            add_verb(class, {player, "xd", "recycle"}, {"this", "none", "this"});
-            set_verb_code(class, "recycle", {
-              tostr(class) + ".recycle_called = " + tostr(class) + ".recycle_called + 1;"
-            });
-            add_verb(class, {player, "xd", "go"}, {"this", "none", "this"});
-            set_verb_code(class, "go", {
-              "x = create(" + tostr(class) + ", 1);",
-              "add_property(x, \\\"next\\\", 0, {player, \\\"\\\"});",
-              "x.next = create(" + tostr(class) + ", 1);",
-              "args || recycle(x);"
-            });
-            return class;
-            """));
-
-    assertEquals(
-        List.of(CONNECTION_PREFIX, "{1, 0}", CONNECTION_SUFFIX),
-        runtime.executeLine(
-            connectionId,
-            "; #" + anonymousClass + ".recycle_called = 0; return #" + anonymousClass + ":go();"));
-    assertEquals(
-        List.of(CONNECTION_PREFIX, "{1, 1}", CONNECTION_SUFFIX),
-        runtime.executeLine(connectionId, "; return #" + anonymousClass + ".recycle_called;"));
-
-    assertEquals(
-        List.of(CONNECTION_PREFIX, "{1, 0}", CONNECTION_SUFFIX),
-        runtime.executeLine(
-            connectionId,
-            "; #" + anonymousClass + ".recycle_called = 0; return #" + anonymousClass + ":go(1);"));
-    assertEquals(
-        List.of(CONNECTION_PREFIX, "{1, 1}", CONNECTION_SUFFIX),
-        runtime.executeLine(connectionId, "; return #" + anonymousClass + ".recycle_called;"));
-  }
-
-  @Test
   void quotedDotProgramUsesSayShortcut() throws Exception {
     WorldTxn world = new LambdaMooV4Reader(new LambdaMooV17Codec()).read(FIXTURE).world();
     MooRuntime runtime = runtimeFor(world);

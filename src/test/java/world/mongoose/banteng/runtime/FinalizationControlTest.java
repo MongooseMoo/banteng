@@ -256,7 +256,9 @@ final class FinalizationControlTest {
                   + ".recycle_started, #"
                   + anonymousClass
                   + ".recycle_finished, threads()};"),
-          "{1, {1, 0, {1}}}");
+          // The finalizer waits in read() on its player's queue, not a background thread
+          // (Toast tasks.cc list_for_reading_task), so threads() is empty.
+          "{1, {1, 0, {}}}");
 
       runtime.executeLine(
           SECOND_CONNECTION_ID,
