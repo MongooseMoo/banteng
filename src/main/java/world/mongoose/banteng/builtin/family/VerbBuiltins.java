@@ -233,14 +233,14 @@ public final class VerbBuiltins {
         }
 
         int slot =
-                receiver instanceof ObjectValue object
-                        ? world.addVerb(
-                        object.value(), names, owner.value(), new VerbPerms(permissions), direct, preposition, indirect)
-                        : world.addVerb(
-                        (AnonymousObjectValue) receiver,
+                world.addVerb(
+                        ((ObjectValue) receiver).value(),
                         names,
                         owner.value(),
-                        new VerbPerms(permissions), direct, preposition, indirect);
+                        new VerbPerms(permissions),
+                        direct,
+                        preposition,
+                        indirect);
         return BuiltinResult.value(
                 new IntegerValue(slot));
     }
@@ -358,10 +358,23 @@ public final class VerbBuiltins {
                 new ListValue(verbs.stream().map(WorldVerb::namesValue).toList()));
     }
 
+    /**
+     * The verbs of a valid numbered or anonymous object, as Toast's verb readers (bf_verb_info,
+     * bf_verb_code: is_object() then is_valid()) see them; empty when the object is invalid.
+     */
+    private static Optional<List<WorldVerb>> readableObjectVerbs(MooValue receiver, WorldTxn world) {
+        return switch (receiver) {
+            case ObjectValue object -> world.object(object.value()).map(WorldObject::verbs);
+            case AnonymousObjectValue anonymous ->
+                    world.anonymousObject(anonymous).map(WorldAnonymousObject::verbs);
+            default -> Optional.empty();
+        };
+    }
+
     private static BuiltinResult verbInfo(
             List<MooValue> arguments, WorldTxn world, long programmer) {
         MooValue receiver = arguments.get(0);
-        if (!(receiver instanceof ObjectValue object)) {
+        if (!(receiver instanceof ObjectValue) && !(receiver instanceof AnonymousObjectValue)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
         MooValue descriptor = arguments.get(1);
@@ -371,24 +384,24 @@ public final class VerbBuiltins {
         if (descriptor instanceof IntegerValue integer && integer.value() <= 0) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
-        WorldObject target = world.object(object.value()).orElse(null);
-        if (target == null) {
+        List<WorldVerb> targetVerbs = readableObjectVerbs(receiver, world).orElse(null);
+        if (targetVerbs == null) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
 
         WorldVerb verb;
         if (descriptor instanceof IntegerValue integer) {
             long index = integer.value() - 1;
-            if (index >= target.verbs().size()) {
+            if (index >= targetVerbs.size()) {
                 return BuiltinResult.error(ErrorValue.E_VERBNF);
             }
-            verb = target.verbs().get((int) index);
+            verb = targetVerbs.get((int) index);
         } else {
-            int index = WorldTxn.definedVerbIndex(target.verbs(), (StringValue) descriptor);
+            int index = WorldTxn.definedVerbIndex(targetVerbs, (StringValue) descriptor);
             if (index < 0) {
                 return BuiltinResult.error(ErrorValue.E_VERBNF);
             }
-            verb = target.verbs().get(index);
+            verb = targetVerbs.get(index);
         }
 
         if (!Access.canRead(world, programmer, verb.owner(), verb.perms())) {
@@ -588,8 +601,8 @@ public final class VerbBuiltins {
         if (code.elements().stream().anyMatch(value -> !(value instanceof StringValue))) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
-        MooValue receiver = arguments.get(0);
-        if (!(receiver instanceof ObjectValue) && !(receiver instanceof AnonymousObjectValue)) {
+        // Toast verbs.cc bf_set_verb_code takes only a numbered object (is_obj()).
+        if (!(arguments.get(0) instanceof ObjectValue object)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
         MooValue descriptor = arguments.get(1);
@@ -599,22 +612,11 @@ public final class VerbBuiltins {
         if (descriptor instanceof IntegerValue integer && integer.value() <= 0) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
-        List<WorldVerb> targetVerbs;
-        if (receiver instanceof ObjectValue object) {
-            WorldObject target = world.object(object.value()).orElse(null);
-            if (target == null) {
-                return BuiltinResult.error(ErrorValue.E_INVARG);
-            }
-            targetVerbs = target.verbs();
-        } else if (receiver instanceof AnonymousObjectValue anonymous) {
-            WorldAnonymousObject target = world.anonymousObject(anonymous).orElse(null);
-            if (target == null) {
-                return BuiltinResult.error(ErrorValue.E_INVARG);
-            }
-            targetVerbs = target.verbs();
-        } else {
-            return BuiltinResult.error(ErrorValue.E_TYPE);
+        WorldObject target = world.object(object.value()).orElse(null);
+        if (target == null) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
         }
+        List<WorldVerb> targetVerbs = target.verbs();
         WorldVerb verb;
         int verbIndex;
         if (descriptor instanceof IntegerValue integer) {
@@ -655,16 +657,14 @@ public final class VerbBuiltins {
                 Arrays.stream(compiled.program().orElseThrow().source().split("\n", -1))
                         .map(String::stripLeading)
                         .collect(java.util.stream.Collectors.joining("\n"));
-        WorldResult<Boolean> updated =
-                receiver instanceof ObjectValue object
-                        ? world.setVerbCode(object.value(), verbIndex, canonicalSource)
-                        : world.setVerbCode((AnonymousObjectValue) receiver, verbIndex, canonicalSource);
-        return mutationResult(updated, new ListValue(List.of()));
+        return mutationResult(
+                world.setVerbCode(object.value(), verbIndex, canonicalSource), new ListValue(List.of()));
     }
 
     private static BuiltinResult verbCode(
             List<MooValue> arguments, WorldTxn world, long programmer) {
-        if (!(arguments.get(0) instanceof ObjectValue object)) {
+        MooValue receiver = arguments.get(0);
+        if (!(receiver instanceof ObjectValue) && !(receiver instanceof AnonymousObjectValue)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
         MooValue descriptor = arguments.get(1);
@@ -674,24 +674,24 @@ public final class VerbBuiltins {
         if (descriptor instanceof IntegerValue integer && integer.value() <= 0) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
-        WorldObject target = world.object(object.value()).orElse(null);
-        if (target == null) {
+        List<WorldVerb> targetVerbs = readableObjectVerbs(receiver, world).orElse(null);
+        if (targetVerbs == null) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
 
         WorldVerb verb;
         if (descriptor instanceof IntegerValue integer) {
             long index = integer.value() - 1;
-            if (index >= target.verbs().size()) {
+            if (index >= targetVerbs.size()) {
                 return BuiltinResult.error(ErrorValue.E_VERBNF);
             }
-            verb = target.verbs().get((int) index);
+            verb = targetVerbs.get((int) index);
         } else {
-            int index = WorldTxn.definedVerbIndex(target.verbs(), (StringValue) descriptor);
+            int index = WorldTxn.definedVerbIndex(targetVerbs, (StringValue) descriptor);
             if (index < 0) {
                 return BuiltinResult.error(ErrorValue.E_VERBNF);
             }
-            verb = target.verbs().get(index);
+            verb = targetVerbs.get(index);
         }
 
         if (!Access.canRead(world, programmer, verb.owner(), verb.perms())) {

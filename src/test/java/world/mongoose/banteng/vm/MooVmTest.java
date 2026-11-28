@@ -5250,6 +5250,146 @@ final class MooVmTest {
   }
 
   @Test
+  void waifValuesFollowClassPropertyAddDeleteAndRenameLikeToast() {
+    WorldVerb constructor =
+        new WorldVerb(
+            "new",
+            1,
+            new VerbPerms(4),
+            ArgSpec.NONE,
+            -1,
+            ArgSpec.NONE,
+            "set_task_perms(caller_perms()); player = caller_perms(); return new_waif();");
+    WorldObject wizard =
+        new WorldObject(
+            1, "wizard", 4, 1, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldObject waifClass =
+        new WorldObject(
+            7,
+            "waif class",
+            0,
+            1,
+            -1,
+            -1,
+            List.of(),
+            List.of(8L),
+            List.of(constructor),
+            List.of(new WorldProperty(
+                ":foo", new IntegerValue(1), 1, new PropertyPerms(3), false, true)));
+    WorldObject childClass =
+        new WorldObject(
+            8,
+            "child class",
+            0,
+            1,
+            -1,
+            7,
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new WorldProperty(
+                ":foo", new IntegerValue(1), 1, new PropertyPerms(3), true, false)));
+    WorldTxn world = new WorldTxn(List.of(1L), List.of(wizard, waifClass, childClass));
+    VmState state =
+        new VmState(new TaskOrigin(Map.of("player", new ObjectValue(1), "this", new ObjectValue(1)), 1, TaskOrigin.inferVerbLocation(Map.of("player", new ObjectValue(1), "this", new ObjectValue(1))),
+        TaskOrigin.calledVerb(Map.of("player", new ObjectValue(1), "this", new ObjectValue(1))), TaskOrigin.calledVerb(Map.of("player", new ObjectValue(1), "this", new ObjectValue(1))), true), new TaskBudget(60_000, 5, 50));
+
+    executeAndCommit(
+        new MooCompiler()
+            .compile(
+                MooParser.parse(
+                    "w = #7:new(); w.foo = 5; d = #8:new(); d.foo = 6; "
+                        + "add_property(#7, \":x\", 3, {#1, \"rw\"}); r1 = w.foo; "
+                        + "set_property_info(#7, \":foo\", {#1, \"rw\", \":bar\"}); "
+                        + "r2 = {w.x, w.bar, `w.foo ! ANY', d.bar}; "
+                        + "set_property_info(#7, \":bar\", {#1, \"rw\", \"plain\"}); "
+                        + "r3 = {`w.bar ! ANY', `d.bar ! ANY'}; "
+                        + "set_property_info(#7, \"plain\", {#1, \"rw\", \":bar\"}); "
+                        + "r4 = {w.bar, d.bar}; w.bar = 9; "
+                        + "delete_property(#7, \":bar\"); r5 = `w.bar ! ANY'; "
+                        + "try w.bar = 1; r6 = 0; except e (ANY) r6 = e[1]; endtry "
+                        + "add_property(#7, \":bar\", 1, {#1, \"rw\"}); "
+                        + "return {r1, r2, r3, r4, r5, r6, w.bar, w.x};")),
+        state,
+        world,
+        new BuiltinCatalog(BuiltinHosts.builder().build()));
+
+    assertEquals(
+        VmState.Outcome.RETURNED, state.outcome(), () -> state.uncaughtError().toString());
+    assertEquals(
+        new ListValue(List.of(
+            new IntegerValue(5),
+            new ListValue(List.of(
+                new IntegerValue(3), new IntegerValue(5), ErrorValue.E_PROPNF, new IntegerValue(6))),
+            new ListValue(List.of(ErrorValue.E_PROPNF, ErrorValue.E_PROPNF)),
+            new ListValue(List.of(new IntegerValue(1), new IntegerValue(1))),
+            ErrorValue.E_PROPNF,
+            ErrorValue.E_PROPNF,
+            new IntegerValue(1),
+            new IntegerValue(3))),
+        state.returnValue().orElseThrow());
+  }
+
+  @Test
+  void propertyAndVerbBuiltinsCheckObjectKindsAndDescendantsLikeToast() {
+    WorldObject wizard =
+        new WorldObject(
+            1, "wizard", 4, 1, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldObject parent =
+        new WorldObject(
+            7, "parent", 0, 1, -1, -1, List.of(), List.of(8L), List.of(), List.of());
+    WorldObject child =
+        new WorldObject(
+            8, "child", 0, 9, -1, 7, List.of(), List.of(), List.of(), List.of());
+    WorldObject other =
+        new WorldObject(
+            9, "other", 0, 9, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldTxn world = new WorldTxn(List.of(1L), List.of(wizard, parent, child, other));
+    VmState state =
+        new VmState(new TaskOrigin(Map.of("player", new ObjectValue(1), "this", new ObjectValue(1)), 1, TaskOrigin.inferVerbLocation(Map.of("player", new ObjectValue(1), "this", new ObjectValue(1))),
+        TaskOrigin.calledVerb(Map.of("player", new ObjectValue(1), "this", new ObjectValue(1))), TaskOrigin.calledVerb(Map.of("player", new ObjectValue(1), "this", new ObjectValue(1))), true), new TaskBudget(60_000, 5, 50));
+
+    executeAndClose(
+        new MooCompiler()
+            .compile(
+                MooParser.parse(
+                    "r = {`add_property(#8, \"foobar\", 0, {#1, \"rw\"}) ! ANY', "
+                        + "`add_property(#7, \"foobar\", 0, {#1, \"\"}) ! ANY', "
+                        + "`add_property(#999, \"y\", 1, {#1, \"q\", \"y\"}) ! ANY', "
+                        + "`add_property(#7, \"y\", 1, {#1, \"r\", \"y\"}) ! ANY'}; "
+                        + "add_property(#8, \"cx\", 0, {#1, \"rc\"}); "
+                        + "add_property(#8, \"nx\", 0, {#1, \"r\"}); "
+                        + "r = {@r, property_info(#8, \"cx\")[1], property_info(#8, \"nx\")[1]}; "
+                        + "a = create(#7, 1); "
+                        + "return {@r, `add_property(a, \"z\", 1, {#1, \"r\"}) ! ANY', "
+                        + "`add_verb(a, {#1, \"rx\", \"y\"}, {\"this\", \"none\", \"this\"}) ! ANY', "
+                        + "`set_verb_code(a, \"x\", {}) ! ANY', `set_verb_code(a, 0, {}) ! ANY', "
+                        + "`verb_info(a, \"x\") ! ANY', `verb_code(a, \"x\") ! ANY', verbs(a)};")),
+        state,
+        world,
+        new BuiltinCatalog(BuiltinHosts.builder().build()));
+
+    assertEquals(
+        VmState.Outcome.RETURNED, state.outcome(), () -> state.uncaughtError().toString());
+    assertEquals(
+        new ListValue(List.of(
+            new IntegerValue(0),
+            ErrorValue.E_INVARG,
+            ErrorValue.E_INVARG,
+            ErrorValue.E_TYPE,
+            new ObjectValue(9),
+            new ObjectValue(1),
+            ErrorValue.E_TYPE,
+            ErrorValue.E_TYPE,
+            ErrorValue.E_TYPE,
+            ErrorValue.E_TYPE,
+            ErrorValue.E_VERBNF,
+            ErrorValue.E_VERBNF,
+            new ListValue(List.of()))),
+        state.returnValue().orElseThrow());
+  }
+
+  @Test
   void newWaifRejectsAnonymousCallingReceiverWithInvalidArgument() {
     WorldVerb constructor = new WorldVerb(
         "new",

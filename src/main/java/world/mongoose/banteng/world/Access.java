@@ -2,7 +2,6 @@ package world.mongoose.banteng.world;
 
 import java.util.Optional;
 import world.mongoose.banteng.value.MooValue;
-import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 
@@ -34,29 +33,24 @@ public final class Access {
     return allows(world, actor, owner, perms.executable());
   }
 
+  /**
+   * The receiver checks shared by Toast's bf_add_prop and bf_add_verb: anything but a numbered
+   * object (Toast {@code is_obj()}, anonymous objects included) is E_TYPE, an invalid one is
+   * E_INVARG, and the programmer must be able to write the object and name only itself as owner
+   * unless a wizard.
+   */
   public static Optional<ErrorValue> resolveOwnershipPreamble(
       MooValue receiver, long newOwner, WorldTxn world, long programmer) {
-    long targetOwner;
-    int targetFlags;
-    if (receiver instanceof ObjectValue object) {
-      WorldObject target = world.object(object.value()).orElse(null);
-      if (target == null) {
-        return Optional.of(ErrorValue.E_INVARG);
-      }
-      targetOwner = target.owner();
-      targetFlags = target.flags();
-    } else if (receiver instanceof AnonymousObjectValue anonymous) {
-      WorldAnonymousObject target = world.anonymousObject(anonymous).orElse(null);
-      if (target == null) {
-        return Optional.of(ErrorValue.E_INVARG);
-      }
-      targetOwner = target.owner();
-      targetFlags = target.flags();
-    } else {
+    if (!(receiver instanceof ObjectValue object)) {
       return Optional.of(ErrorValue.E_TYPE);
     }
+    WorldObject target = world.object(object.value()).orElse(null);
+    if (target == null) {
+      return Optional.of(ErrorValue.E_INVARG);
+    }
     boolean wizard = world.isWizard(programmer);
-    boolean writable = targetOwner == programmer || wizard || ObjectFlags.isWritable(targetFlags);
+    boolean writable =
+        target.owner() == programmer || wizard || ObjectFlags.isWritable(target.flags());
     return writable && (newOwner == programmer || wizard)
         ? Optional.empty()
         : Optional.of(ErrorValue.E_PERM);

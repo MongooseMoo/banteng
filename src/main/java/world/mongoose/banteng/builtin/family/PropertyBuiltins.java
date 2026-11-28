@@ -51,10 +51,13 @@ public final class PropertyBuiltins {
 
     private static BuiltinResult addProperty(
             List<MooValue> arguments, WorldTxn world, long programmer) {
-        ListValue info = (ListValue) arguments.get(3);
-        if (info.size() != 2
-                || !(info.elements().get(0) instanceof ObjectValue owner)
-                || !(info.elements().get(1) instanceof StringValue permissionValue)) {
+        // Toast property.cc bf_add_prop: validate_prop_info accepts a two- or three-element info
+        // list, and only after it passes is a new-name element E_TYPE.
+        List<MooValue> info = ((ListValue) arguments.get(3)).elements();
+        if ((info.size() != 2 && info.size() != 3)
+                || !(info.get(0) instanceof ObjectValue owner)
+                || !(info.get(1) instanceof StringValue permissionValue)
+                || (info.size() == 3 && !(info.get(2) instanceof StringValue))) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
         if (world.object(owner.value()).isEmpty()) {
@@ -64,6 +67,9 @@ public final class PropertyBuiltins {
         if (permissions < 0) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
+        if (info.size() == 3) {
+            return BuiltinResult.error(ErrorValue.E_TYPE);
+        }
         MooValue receiver = arguments.get(0);
         Optional<ErrorValue> ownershipError =
                 resolveOwnershipPreamble(receiver, owner.value(), world, programmer);
@@ -72,11 +78,8 @@ public final class PropertyBuiltins {
         }
         String name = ((StringValue) arguments.get(1)).text();
         WorldResult<Boolean> added =
-                receiver instanceof ObjectValue object
-                        ? world.addProperty(
-                        object.value(), name, arguments.get(2), owner.value(), new PropertyPerms(permissions))
-                        : world.addProperty(
-                        (AnonymousObjectValue) receiver,
+                world.addProperty(
+                        ((ObjectValue) receiver).value(),
                         name,
                         arguments.get(2),
                         owner.value(),
