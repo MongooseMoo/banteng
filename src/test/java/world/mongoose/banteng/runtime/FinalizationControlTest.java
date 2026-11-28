@@ -286,7 +286,7 @@ final class FinalizationControlTest {
                   + ".observer_saw_finished, #"
                   + anonymousClass
                   + ".recycle_finished, threads()};"),
-          "{1, {1, 0, -1, 0, {1}}}");
+          "{1, {1, 0, -1, 0, {}}}");
       assertFalse(world.snapshot().pendingFinalization().isEmpty());
 
       assertEquals(List.of(), runtime.executeLine(CONNECTION_ID, "release"));
