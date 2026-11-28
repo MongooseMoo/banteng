@@ -244,7 +244,7 @@ final class LoopOps {
     MooValue source = frame.operandStack.getFirst();
     if (!(source instanceof ListValue list)) {
       frame.operandStack.pop();
-      ErrorOps.typeMismatch(state, "list", source, world);
+      ErrorOps.typeMismatch(state, source.type(), world, MooValue.Type.LIST);
       if (!frame.debug) frame.instructionPointer = done;
       return;
     }

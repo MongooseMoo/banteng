@@ -525,7 +525,7 @@ final class MooRuntimeTest {
         List.of(
             CONNECTION_PREFIX,
             CONNECTION_PREFIX,
-            "{2, {E_TYPE, \"Type mismatch\", 0, "
+            "{2, {E_TYPE, \"Type mismatch (expected float; got integer)\", {{9}, 0}, "
                 + "{{#-1, \"\", #-1, #-1, #8, 1}, {#-1, \"eval\", #-1, #-1, #8, 2}, {#2, \"eval\", #8, #2, #8, 5}}}}",
             CONNECTION_SUFFIX,
             CONNECTION_SUFFIX),

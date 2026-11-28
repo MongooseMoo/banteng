@@ -37,6 +37,13 @@ final class IndexOps {
           waif, ":_index", new ListValue(List.of(index)), frame, state, world);
       return;
     }
+    if (parentDepth == 1 && !(collection instanceof ListValue) && !(collection instanceof MapValue)) {
+      // An intermediate step of an indexed or range assignment is Toast's OP_PUSH_REF, which
+      // accepts only lists, maps and waifs (execute.cc OP_PUSH_REF, WAIF_DICT build).
+      ErrorOps.typeMismatch(state, collection.type(), world,
+          MooValue.Type.LIST, MooValue.Type.MAP, MooValue.Type.WAIF);
+      return;
+    }
     if (collection instanceof ListValue list && index instanceof IntegerValue integer) {
       MooValue value = list.get(integer.value()).orElse(null);
       if (value == null) {

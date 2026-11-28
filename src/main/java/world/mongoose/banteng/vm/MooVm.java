@@ -343,7 +343,7 @@ public final class MooVm {
           resolution = world.resolveVerb(prototype.value(), lookupName, true).orElse(null);
         }
         if (resolution == null) {
-          ErrorOps.raise(state, ErrorValue.E_VERBNF, world);
+          ErrorOps.notFound(state, ErrorValue.E_VERBNF, receiverValue, lookupName, world, true);
           return;
         }
         frame.instructionPointer++;

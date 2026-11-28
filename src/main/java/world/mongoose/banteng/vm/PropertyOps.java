@@ -1,12 +1,10 @@
 package world.mongoose.banteng.vm;
 
-import java.util.List;
 import java.util.Locale;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
-import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
@@ -26,9 +24,7 @@ final class PropertyOps {
     if (value == null) {
       String name = frame.program.instructions().get(frame.instructionPointer).text()
           .orElse(frame.program.variableNames().get(slot));
-      ErrorOps.raise(state, ErrorValue.E_VARNF,
-          new ListValue(List.of(StringValue.of("Variable not found: " + name),
-              new ListValue(List.of(new ObjectValue(-1), StringValue.of(name))))), world);
+      ErrorOps.notFound(state, ErrorValue.E_VARNF, new ObjectValue(-1), name, world, true);
       return;
     }
     frame.operandStack.push(value);
@@ -73,7 +69,7 @@ final class PropertyOps {
       }
       MooValue value = world.readWaifProperty(waif, nameText).orElse(null);
       if (value == null) {
-        ErrorOps.raise(state, ErrorValue.E_PROPNF, world);
+        ErrorOps.notFound(state, ErrorValue.E_PROPNF, receiver, nameText, world, true);
         return;
       }
       frame.operandStack.push(value);
@@ -106,7 +102,7 @@ final class PropertyOps {
       }
       MooValue value = world.readObjectProperty(anonymous, nameText).orElse(null);
       if (value == null) {
-        ErrorOps.raise(state, ErrorValue.E_PROPNF, world);
+        ErrorOps.notFound(state, ErrorValue.E_PROPNF, receiver, nameText, world, true);
         return;
       }
       frame.operandStack.push(value);
@@ -127,9 +123,7 @@ final class PropertyOps {
     }
     MooValue value = world.readObjectProperty(object.value(), nameText).orElse(null);
     if (value == null) {
-      ErrorOps.raise(state, ErrorValue.E_PROPNF,
-          new ListValue(List.of(StringValue.of("Property not found: " + receiver.toLiteral()
-              + "." + nameText), new IntegerValue(0))), world);
+      ErrorOps.notFound(state, ErrorValue.E_PROPNF, receiver, nameText, world, true);
       return;
     }
     frame.operandStack.push(value);
@@ -148,7 +142,7 @@ final class PropertyOps {
     if (receiver instanceof WaifValue waif) {
       WorldResult<MooValue> result =
           world.writeWaifProperty(waif, nameText, value, state.programmer());
-      if (!ErrorOps.propagateWorldFailure(result, state, world)) {
+      if (!propagateWriteFailure(result, receiver, nameText, state, world)) {
         return;
       }
       frame.operandStack.push(value);
@@ -158,7 +152,7 @@ final class PropertyOps {
     if (receiver instanceof AnonymousObjectValue anonymous) {
       WorldResult<MooValue> result =
           world.writeObjectProperty(anonymous, nameText, value, state.programmer());
-      if (!ErrorOps.propagateWorldFailure(result, state, world)) {
+      if (!propagateWriteFailure(result, receiver, nameText, state, world)) {
         return;
       }
       frame.operandStack.push(value);
@@ -171,11 +165,22 @@ final class PropertyOps {
     }
     WorldResult<MooValue> result =
         world.writeObjectProperty(object.value(), nameText, value, state.programmer());
-    if (!ErrorOps.propagateWorldFailure(result, state, world)) {
+    if (!propagateWriteFailure(result, receiver, nameText, state, world)) {
       return;
     }
     frame.operandStack.push(value);
     frame.instructionPointer++;
+  }
+
+  /** A missing property on assignment raises Toast's PUSH_X_NOT_FOUND details (execute.cc OP_PUT_PROP). */
+  private static boolean propagateWriteFailure(
+      WorldResult<MooValue> result, MooValue receiver, String name, VmState state, WorldTxn world) {
+    if (result instanceof WorldResult.Failed<MooValue> failed
+        && failed.reason().value() == ErrorValue.E_PROPNF) {
+      ErrorOps.notFound(state, ErrorValue.E_PROPNF, receiver, name, world, true);
+      return false;
+    }
+    return ErrorOps.propagateWorldFailure(result, state, world);
   }
 
   static String normalize(String name) {

@@ -25,15 +25,62 @@ final class ErrorOps {
     raise(state, error, world, true);
   }
 
-  static void typeMismatch(VmState state, String expected, MooValue actual, WorldTxn world) {
-    String type = switch (actual.type()) {
+  /**
+   * Raises Toast's E_TYPE mismatch: message "Type mismatch (expected a, b or c; got x)" and value
+   * {{expected runtime type codes}, received database type code} (execute.cc type_mismatch_string
+   * and type_mismatch_value).
+   */
+  static void typeMismatch(
+      VmState state, MooValue.Type actual, WorldTxn world, MooValue.Type... expected) {
+    StringBuilder message = new StringBuilder("Type mismatch (expected ");
+    List<MooValue> codes = new ArrayList<>(expected.length);
+    for (int index = 0; index < expected.length; index++) {
+      if (index > 0) {
+        message.append(index == expected.length - 1 ? " or " : ", ");
+      }
+      message.append(typeName(expected[index]));
+      codes.add(new IntegerValue(expected[index].runtimeCode()));
+    }
+    message.append("; got ").append(typeName(actual)).append(')');
+    raise(state, ErrorValue.E_TYPE,
+        new ListValue(List.of(StringValue.of(message.toString()),
+            new ListValue(List.of(new ListValue(codes), new IntegerValue(actual.code()))))),
+        world);
+  }
+
+  /**
+   * Raises Toast's E_PROPNF/E_VERBNF with message "E: obj.name" or "E: obj:name()" and value
+   * {obj, name} (execute.cc PUSH_X_NOT_FOUND). A receiver whose object slot reads as #-1, which
+   * in Toast's Var union includes integer -1, gets the short "E: name" form.
+   */
+  static void notFound(
+      VmState state, ErrorValue error, MooValue receiver, String name, WorldTxn world,
+      boolean advanceInstruction) {
+    boolean nothing =
+        (receiver instanceof ObjectValue object && object.value() == -1)
+            || (receiver instanceof IntegerValue integer && integer.value() == -1);
+    String message;
+    if (nothing) {
+      message = error.description() + ": " + name;
+    } else {
+      String separator =
+          error == ErrorValue.E_PROPNF ? "." : error == ErrorValue.E_VERBNF ? ":" : " ";
+      message = error.description() + ": " + receiver.toLiteral() + separator + name
+          + (error == ErrorValue.E_VERBNF ? "()" : "");
+    }
+    raise(state, error,
+        new ListValue(List.of(StringValue.of(message),
+            new ListValue(List.of(receiver, StringValue.of(name))))),
+        world, advanceInstruction);
+  }
+
+  /** Toast's parse_type names (unparse.cc). */
+  private static String typeName(MooValue.Type type) {
+    return switch (type) {
       case ANONYMOUS -> "anonymous object";
       case BOOLEAN -> "bool";
-      default -> actual.type().name().toLowerCase(java.util.Locale.ROOT);
+      default -> type.name().toLowerCase(java.util.Locale.ROOT);
     };
-    raise(state, ErrorValue.E_TYPE,
-        new ListValue(List.of(StringValue.of("Type mismatch (expected " + expected
-            + "; got " + type + ")"), new IntegerValue(0))), world);
   }
 
   static boolean propagateWorldFailure(WorldResult<?> result, VmState state, WorldTxn world) {

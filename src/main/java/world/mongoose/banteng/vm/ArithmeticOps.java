@@ -185,10 +185,32 @@ final class ArithmeticOps {
       }
       return;
     }
-    if (operation == Opcode.ADD && leftValue instanceof StringValue) {
-      ErrorOps.typeMismatch(state, "string", rightValue, world);
+    if (operation == Opcode.ADD) {
+      addTypeMismatch(state, leftValue.type(), rightValue.type(), world);
     } else {
       ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+    }
+  }
+
+  /**
+   * Toast's OP_ADD mismatch selection, which treats the left operand as the wanted type
+   * (execute.cc OP_ADD, the PUSH_TYPE_MISMATCH chain after the operation fails).
+   */
+  private static void addTypeMismatch(
+      VmState state, MooValue.Type left, MooValue.Type right, WorldTxn world) {
+    boolean leftNumber = left == MooValue.Type.INTEGER || left == MooValue.Type.FLOAT;
+    boolean rightNumber = right == MooValue.Type.INTEGER || right == MooValue.Type.FLOAT;
+    if (left == MooValue.Type.STRING) {
+      ErrorOps.typeMismatch(state, right, world, MooValue.Type.STRING);
+    } else if (right == MooValue.Type.STRING && !leftNumber) {
+      ErrorOps.typeMismatch(state, left, world, MooValue.Type.STRING);
+    } else if (leftNumber) {
+      ErrorOps.typeMismatch(state, right, world, left);
+    } else if (rightNumber) {
+      ErrorOps.typeMismatch(state, left, world, right);
+    } else {
+      ErrorOps.typeMismatch(
+          state, left, world, MooValue.Type.INTEGER, MooValue.Type.FLOAT, MooValue.Type.STRING);
     }
   }
 
