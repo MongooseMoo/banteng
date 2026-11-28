@@ -63,7 +63,9 @@ dependencies {
     implementation("info.picocli:picocli:4.7.7")
     implementation("org.bouncycastle:bcprov-jdk18on:1.84")
     implementation("org.jspecify:jspecify:1.0.0")
-    implementation("org.xerial:sqlite-jdbc:3.53.2.0")
+    // Bundles SQLite 3.45.1, the library ToastStunt links. SQLite 3.48 raised the
+    // SQLITE_LIMIT_LENGTH minimum from 1 to 30, which changes sqlite_limit() results.
+    implementation("org.xerial:sqlite-jdbc:3.45.1.0")
 
     rewrite(platform("org.openrewrite.recipe:rewrite-recipe-bom:3.37.0"))
     rewrite("org.openrewrite.recipe:rewrite-static-analysis")

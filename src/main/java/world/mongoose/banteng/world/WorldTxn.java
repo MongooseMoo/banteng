@@ -1531,6 +1531,128 @@ public final class WorldTxn implements AutoCloseable {
     return WorldResult.failed(ErrorValue.E_PROPNF);
   }
 
+  /**
+   * Sets the owner and permissions of the object's own slot for a local or inherited property,
+   * first renaming the definition when a new name is given (Toast's set_property_info).
+   *
+   * <p>Only a definition local to the object can be renamed, and the new name must not reach an
+   * existing, built-in, or descendant property unless it changes only the case. Slots are
+   * positional, so the rename keeps every descendant, anonymous, and WAIF value.
+   */
+  public WorldResult<Boolean> setPropertyInfo(
+      long objectId, String name, long owner, PropertyPerms permissions, Optional<String> newName) {
+    Objects.requireNonNull(name, "name");
+    Objects.requireNonNull(permissions, "permissions");
+    if (object(objectId).isEmpty()) {
+      return WorldResult.failed(ErrorValue.E_INVARG);
+    }
+    String slotName = name;
+    if (newName.isPresent()) {
+      String renamed = newName.orElseThrow();
+      if (!renamePropertyDefinition(objectId, name, renamed)) {
+        return WorldResult.failed(ErrorValue.E_INVARG);
+      }
+      slotName = renamed;
+    }
+    WorldObject object = object(objectId).orElseThrow();
+    List<WorldProperty> properties = new ArrayList<>(object.properties());
+    for (int index = 0; index < properties.size(); index++) {
+      WorldProperty property = properties.get(index);
+      if (property.name().equalsIgnoreCase(slotName)) {
+        properties.set(
+            index,
+            new WorldProperty(
+                property.name(),
+                property.value(),
+                owner,
+                permissions,
+                property.clear(),
+                property.defined()));
+        replaceObject(
+            copyObject(object, object.flags(), object.owner(), object.location(), properties));
+        return WorldResult.ok(true);
+      }
+    }
+    return WorldResult.failed(ErrorValue.E_PROPNF);
+  }
+
+  private boolean renamePropertyDefinition(long objectId, String oldName, String newName) {
+    WorldObject object = object(objectId).orElseThrow();
+    boolean local =
+        object.properties().stream()
+            .anyMatch(property -> property.defined() && property.name().equalsIgnoreCase(oldName));
+    if (!local) {
+      return false;
+    }
+    Set<Long> affected = PropertyLayoutEngine.descendantsOf(Set.of(objectId), working.objects());
+    if (!oldName.equalsIgnoreCase(newName)) {
+      if (WorldProperty.isReservedName(newName) || propertyFor(objectId, newName).isPresent()) {
+        return false;
+      }
+      for (long descendantId : affected) {
+        if (localProperty(object(descendantId).orElseThrow(), newName).isPresent()) {
+          return false;
+        }
+      }
+    }
+    Map<Long, WorldObject> objects = new LinkedHashMap<>(working.objects());
+    for (long affectedId : affected) {
+      WorldObject affectedObject = Objects.requireNonNull(objects.get(affectedId));
+      objects.put(
+          affectedId,
+          copyObject(
+              affectedObject,
+              affectedObject.flags(),
+              affectedObject.owner(),
+              affectedObject.location(),
+              renamedSlots(affectedObject.properties(), oldName, newName)));
+    }
+    replaceWorld(working.players(), objects);
+    for (Map.Entry<AnonymousObjectValue, WorldAnonymousObject> entry :
+        List.copyOf(working.anonymousObjects().entrySet())) {
+      WorldAnonymousObject anonymous = entry.getValue();
+      if (PropertyLayoutEngine.usesAffectedAncestor(anonymous.parents(), objects, affected)) {
+        replaceAnonymousObject(
+            entry.getKey(),
+            new WorldAnonymousObject(
+                anonymous.name(),
+                anonymous.flags(),
+                anonymous.owner(),
+                anonymous.parents(),
+                anonymous.verbs(),
+                renamedSlots(anonymous.properties(), oldName, newName)));
+      }
+    }
+    if (oldName.startsWith(":") && newName.startsWith(":")) {
+      for (Map.Entry<WaifValue, WorldWaif> entry : List.copyOf(working.waifs().entrySet())) {
+        if (affected.contains(entry.getKey().classObject().value())) {
+          replaceWaif(
+              entry.getKey(),
+              new WorldWaif(renamedSlots(entry.getValue().properties(), oldName, newName)));
+        }
+      }
+    }
+    return true;
+  }
+
+  private static List<WorldProperty> renamedSlots(
+      List<WorldProperty> properties, String oldName, String newName) {
+    List<WorldProperty> renamed = new ArrayList<>(properties.size());
+    for (WorldProperty property : properties) {
+      renamed.add(
+          property.name().equalsIgnoreCase(oldName)
+              ? new WorldProperty(
+                  newName,
+                  property.value(),
+                  property.owner(),
+                  property.perms(),
+                  property.clear(),
+                  property.defined())
+              : property);
+    }
+    return renamed;
+  }
+
   /** Adds one local verb using the existing immutable verb record. */
   public int addVerb(long objectId, String names, long owner, VerbPerms permissions, ArgSpec dobj, int preposition, ArgSpec iobj) {
     return addVerbFor(objectId, names, owner, permissions, dobj, preposition, iobj);

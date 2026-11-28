@@ -204,7 +204,8 @@ final class PcreService {
     return added;
   }
 
-  private static NamedPattern translatePattern(String source) {
+  private static NamedPattern translatePattern(String pcreSource) {
+    String source = PcreLookbehind.check(pcreSource);
     StringBuilder translated = new StringBuilder(source.length());
     Map<Integer, String> names = new LinkedHashMap<>();
     Matcher quantifier = COUNTED_QUANTIFIER.matcher(source);

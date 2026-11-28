@@ -290,20 +290,25 @@ public final class SqliteBuiltins {
     }
   }
 
+  /** Toast's sqlite3_exec: run each statement in turn and collect every row; stop at an error. */
   private BuiltinResult executeQuery(Database database, String sql, boolean headers) {
     synchronized (database.executionLock) {
-      try (Statement statement = database.connection.createStatement()) {
-        if (emptySql(database, sql)) {
-          return BuiltinResult.value(new ListValue(List.of()));
+      List<MooValue> rows = new ArrayList<>();
+      try {
+        for (String statementSql : SqliteStatements.split(sql)) {
+          if (emptySql(database, statementSql)) {
+            continue;
+          }
+          try (Statement statement = database.connection.createStatement()) {
+            database.activeStatement = statement;
+            if (statement.execute(statementSql)) {
+              try (ResultSet result = statement.getResultSet()) {
+                rows.addAll(rows(database, result, headers).elements());
+              }
+            }
+          }
         }
-        database.activeStatement = statement;
-        boolean hasRows = statement.execute(sql);
-        if (!hasRows) {
-          return BuiltinResult.value(new ListValue(List.of()));
-        }
-        try (ResultSet result = statement.getResultSet()) {
-          return BuiltinResult.value(rows(database, result, headers));
-        }
+        return BuiltinResult.value(new ListValue(rows));
       } catch (SQLException failure) {
         return errorResult(failure);
       } finally {
@@ -320,7 +325,8 @@ public final class SqliteBuiltins {
         }
         try (PreparedStatement statement = database.connection.prepareStatement(sql)) {
           database.activeStatement = statement;
-          bind(statement, parameters);
+          bind(statement, parameters, database.connection.getDatabase()
+              .limit(SQLiteLimits.SQLITE_LIMIT_LENGTH.getId(), -1));
           boolean hasRows = statement.execute();
           if (!hasRows) {
             return BuiltinResult.value(new ListValue(List.of()));
@@ -370,19 +376,33 @@ public final class SqliteBuiltins {
     }
   }
 
-  private static void bind(PreparedStatement statement, ListValue parameters) throws SQLException {
+  private static void bind(PreparedStatement statement, ListValue parameters, int lengthLimit)
+      throws SQLException {
     int available = statement.getParameterMetaData().getParameterCount();
     int index = 1;
     for (MooValue parameter : parameters.elements()) {
       if (index > available) break;
       switch (parameter) {
-        case StringValue string -> statement.setString(index, string.text());
+        case StringValue string -> bindText(statement, index, string.text(), lengthLimit);
         case IntegerValue integer -> statement.setInt(index, (int) integer.value());
         case FloatValue floating -> statement.setDouble(index, floating.value());
-        case ObjectValue object -> statement.setString(index, "#" + object.value());
+        case ObjectValue object -> bindText(statement, index, "#" + object.value(), lengthLimit);
         default -> statement.setObject(index, null);
       }
       index++;
+    }
+  }
+
+  /**
+   * sqlite3_bind_text refuses text longer than SQLITE_LIMIT_LENGTH with SQLITE_TOOBIG. Toast
+   * ignores bind results, so the parameter stays NULL; JDBC would instead fail the statement.
+   */
+  private static void bindText(PreparedStatement statement, int index, String text, int limit)
+      throws SQLException {
+    if (text.getBytes(StandardCharsets.UTF_8).length > limit) {
+      statement.setObject(index, null);
+    } else {
+      statement.setString(index, text);
     }
   }
 

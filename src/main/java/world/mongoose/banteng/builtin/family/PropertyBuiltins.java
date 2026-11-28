@@ -43,6 +43,7 @@ public final class PropertyBuiltins {
                         Optional.empty()))).implementation(call -> addProperty(call.arguments(), call.world(), call.programmer()));
         registrar.builtin("properties", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> properties(call.arguments(), call.world(), call.programmer()));
         registrar.builtin("property_info", List.of(new CallShape(List.of(ANY, STRING), List.of(), Optional.empty()))).implementation(call -> propertyInfo(call.arguments(), call.world(), call.programmer()));
+        registrar.builtin("set_property_info", List.of(new CallShape(List.of(ANY, STRING, Set.of(ArgType.LIST)), List.of(), Optional.empty()))).implementation(call -> setPropertyInfo(call.arguments(), call.world(), call.programmer()));
         registrar.builtin("is_clear_property", List.of(new CallShape(List.of(ANY, STRING), List.of(), Optional.empty()))).implementation(call -> isClearProperty(call.arguments(), call.world(), call.programmer()));
         registrar.builtin("clear_property", List.of(new CallShape(List.of(ANY, STRING), List.of(), Optional.empty()))).implementation(call -> clearProperty(call.arguments(), call.world(), call.programmer()));
         registrar.builtin("delete_property", List.of(new CallShape(List.of(ANY, STRING), List.of(), Optional.empty()))).implementation(call -> deleteProperty(call.arguments(), call.world(), call.programmer()));
@@ -59,19 +60,9 @@ public final class PropertyBuiltins {
         if (world.object(owner.value()).isEmpty()) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
-        int permissions = 0;
-        String permissionText = permissionValue.text();
-        for (int index = 0; index < permissionText.length(); index++) {
-            permissions |=
-                    switch (Character.toLowerCase(permissionText.charAt(index))) {
-                        case 'r' -> 1;
-                        case 'w' -> 2;
-                        case 'c' -> 4;
-                        default -> -1;
-                    };
-            if (permissions < 0) {
-                return BuiltinResult.error(ErrorValue.E_INVARG);
-            }
+        int permissions = permissionBits(permissionValue.text());
+        if (permissions < 0) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         MooValue receiver = arguments.get(0);
         Optional<ErrorValue> ownershipError =
@@ -91,6 +82,67 @@ public final class PropertyBuiltins {
                         owner.value(),
                         new PropertyPerms(permissions));
         return mutationResult(added, new IntegerValue(0));
+    }
+
+    /** Toast's property permission letters, in either case; -1 for any other character. */
+    private static int permissionBits(String text) {
+        int permissions = 0;
+        for (int index = 0; index < text.length(); index++) {
+            permissions |=
+                    switch (Character.toLowerCase(text.charAt(index))) {
+                        case 'r' -> 1;
+                        case 'w' -> 2;
+                        case 'c' -> 4;
+                        default -> -1;
+                    };
+            if (permissions < 0) {
+                return -1;
+            }
+        }
+        return permissions;
+    }
+
+    /** Toast's set_property_info(object, name, {owner, perms [, new-name]}). */
+    private static BuiltinResult setPropertyInfo(
+            List<MooValue> arguments, WorldTxn world, long programmer) {
+        if (!(arguments.getFirst() instanceof ObjectValue object)) {
+            return BuiltinResult.error(ErrorValue.E_TYPE);
+        }
+        if (world.object(object.value()).isEmpty()) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        List<MooValue> info = ((ListValue) arguments.get(2)).elements();
+        if ((info.size() != 2 && info.size() != 3)
+                || !(info.get(0) instanceof ObjectValue owner)
+                || !(info.get(1) instanceof StringValue permissionValue)
+                || (info.size() == 3 && !(info.get(2) instanceof StringValue))) {
+            return BuiltinResult.error(ErrorValue.E_TYPE);
+        }
+        if (world.object(owner.value()).isEmpty()) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        int permissions = permissionBits(permissionValue.text());
+        if (permissions < 0) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        String name = ((StringValue) arguments.get(1)).text();
+        WorldProperty property =
+                WorldProperty.isReservedName(name)
+                        ? null
+                        : world.property(object.value(), name).orElse(null);
+        if (property == null) {
+            return BuiltinResult.error(ErrorValue.E_PROPNF);
+        }
+        if (!Access.canWrite(world, programmer, property.owner(), property.perms())
+                || (!world.isWizard(programmer) && property.owner() != owner.value())) {
+            return BuiltinResult.error(ErrorValue.E_PERM);
+        }
+        Optional<String> newName =
+                info.size() == 3 ? Optional.of(((StringValue) info.get(2)).text()) : Optional.empty();
+        return mutationResult(
+                world.setPropertyInfo(
+                        object.value(), name, owner.value(), new PropertyPerms(permissions), newName),
+                new IntegerValue(0));
     }
 
     private static BuiltinResult properties(

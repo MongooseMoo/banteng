@@ -222,6 +222,7 @@ final class BuiltinCatalogTest {
           "seconds_left",
           "set_connection_option",
           "set_player_flag",
+          "set_property_info",
           "set_task_perms",
           "set_thread_mode",
           "set_verb_args",

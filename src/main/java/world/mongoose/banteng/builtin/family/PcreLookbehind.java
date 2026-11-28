@@ -1,0 +1,476 @@
+package world.mongoose.banteng.builtin.family;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.PatternSyntaxException;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * PCRE2 10.42's fixed-length lookbehind rule, which Toast links.
+ *
+ * <p>Each top-level branch of a lookbehind must match a fixed number of characters, and every
+ * group nested inside it must have branches of one length. Java accepts bounded variable-width
+ * lookbehinds and rejects every backreference inside one, so this pass rejects what PCRE2 rejects
+ * and rewrites each fixed-length backreference inside a lookbehind into an equivalent fixed-width
+ * lookahead that Java accepts. The returned source is still PCRE syntax.
+ */
+final class PcreLookbehind {
+  private static final int VARIABLE = -1;
+
+  private final String source;
+  private final StringBuilder output;
+  private final Map<Integer, Integer> groupLengths = new HashMap<>();
+  private final Map<String, Integer> groupNumbers = new HashMap<>();
+  private int position;
+  private int groupCount;
+  private int lookbehindDepth;
+
+  private PcreLookbehind(String source) {
+    this.source = source;
+    this.output = new StringBuilder(source.length());
+  }
+
+  static String check(String source) {
+    PcreLookbehind checker = new PcreLookbehind(source);
+    while (checker.position < source.length()) {
+      checker.alternation();
+      if (checker.position < source.length()) {
+        // An unmatched ')' is left for the regular-expression compiler to report.
+        checker.copy(1);
+      }
+    }
+    return checker.output.toString();
+  }
+
+  /** Parses branches up to an unconsumed ')' or the end, returning each branch's length. */
+  private List<Integer> alternation() {
+    List<Integer> branches = new ArrayList<>();
+    branches.add(sequence());
+    while (peek('|')) {
+      copy(1);
+      branches.add(sequence());
+    }
+    return branches;
+  }
+
+  private int sequence() {
+    int length = 0;
+    while (position < source.length() && !peek('|') && !peek(')')) {
+      length = add(length, quantified(item()));
+    }
+    return length;
+  }
+
+  private int quantified(int length) {
+    if (position >= source.length()) {
+      return length;
+    }
+    char current = source.charAt(position);
+    int repeated;
+    if (current == '?' || current == '*' || current == '+') {
+      copy(1);
+      repeated = length == 0 ? 0 : VARIABLE;
+    } else if (current == '{' && countedQuantifierEnd() > 0) {
+      int end = countedQuantifierEnd();
+      String body = source.substring(position + 1, end);
+      copy(end + 1 - position);
+      int comma = body.indexOf(',');
+      if (comma < 0) {
+        repeated = multiply(length, count(body));
+      } else if (body.substring(0, comma).equals(body.substring(comma + 1))) {
+        repeated = multiply(length, count(body.substring(0, comma)));
+      } else {
+        repeated = length == 0 ? 0 : VARIABLE;
+      }
+    } else {
+      return length;
+    }
+    if (peek('?') || peek('+')) {
+      copy(1);
+    }
+    return repeated;
+  }
+
+  /** Index of the '}' closing a PCRE2 10.42 counted quantifier at the cursor, or -1. */
+  private int countedQuantifierEnd() {
+    int index = position + 1;
+    int digits = 0;
+    while (index < source.length() && isDigit(source.charAt(index))) {
+      index++;
+      digits++;
+    }
+    if (digits == 0) {
+      return -1;
+    }
+    if (index < source.length() && source.charAt(index) == ',') {
+      index++;
+      while (index < source.length() && isDigit(source.charAt(index))) {
+        index++;
+      }
+    }
+    return index < source.length() && source.charAt(index) == '}' ? index : -1;
+  }
+
+  private int item() {
+    char current = source.charAt(position);
+    return switch (current) {
+      case '\\' -> escape();
+      case '[' -> characterClass();
+      case '(' -> group();
+      case '^', '$' -> {
+        copy(1);
+        yield 0;
+      }
+      default -> {
+        // PCRE2 counts code points; a surrogate pair is one character.
+        copy(Character.charCount(source.codePointAt(position)));
+        yield 1;
+      }
+    };
+  }
+
+  private int escape() {
+    if (position + 1 >= source.length()) {
+      copy(1);
+      return 1;
+    }
+    char escape = source.charAt(position + 1);
+    return switch (escape) {
+      case 'Q' -> {
+        int end = source.indexOf("\\E", position + 2);
+        int literalEnd = end < 0 ? source.length() : end;
+        int length = literalEnd - (position + 2);
+        copy((end < 0 ? source.length() : end + 2) - position);
+        yield length;
+      }
+      case 'E' -> {
+        copy(2);
+        yield 0;
+      }
+      case 'b', 'B', 'A', 'z', 'Z', 'G', 'K' -> {
+        copy(2);
+        yield 0;
+      }
+      case 'R', 'X' -> {
+        copy(2);
+        yield VARIABLE;
+      }
+      case 'x', 'o', 'p', 'P', 'N' -> {
+        if (position + 2 < source.length() && source.charAt(position + 2) == '{') {
+          int end = source.indexOf('}', position + 3);
+          copy((end < 0 ? source.length() : end + 1) - position);
+        } else if (escape == 'x') {
+          int end = position + 2;
+          while (end < source.length() && end < position + 4 && isHex(source.charAt(end))) {
+            end++;
+          }
+          copy(end - position);
+        } else if (escape == 'p' || escape == 'P') {
+          copy(Math.min(3, source.length() - position));
+        } else {
+          copy(2);
+        }
+        yield 1;
+      }
+      case 'c' -> {
+        copy(Math.min(3, source.length() - position));
+        yield 1;
+      }
+      case 'g' -> {
+        yield backreference(gReference());
+      }
+      case 'k' -> {
+        yield backreference(kReference());
+      }
+      default -> {
+        if (escape == '0') {
+          int end = position + 2;
+          while (end < source.length() && end < position + 4 && isOctal(source.charAt(end))) {
+            end++;
+          }
+          copy(end - position);
+          yield 1;
+        }
+        if (isDigit(escape)) {
+          yield backreference(numericReference());
+        }
+        copy(2);
+        yield 1;
+      }
+    };
+  }
+
+  /** A parsed backreference: its text span, and the group it names, or -1 if unresolved. */
+  private record Reference(int end, int group) {}
+
+  private Reference numericReference() {
+    int end = position + 1;
+    long number = 0;
+    while (end < source.length() && isDigit(source.charAt(end))) {
+      number = Math.min(10 * number + source.charAt(end) - '0', Integer.MAX_VALUE);
+      end++;
+    }
+    return new Reference(end, (int) number);
+  }
+
+  private Reference gReference() {
+    int start = position + 2;
+    boolean braced = start < source.length() && source.charAt(start) == '{';
+    int nameStart = braced ? start + 1 : start;
+    int end = nameStart;
+    if (end < source.length() && (source.charAt(end) == '-' || source.charAt(end) == '+')) {
+      end++;
+    }
+    while (end < source.length()
+        && (braced ? source.charAt(end) != '}' : isDigit(source.charAt(end)))) {
+      end++;
+    }
+    String reference = source.substring(nameStart, end);
+    int close = braced && end < source.length() ? end + 1 : end;
+    return new Reference(close, resolve(reference));
+  }
+
+  private Reference kReference() {
+    int open = position + 2;
+    if (open >= source.length()) {
+      return new Reference(open, -1);
+    }
+    char closing = switch (source.charAt(open)) {
+      case '<' -> '>';
+      case '\'' -> '\'';
+      case '{' -> '}';
+      default -> '\0';
+    };
+    int end = closing == '\0' ? -1 : source.indexOf(closing, open + 1);
+    if (end < 0) {
+      return new Reference(open, -1);
+    }
+    return new Reference(end + 1, groupNumbers.getOrDefault(source.substring(open + 1, end), -1));
+  }
+
+  private int resolve(String reference) {
+    if (reference.isEmpty()) {
+      return -1;
+    }
+    try {
+      int number = Integer.parseInt(reference);
+      if (reference.charAt(0) == '-') {
+        return groupCount + number + 1;
+      }
+      if (reference.charAt(0) == '+') {
+        return groupCount + number;
+      }
+      return number;
+    } catch (NumberFormatException named) {
+      return groupNumbers.getOrDefault(reference, -1);
+    }
+  }
+
+  private int backreference(Reference reference) {
+    int length = groupLengths.getOrDefault(reference.group(), VARIABLE);
+    if (lookbehindDepth > 0 && length != VARIABLE) {
+      output.append("(?:(?=\\").append(reference.group()).append(")[\\s\\S]{").append(length)
+          .append("})");
+      position = reference.end();
+    } else {
+      copy(reference.end() - position);
+    }
+    return length;
+  }
+
+  private int characterClass() {
+    int index = position + 1;
+    if (index < source.length() && source.charAt(index) == '^') {
+      index++;
+    }
+    if (index < source.length() && source.charAt(index) == ']') {
+      index++;
+    }
+    while (index < source.length() && source.charAt(index) != ']') {
+      if (source.charAt(index) == '\\') {
+        index += 2;
+      } else if (source.startsWith("[:", index)) {
+        int end = source.indexOf(":]", index + 2);
+        index = end < 0 ? index + 1 : end + 2;
+      } else {
+        index++;
+      }
+    }
+    copy(Math.min(index + 1, source.length()) - position);
+    return 1;
+  }
+
+  private int group() {
+    if (source.startsWith("(*", position) || source.startsWith("(?#", position)) {
+      skipPastClose();
+      return 0;
+    }
+    if (source.startsWith("(?=", position) || source.startsWith("(?!", position)) {
+      copy(3);
+      groupBody();
+      return 0;
+    }
+    if (source.startsWith("(?<=", position) || source.startsWith("(?<!", position)) {
+      int start = position;
+      copy(4);
+      lookbehindDepth++;
+      List<Integer> branches = groupBody();
+      lookbehindDepth--;
+      if (branches.contains(VARIABLE)) {
+        throw new PatternSyntaxException("lookbehind assertion is not fixed length", source, start);
+      }
+      return 0;
+    }
+    if (source.startsWith("(?(", position)) {
+      copy(2);
+      if (source.startsWith("(?", position)) {
+        group();
+      } else {
+        skipPastClose();
+      }
+      groupBody();
+      return VARIABLE;
+    }
+    String name = captureName();
+    if (name != null || !source.startsWith("(?", position)) {
+      int number = ++groupCount;
+      if (name != null) {
+        groupNumbers.put(name, number);
+        copy(nameEnd() + 1 - position);
+      } else {
+        copy(1);
+      }
+      int length = equalLength(groupBody());
+      groupLengths.put(number, length);
+      return length;
+    }
+    if (isRecursionOrNamedReference()) {
+      skipPastClose();
+      return VARIABLE;
+    }
+    int colon = optionEnd();
+    if (colon > 0 && source.charAt(colon) == ')') {
+      copy(colon + 1 - position);
+      return 0;
+    }
+    // (?: (?| (?> and (?flags: all group without capturing.
+    copy(colon > 0 ? colon + 1 - position : Math.min(3, source.length() - position));
+    return equalLength(groupBody());
+  }
+
+  /** Parses a group's branches and its closing ')'. */
+  private List<Integer> groupBody() {
+    List<Integer> branches = alternation();
+    if (peek(')')) {
+      copy(1);
+    }
+    return branches;
+  }
+
+  private @Nullable String captureName() {
+    int start;
+    if (source.startsWith("(?P<", position)) {
+      start = position + 4;
+    } else if ((source.startsWith("(?<", position) || source.startsWith("(?'", position))
+        && position + 3 < source.length()
+        && source.charAt(position + 3) != '='
+        && source.charAt(position + 3) != '!') {
+      start = position + 3;
+    } else {
+      return null;
+    }
+    int end = nameEnd();
+    return end > start ? source.substring(start, end) : null;
+  }
+
+  private int nameEnd() {
+    char closing = source.charAt(position + 2) == '\'' ? '\'' : '>';
+    return source.indexOf(closing, position + 3);
+  }
+
+  private boolean isRecursionOrNamedReference() {
+    if (position + 2 >= source.length()) {
+      return false;
+    }
+    char kind = source.charAt(position + 2);
+    return kind == 'R' || kind == '&' || kind == '+' || kind == '-' || isDigit(kind)
+        || source.startsWith("(?P=", position) || source.startsWith("(?P>", position);
+  }
+
+  /** Index of the ':' or ')' ending an inline option setting such as (?i or (?-x, or -1. */
+  private int optionEnd() {
+    int index = position + 2;
+    while (index < source.length()) {
+      char current = source.charAt(index);
+      if (current == ':' || current == ')') {
+        return index;
+      }
+      if (!Character.isLetter(current) && current != '-' && current != '^') {
+        return current == '|' || current == '>' ? index : -1;
+      }
+      index++;
+    }
+    return -1;
+  }
+
+  private void skipPastClose() {
+    int end = source.indexOf(')', position);
+    copy((end < 0 ? source.length() : end + 1) - position);
+  }
+
+  private static int equalLength(List<Integer> branches) {
+    int first = branches.getFirst();
+    for (int branch : branches) {
+      if (branch != first) {
+        return VARIABLE;
+      }
+    }
+    return first;
+  }
+
+  private static int add(int left, int right) {
+    if (left == VARIABLE || right == VARIABLE) {
+      return VARIABLE;
+    }
+    return (int) Math.min((long) left + right, Integer.MAX_VALUE);
+  }
+
+  /** A decimal repeat count, capped so oversized counts reach the translator's own limit check. */
+  private static long count(String digits) {
+    long count = 0;
+    for (int index = 0; index < digits.length(); index++) {
+      count = Math.min(10 * count + digits.charAt(index) - '0', Integer.MAX_VALUE);
+    }
+    return count;
+  }
+
+  private static int multiply(int length, long count) {
+    if (length == VARIABLE) {
+      return VARIABLE;
+    }
+    return (int) Math.min(length * count, Integer.MAX_VALUE);
+  }
+
+  private boolean peek(char expected) {
+    return position < source.length() && source.charAt(position) == expected;
+  }
+
+  private void copy(int count) {
+    output.append(source, position, position + count);
+    position += count;
+  }
+
+  private static boolean isDigit(char value) {
+    return value >= '0' && value <= '9';
+  }
+
+  private static boolean isOctal(char value) {
+    return value >= '0' && value <= '7';
+  }
+
+  private static boolean isHex(char value) {
+    return isDigit(value) || (value >= 'a' && value <= 'f') || (value >= 'A' && value <= 'F');
+  }
+}

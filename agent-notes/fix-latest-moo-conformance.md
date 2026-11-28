@@ -18,7 +18,12 @@ The ninth batch is on PR #140. It moves the pure reserved-name lookup to `WorldP
 
 The tenth batch is on PR #140. It applies `boot_player()` through the scheduler's existing synchronous host path, advances past a non-debug list quota error, checks exhaustion before running any charged instruction, handles empty SQLite statements before JDBC registers a null statement pointer, and times out an active outbound connect when its socket timeout or `SIGALRM` fires. Before the fixes, focused tests reproduced the non-debug operand-stack underflow and the duplicate JDBC statement pointer. The complete batch passed `installDist compileTestJava` and the edited `MooVmTest`. Hosted stock reported 10 failures, 13,008 passes, and 1,456 declared skips. All four admission probes passed. Stock failure prevented promotion. Hosted Java found one stale scheduling assertion. The test-only correction for `boot_player()` passed its focused test.
 
+The eleventh batch addresses the last ten stock failures. `PcreLookbehind` applies PCRE2 10.42's lookbehind rule before translation: each top-level branch must have a fixed length and nested groups must have equal-length branches. It rewrites a backreference to a fixed-length group inside a lookbehind as `(?:(?=\N)[\s\S]{L})`, because Java rejects every lookbehind backreference. The build now uses `sqlite-jdbc` 3.45.1.0, which bundles SQLite 3.45.1 as Toast links it. `sqlite_query` runs each statement found by a port of SQLite's `sqlite3_complete()` state machine. `sqlite_execute` binds NULL for text over `SQLITE_LIMIT_LENGTH`, as Toast's ignored `sqlite3_bind_text` failure leaves it. `set_property_info()` is new, following Toast's `bf_set_prop_info`. Its rename keeps descendant, anonymous, and WAIF values by renaming the slots in place.
+
 ## Decisions and why
+
+- Link SQLite 3.45.1 through `sqlite-jdbc` 3.45.1.0 rather than emulating the length limit. SQLite 3.48.0 raised the `SQLITE_LIMIT_LENGTH` minimum from 1 to 30 (sqlite.org release log 3.48.0). GitHub lists no advisory for `sqlite-jdbc` 3.45.1.0; its only advisory covers versions below 3.41.2.2. The jar's SHA-1 matches Maven Central's published value.
+- Split `sqlite_query` SQL with SQLite's own `complete.c` boundaries, because JDBC prepares only the first statement and exposes no unparsed tail.
 
 - Use Banteng's existing managed stock Test.db with admission and the separate promotion run. Keep the suite expectations, profiles, and strict skip handling.
 - Keep the original dirty checkout separate. Publish the fixes in PR #140 and leave it open.
@@ -36,7 +41,11 @@ The tenth batch is on PR #140. It applies `boot_player()` through the scheduler'
 - Banteng's outbound socket uses a blocking `Socket.connect` without the configured timeout, and queues `SIGALRM` behind the same authorized builtin. Pinned Toast installs a connect timer and raises `E_INVARG` with `Connection failure` for timeout.
 - The reference build linked SQLite 3.45.1 and PCRE2 10.42. SQLite raised the minimum length limit from 1 to 30 in version 3.48. Banteng's bundled SQLite uses 30, which the ninth run confirmed. The stock assertions expect 1 and behavior below 30.
 
+- Master's Gradle build fails on Windows at `:nativeSignals`, which compiles the POSIX `signals.c` on every host (since commit "Bridge external POSIX signals without replacing JVM fault behavior"). Build this branch in WSL. The separate Windows repair is on branch `fix/windows-launch`.
+- `gradlew --write-verification-metadata` rewrites `gradle/verification-metadata.xml` with LF endings, but the committed file mixes CRLF and LF. Apply only the changed component entry to the committed bytes.
+- `sqlite_query` and `sqlite_execute` failures with SQLite 3.45.1 under `sqlite-jdbc` were probed directly. Oversized `SELECT` text and column names give "string or blob too big" as Toast does.
+
 ## Next step
 
-1. Verify the corrected Java assertion in hosted CI.
-2. The stock report still has six PCRE2 lookbehind failures, three SQLite failures covering native length limits and multi-statement execution, and one missing `set_property_info()` failure. Verify both managed profiles after resolving those differences.
+1. Finish the focused WSL run (`builtin.family.*` and `BuiltinCatalogTest`) after the NullAway fix in `renamePropertyDefinition`, then push the eleventh batch and verify all hosted jobs on PR #140.
+2. Merge PR #140, then rebase PR #141 onto master.
