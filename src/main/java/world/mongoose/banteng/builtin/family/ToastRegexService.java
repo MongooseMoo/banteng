@@ -64,6 +64,8 @@ final class ToastRegexService {
       matcher.reset(input);
       matcher.region(start, input.length());
       matcher.useAnchoringBounds(false);
+      // Anchors and word boundaries look at the character before the region, as regexpr.c does.
+      matcher.useTransparentBounds(true);
       if (matcher.lookingAt()) {
         return Optional.of(matcher);
       }
@@ -90,10 +92,16 @@ final class ToastRegexService {
             subject));
   }
 
+  /**
+   * Translates Toast's MOO dialect (regexpr.c with RE_CONTEXT_INDEP_OPS, set by pattern.cc). A '^'
+   * is valid only where regexpr.c's beginning_context holds: at the start or right after "%(" or
+   * "%|". '^' matches at the start or after a newline and '$' at the end or before a newline.
+   */
   private static String translate(String source) {
     StringBuilder translated = new StringBuilder(source.length() * 2);
     boolean inClass = false;
     boolean firstClassMember = false;
+    boolean beginningContext = true;
     for (int index = 0; index < source.length(); index++) {
       char current = source.charAt(index);
       if (inClass) {
@@ -117,24 +125,30 @@ final class ToastRegexService {
         if (++index >= source.length()) {
           throw new PatternSyntaxException("trailing percent escape", source, index - 1);
         }
-        appendPercentEscape(translated, source.charAt(index));
+        char escaped = source.charAt(index);
+        appendPercentEscape(translated, escaped);
+        beginningContext = escaped == '(' || escaped == '|';
         continue;
       }
+      if (current == '^' && !beginningContext) {
+        throw new PatternSyntaxException("misplaced beginning-of-line anchor", source, index);
+      }
+      beginningContext = false;
       switch (current) {
         case '[' -> {
           translated.append(current);
           inClass = true;
           firstClassMember = true;
         }
-        case '^' -> translated.append("\\A");
+        case '^' -> translated.append("(?<![^\\n])");
         case '$' -> {
           int following = index + 1;
           if (following < source.length()
               && !source.startsWith("%|", following)
               && !source.startsWith("%)", following)) {
-            throw new PatternSyntaxException("misplaced end-of-string anchor", source, index);
+            throw new PatternSyntaxException("misplaced end-of-line anchor", source, index);
           }
-          translated.append("\\z");
+          translated.append("(?![^\\n])");
         }
         case '(', ')', '{', '}', '|', '\\' -> translated.append('\\').append(current);
         default -> translated.append(current);
