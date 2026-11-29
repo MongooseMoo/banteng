@@ -168,6 +168,7 @@ public final class Banteng implements Callable<Integer> {
         scheduler.restoreTasks(loaded.tasks());
         for (ListValue script : startupScripts()) runtime().startScript(script);
         server.serve(() -> signals.dispatch(server::handleSignal));
+        signals.awaitShutdown();
       }
     }
     return CommandLine.ExitCode.OK;

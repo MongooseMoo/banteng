@@ -388,7 +388,8 @@ public final class PublicationScheduler implements AutoCloseable {
     CompletableFuture<PublishedOutput> published = new CompletableFuture<>();
     synchronized (this) {
       if (closed && (request.operation() == MooRuntime.Operation.STARTUP
-          || request.operation() == MooRuntime.Operation.TIMEOUT)) {
+          || request.operation() == MooRuntime.Operation.TIMEOUT
+          || request.operation() == MooRuntime.Operation.CLOSE)) {
         return new PublishedOutput(List.of(), request.operation() == MooRuntime.Operation.TIMEOUT
             ? Optional.of(new MooRuntime.LoginTimeoutResult.Done()) : Optional.empty());
       }
@@ -1427,7 +1428,8 @@ public final class PublicationScheduler implements AutoCloseable {
     executor.shutdownNow();
     IllegalStateException failure = new IllegalStateException("publication scheduler is closed");
     for (Ingress input : pending) {
-      if (input.operation() == MooRuntime.Operation.STARTUP) {
+      if (input.operation() == MooRuntime.Operation.STARTUP
+          || input.operation() == MooRuntime.Operation.CLOSE) {
         input.future().complete(new PublishedOutput(input.output(), Optional.empty()));
       } else if (input.operation() == MooRuntime.Operation.TIMEOUT) {
         input.future().complete(new PublishedOutput(

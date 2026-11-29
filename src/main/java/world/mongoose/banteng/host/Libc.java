@@ -11,6 +11,7 @@ import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.StringTokenizer;
 
@@ -78,8 +79,15 @@ public final class Libc {
     }
   }
 
-  /** Reads a clock using the Linux timespec layout. */
+  /** Reads wall or monotonic time using the platform's clock implementation. */
   public static double clockTime(int clockId) {
+    if (System.getProperty("os.name").startsWith("Windows")) {
+      if (clockId == 0) {
+        Instant now = Instant.now();
+        return now.getEpochSecond() + now.getNano() / 1_000_000_000.0;
+      }
+      return System.nanoTime() / 1_000_000_000.0;
+    }
     Bindings api = bindings("clock_gettime");
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment timespec = arena.allocate(16, Long.BYTES);

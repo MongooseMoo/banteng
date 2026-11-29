@@ -3907,13 +3907,13 @@ final class BuiltinCatalogTest {
   }
 
   @Test
-  void createDecrementsEveryValidOwnersQuotaAndExhaustionAllocatesNothing() {
+  void createLeavesObsoleteOwnershipQuotaPropertiesUnchanged() {
     BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
     BuiltinSpec create = catalog.spec("create").orElseThrow();
     WorldProperty programmerQuota =
         new WorldProperty(
             "ownership_quota",
-            new IntegerValue(2),
+            new IntegerValue(0),
             1,
             new PropertyPerms(0),
             false,
@@ -3990,7 +3990,7 @@ final class BuiltinCatalogTest {
               )
               .orElseThrow());
       assertEquals(
-          new IntegerValue(1),
+          new IntegerValue(0),
           transaction.readObjectProperty(1, "ownership_quota").orElseThrow());
 
       assertInstanceOf(
@@ -4018,7 +4018,7 @@ final class BuiltinCatalogTest {
               )
               .orElseThrow());
       assertEquals(
-          new IntegerValue(0),
+          new IntegerValue(1),
           transaction.readObjectProperty(4, "ownership_quota").orElseThrow());
 
       assertInstanceOf(
@@ -4027,24 +4027,27 @@ final class BuiltinCatalogTest {
               )
               .orElseThrow());
       assertEquals(
-          new IntegerValue(0),
+          new IntegerValue(1),
           transaction.readObjectProperty(9, "ownership_quota").orElseThrow());
 
       int permanentCount = transaction.objectCount();
       int anonymousCount = transaction.snapshot().anonymousObjects().size();
-      BuiltinResult exhaustedPermanent =
+      BuiltinResult additionalPermanent =
           invoke(catalog, create, List.of(new ObjectValue(2)), transaction, 1);
-      BuiltinResult exhaustedAnonymous =
+      BuiltinResult additionalAnonymous =
           invoke(
               catalog,
               create,
               List.of(new ObjectValue(2), new IntegerValue(1)),
               transaction,
               1);
-      assertEquals(Optional.of(ErrorValue.E_QUOTA), error(exhaustedPermanent));
-      assertEquals(Optional.of(ErrorValue.E_QUOTA), error(exhaustedAnonymous));
-      assertEquals(permanentCount, transaction.objectCount());
-      assertEquals(anonymousCount, transaction.snapshot().anonymousObjects().size());
+      assertInstanceOf(ObjectValue.class, value(additionalPermanent).orElseThrow());
+      assertInstanceOf(AnonymousObjectValue.class, value(additionalAnonymous).orElseThrow());
+      assertEquals(permanentCount + 1, transaction.objectCount());
+      assertEquals(anonymousCount + 1, transaction.snapshot().anonymousObjects().size());
+      assertEquals(
+          new IntegerValue(0),
+          transaction.readObjectProperty(1, "ownership_quota").orElseThrow());
     }
   }
 

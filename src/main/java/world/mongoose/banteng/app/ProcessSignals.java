@@ -15,14 +15,19 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.IntConsumer;
 
-/** Transfers external POSIX signals to a Java thread without a native Java upcall. */
+/** Dispatches POSIX signals or Windows JVM shutdown through the server lifecycle. */
 final class ProcessSignals implements AutoCloseable {
-  private final MethodHandle next;
-  private final MethodHandle stop;
+  private record NativeBridge(MethodHandle next, MethodHandle stop) {}
+
+  private final Optional<NativeBridge> bridge;
   private Optional<Thread> dispatcher = Optional.empty();
 
   @SuppressWarnings("restricted")
   ProcessSignals() throws IOException {
+    if (System.getProperty("os.name").startsWith("Windows")) {
+      bridge = Optional.empty();
+      return;
+    }
     Path library = Files.createTempFile("banteng-signals-", ".so");
     SymbolLookup symbols;
     try {
@@ -40,13 +45,21 @@ final class ProcessSignals implements AutoCloseable {
     Linker linker = Linker.nativeLinker();
     FunctionDescriptor signature = FunctionDescriptor.of(ValueLayout.JAVA_INT);
     MethodHandle install = linker.downcallHandle(symbols.findOrThrow("banteng_signals_install"), signature);
-    next = linker.downcallHandle(symbols.findOrThrow("banteng_signals_next"), signature);
-    stop = linker.downcallHandle(symbols.findOrThrow("banteng_signals_stop"), signature);
+    bridge = Optional.of(new NativeBridge(
+        linker.downcallHandle(symbols.findOrThrow("banteng_signals_next"), signature),
+        linker.downcallHandle(symbols.findOrThrow("banteng_signals_stop"), signature)));
     int result = invoke(install);
     if (result != 0) throw new IOException("cannot install process signals: errno " + -result);
   }
 
   void dispatch(IntConsumer action) {
+    if (bridge.isEmpty()) {
+      Thread hook = Thread.ofPlatform().name("banteng-shutdown").unstarted(() -> action.accept(15));
+      Runtime.getRuntime().addShutdownHook(hook);
+      dispatcher = Optional.of(hook);
+      return;
+    }
+    MethodHandle next = bridge.orElseThrow().next();
     dispatcher = Optional.of(Thread.ofPlatform().daemon().name("banteng-signals").start(() -> {
       while (true) {
         int signal = invoke(next);
@@ -65,9 +78,25 @@ final class ProcessSignals implements AutoCloseable {
     }
   }
 
+  void awaitShutdown() throws InterruptedException {
+    if (bridge.isEmpty() && dispatcher.isPresent()) {
+      dispatcher.orElseThrow().join();
+    }
+  }
+
   @Override
   public void close() {
-    int result = invoke(stop);
+    if (bridge.isEmpty()) {
+      dispatcher.ifPresent(hook -> {
+        try {
+          Runtime.getRuntime().removeShutdownHook(hook);
+        } catch (IllegalStateException shuttingDown) {
+          // The JVM already owns the hook and waits for its graceful shutdown.
+        }
+      });
+      return;
+    }
+    int result = invoke(bridge.orElseThrow().stop());
     if (result != 0) throw new IllegalStateException("cannot restore process signals: errno " + -result);
     try {
       if (dispatcher.isPresent()) dispatcher.orElseThrow().join();

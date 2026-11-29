@@ -137,9 +137,6 @@ public final class ObjectBuiltins {
                 anonymous ? ObjectFlags.FLAG_ANONYMOUS : ObjectFlags.FLAG_FERTILE)) {
             return BuiltinResult.error(ErrorValue.E_PERM);
         }
-        if (owner != -1 && !decrementOwnershipQuota(world, owner)) {
-            return BuiltinResult.error(ErrorValue.E_QUOTA);
-        }
         if (anonymous) {
             final AnonymousObjectValue created;
             try {
@@ -184,9 +181,6 @@ public final class ObjectBuiltins {
                 || !parentsAllowed(parents.ids(), world, programmer, ObjectFlags.FLAG_FERTILE)) {
             return BuiltinResult.error(ErrorValue.E_PERM);
         }
-        if (world.object(owner).isPresent() && !decrementOwnershipQuota(world, owner)) {
-            return BuiltinResult.error(ErrorValue.E_QUOTA);
-        }
         final WorldObject created;
         try {
             created = world.recreateObject(objectId, parents.ids(), owner);
@@ -198,22 +192,6 @@ public final class ObjectBuiltins {
                 ? new BuiltinResult.Initialize(identity, new ListValue(List.of()),
                     Optional.of(new SuspendedActivation.CreateContinuation(true, identity.value())))
                 : BuiltinResult.value(identity);
-    }
-
-    private static boolean decrementOwnershipQuota(WorldTxn world, long owner) {
-        MooValue quota = world.readObjectProperty(owner, "ownership_quota").orElse(null);
-        if (!(quota instanceof IntegerValue integer)) {
-            return true;
-        }
-        if (integer.value() <= 0) {
-            return false;
-        }
-        if (!world
-                .writeObjectProperty(owner, "ownership_quota", new IntegerValue(integer.value() - 1))
-                .isOk()) {
-            throw new IllegalStateException("ownership_quota disappeared during create");
-        }
-        return true;
     }
 
     private static BuiltinResult parent(List<MooValue> arguments, WorldTxn world) {
