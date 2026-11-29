@@ -331,13 +331,7 @@ public final class MooUnparser {
           rendered = "$";
         }
         case Ast.Unary unary -> {
-          rendered =
-              switch (unary.operator()) {
-                case NEGATE -> "-";
-                case NOT -> "!";
-                case COMPLEMENT -> "~";
-              }
-                  + expression(unary.operand(), UNARY_PRECEDENCE);
+          rendered = operatorSpelling(unary.operator()) + expression(unary.operand(), UNARY_PRECEDENCE);
         }
         case Ast.Binary binary -> {
           int operatorPrecedence = binaryPrecedence(binary.operator());
@@ -345,7 +339,7 @@ public final class MooUnparser {
           rendered =
               expression(binary.left(), operatorPrecedence + (rightAssociative ? 1 : 0))
                   + " "
-                  + binaryOperator(binary.operator())
+                  + operatorSpelling(binary.operator())
                   + " "
                   + expression(binary.right(), operatorPrecedence + (rightAssociative ? 0 : 1));
         }
@@ -531,7 +525,17 @@ public final class MooUnparser {
     };
   }
 
-  private static String binaryOperator(Ast.BinaryOperator operator) {
+  /** Returns the source spelling of a unary operator. */
+  public static String operatorSpelling(Ast.UnaryOperator operator) {
+    return switch (operator) {
+      case NEGATE -> "-";
+      case NOT -> "!";
+      case COMPLEMENT -> "~";
+    };
+  }
+
+  /** Returns the source spelling of a binary operator. */
+  public static String operatorSpelling(Ast.BinaryOperator operator) {
     return switch (operator) {
       case ADD -> "+";
       case SUBTRACT -> "-";

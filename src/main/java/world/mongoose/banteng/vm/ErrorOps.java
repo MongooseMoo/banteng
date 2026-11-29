@@ -38,10 +38,10 @@ final class ErrorOps {
       if (index > 0) {
         message.append(index == expected.length - 1 ? " or " : ", ");
       }
-      message.append(typeName(expected[index]));
+      message.append(expected[index].toastName());
       codes.add(new IntegerValue(expected[index].runtimeCode()));
     }
-    message.append("; got ").append(typeName(actual)).append(')');
+    message.append("; got ").append(actual.toastName()).append(')');
     raise(state, ErrorValue.E_TYPE,
         new ListValue(List.of(StringValue.of(message.toString()),
             new ListValue(List.of(new ListValue(codes), new IntegerValue(actual.code()))))),
@@ -74,14 +74,6 @@ final class ErrorOps {
         world, advanceInstruction);
   }
 
-  /** Toast's parse_type names (unparse.cc). */
-  private static String typeName(MooValue.Type type) {
-    return switch (type) {
-      case ANONYMOUS -> "anonymous object";
-      case BOOLEAN -> "bool";
-      default -> type.name().toLowerCase(java.util.Locale.ROOT);
-    };
-  }
 
   static boolean propagateWorldFailure(WorldResult<?> result, VmState state, WorldTxn world) {
     if (result instanceof WorldResult.Failed<?> failed) {

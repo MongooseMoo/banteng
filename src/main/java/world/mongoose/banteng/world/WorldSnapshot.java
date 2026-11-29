@@ -1,7 +1,12 @@
 package world.mongoose.banteng.world;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
@@ -99,5 +104,96 @@ public record WorldSnapshot(
     return new CollectibleGraph(
         WorldRecords.collectibleGraph(objects), WorldRecords.collectibleGraph(anonymousObjects),
         WorldRecords.collectibleGraph(waifs));
+  }
+
+  /**
+   * One record whose collectible references differ from an earlier graph: {@code holder} is the
+   * anonymous object or WAIF holding them, or empty for a permanent object; {@code added} are the
+   * anonymous objects and WAIFs it now references and did not before, {@code removed} those it
+   * referenced and no longer does.
+   */
+  public record CollectibleEdit(
+      Optional<MooValue> holder, List<MooValue> added, List<MooValue> removed) {}
+
+  /**
+   * Returns the record edits between {@code earlier} and this snapshot's graph, or empty when
+   * {@code earlier} is not an ancestor still retained in this snapshot's change history.
+   */
+  public Optional<List<CollectibleEdit>> collectibleEditsSince(CollectibleGraph earlier) {
+    CollectibleGraph current = collectibleGraph();
+    Optional<List<WorldRecords.Change>> permanent =
+        WorldRecords.changesSince(current.permanent(), earlier.permanent());
+    Optional<List<WorldRecords.Change>> anonymous =
+        WorldRecords.changesSince(current.anonymous(), earlier.anonymous());
+    Optional<List<WorldRecords.Change>> waif =
+        WorldRecords.changesSince(current.waifs(), earlier.waifs());
+    if (permanent.isEmpty() || anonymous.isEmpty() || waif.isEmpty()) return Optional.empty();
+    List<CollectibleEdit> edits = new ArrayList<>();
+    for (WorldRecords.Change change : permanent.orElseThrow()) {
+      edits.add(edit(Optional.empty(), change));
+    }
+    for (WorldRecords.Change change : anonymous.orElseThrow()) {
+      edits.add(edit(Optional.of((MooValue) change.key()), change));
+    }
+    for (WorldRecords.Change change : waif.orElseThrow()) {
+      edits.add(edit(Optional.of((MooValue) change.key()), change));
+    }
+    return Optional.of(edits);
+  }
+
+  /**
+   * Drops the change history older than {@code graph}: edits before it can no longer be asked
+   * for, and the records they retained can be reclaimed.
+   */
+  public static void forgetCollectibleHistoryBefore(CollectibleGraph graph) {
+    WorldRecords.forgetHistoryBefore(graph.permanent());
+    WorldRecords.forgetHistoryBefore(graph.anonymous());
+    WorldRecords.forgetHistoryBefore(graph.waifs());
+  }
+
+  private static CollectibleEdit edit(Optional<MooValue> holder, WorldRecords.Change change) {
+    Set<MooValue> before = references(change.before());
+    Set<MooValue> after = references(change.after());
+    List<MooValue> added = new ArrayList<>();
+    for (MooValue value : after) {
+      if (!before.contains(value)) added.add(value);
+    }
+    List<MooValue> removed = new ArrayList<>();
+    for (MooValue value : before) {
+      if (!after.contains(value)) removed.add(value);
+    }
+    return new CollectibleEdit(holder, added, removed);
+  }
+
+  /**
+   * The anonymous objects and WAIFs a permanent object, anonymous object or WAIF body references
+   * through its collectible slots (and a permanent object's last_move), through lists and maps.
+   */
+  public static Set<MooValue> references(@Nullable Object record) {
+    Set<MooValue> references = new LinkedHashSet<>();
+    List<WorldProperty> properties = switch (record) {
+      case PropertyHolder holder -> holder.collectibleProperties();
+      case WorldWaif waif -> waif.collectibleProperties();
+      case null, default -> List.of();
+    };
+    for (WorldProperty property : properties) collect(property.value(), references);
+    if (record instanceof WorldObject object) collect(object.lastMove(), references);
+    return references;
+  }
+
+  private static void collect(MooValue value, Set<MooValue> references) {
+    if (!value.containsCollectibleReferences()) return;
+    switch (value) {
+      case MooValue.ListValue list -> {
+        for (MooValue element : list.elements()) collect(element, references);
+      }
+      case MooValue.MapValue map -> {
+        for (Map.Entry<MooValue, MooValue> entry : map.entries().entrySet()) {
+          collect(entry.getKey(), references);
+          collect(entry.getValue(), references);
+        }
+      }
+      default -> references.add(value);
+    }
   }
 }

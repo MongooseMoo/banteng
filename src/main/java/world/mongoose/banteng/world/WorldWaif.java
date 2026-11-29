@@ -9,6 +9,14 @@ public record WorldWaif(List<WorldProperty> properties) {
     properties = WorldProperties.copyOf(properties);
   }
 
+  /**
+   * The bytes of the values in its uncleared slots when none references a WAIF, else -1: the
+   * body is immutable, so this part of Toast's waif_bytes is computed once.
+   */
+  public long unclearedBytesWithoutWaifs() {
+    return ((WorldProperties) properties).unclearedBytesWithoutWaifs();
+  }
+
   /** Property roots which can retain anonymous objects or WAIFs. */
   public List<WorldProperty> collectibleProperties() {
     return ((WorldProperties) properties).collectibleProperties();

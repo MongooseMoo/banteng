@@ -150,6 +150,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         .queuedTasks(taskRegistry::queuedTasks)
         .killTask(taskRegistry::killTask)
         .read(call -> connectionIo.read(context, call))
+        .readHttp(call -> connectionIo.readHttp(context, call))
         .threadPool(scheduler::threadPool)
         .threads(taskRegistry::threads)
         .connectionOptions(
@@ -1613,6 +1614,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       readRegistrations = List.copyOf(context.readRegistrations);
       context.readRegistrations.clear();
       connectionIo.registerReads(readRegistrations, publishedConnections.keySet());
+      connectionIo.failReadsWithoutConnection(publishedConnections.keySet());
       publishedEffects = List.copyOf(context.effects);
       context.effects.clear();
     }
@@ -2236,7 +2238,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   }
 
   record ReadRegistration(
-      long connectionId, CompletableFuture<BuiltinResult> completion) {}
+      long connectionId, CompletableFuture<BuiltinResult> completion, Optional<HttpRead> http) {}
 
   enum RuntimeEffectKind {
     REOPEN_LOG,

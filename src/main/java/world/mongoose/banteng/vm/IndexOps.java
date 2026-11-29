@@ -221,8 +221,20 @@ final class IndexOps {
     if (replacement.isEmpty()) {
       return;
     }
-    frame.operandStack.push(replacement.orElseThrow());
-    frame.instructionPointer++;
+    ListOps.pushChecked(frame, state, world, enforceCollectionLimit(replacement.orElseThrow(), world));
+  }
+
+  /**
+   * Toast execute.cc OP_INDEXSET and EOP_RANGESET: a list result is checked against
+   * max_list_value_bytes and a map result against max_map_value_bytes. String results are
+   * checked where they are built.
+   */
+  private static BuiltinResult enforceCollectionLimit(MooValue updated, WorldTxn world) {
+    return switch (updated) {
+      case ListValue list -> ValueLimits.enforceListValueLimit(list, world);
+      case MapValue map -> ValueLimits.enforceMapValueLimit(map, world);
+      default -> BuiltinResult.value(updated);
+    };
   }
 
   private static void dispatchWaifIndexHandler(
@@ -374,8 +386,7 @@ final class IndexOps {
       ErrorOps.raise(state, ErrorValue.E_TYPE, world);
       return;
     }
-    frame.operandStack.push(updatedCollection);
-    frame.instructionPointer++;
+    ListOps.pushChecked(frame, state, world, enforceCollectionLimit(updatedCollection, world));
   }
 
 }

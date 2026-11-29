@@ -2,6 +2,8 @@ package world.mongoose.banteng.vm;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.builtin.ValueLimits;
 import world.mongoose.banteng.value.MooValue;
@@ -59,7 +61,14 @@ final class ListOps {
 
   private static void pushCheckedList(
       Frame frame, VmState state, WorldTxn world, ListValue value) {
-    BuiltinResult checked = ValueLimits.enforceListValueLimit(value, world);
+    pushChecked(frame, state, world, ValueLimits.enforceListValueLimit(value, world));
+  }
+
+  /**
+   * Pushes a size-checked VM result, or applies Toast's PUSH_ERROR_UNLESS_QUOTA: a catchable
+   * E_QUOTA or the out-of-seconds abort.
+   */
+  static void pushChecked(Frame frame, VmState state, WorldTxn world, BuiltinResult checked) {
     if (checked instanceof BuiltinResult.Value checkedValue) {
       frame.operandStack.push(checkedValue.value());
       frame.instructionPointer++;
@@ -79,22 +88,38 @@ final class ListOps {
       keys.add(frame.operandStack.pop());
       values.add(frame.operandStack.pop());
     }
-    final MapValue map;
-    try {
-      map = mapFrom(keys.reversed(), values.reversed());
-    } catch (IllegalArgumentException error) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
-      return;
+    // Toast compiles a map literal to one OP_MAP_INSERT per entry (execute.cc), each refusing a
+    // partial map larger than max_map_value_bytes, so every intermediate size is checked here.
+    MapValue.Builder map = new MapValue.Builder();
+    long bytes = MapValue.EMPTY_MAP_BYTES;
+    for (int index = count - 1; index >= 0; index--) {
+      MooValue key = keys.get(index);
+      MooValue value = values.get(index);
+      final Optional<Map.Entry<MooValue, MooValue>> replaced;
+      try {
+        replaced = map.replace(key, value);
+      } catch (IllegalArgumentException error) {
+        ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+        return;
+      }
+      bytes += entryBytes(key, value, world);
+      if (replaced.isPresent()) {
+        bytes -= entryBytes(replaced.orElseThrow().getKey(), replaced.orElseThrow().getValue(), world);
+      }
+      Optional<BuiltinResult> quota = ValueLimits.mapBytesError(bytes, world);
+      if (quota.isPresent()) {
+        pushChecked(frame, state, world, quota.orElseThrow());
+        return;
+      }
     }
-    frame.operandStack.push(map);
+    frame.operandStack.push(map.build());
     frame.instructionPointer++;
   }
 
-  private static MapValue mapFrom(List<MooValue> keys, List<MooValue> values) {
-    MapValue.Builder map = new MapValue.Builder();
-    for (int index = 0; index < keys.size(); index++) {
-      map.put(keys.get(index), values.get(index));
-    }
-    return map.build();
+  /** One map entry's share of the map's value_bytes(), as MapValue measures it. */
+  private static long entryBytes(MooValue key, MooValue value, WorldTxn world) {
+    return MapValue.MAP_ENTRY_OVERHEAD_BYTES
+        + ValueLimits.valueBytes(key, world)
+        + ValueLimits.valueBytes(value, world);
   }
 }

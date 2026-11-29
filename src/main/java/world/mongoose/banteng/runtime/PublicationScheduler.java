@@ -29,6 +29,7 @@ import jdk.jfr.FlightRecorder;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinCall;
 import world.mongoose.banteng.builtin.BuiltinResult;
+import world.mongoose.banteng.builtin.family.HostBuiltins;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import world.mongoose.banteng.persistence.DurableTaskCodec;
 import world.mongoose.banteng.world.DurableTask;
@@ -521,6 +522,10 @@ public final class PublicationScheduler implements AutoCloseable {
       segment = new TaskSegmentEvent();
       segment.taskId = entry.taskId();
       segment.ticket = entry.ticket();
+      segment.verbs = entry.snapshot()
+          .filter(vm -> !vm.frames().isEmpty())
+          .map(vm -> frameVerb(vm.frames().getFirst()) + " .. " + frameVerb(vm.frames().getLast()))
+          .orElse("");
       segment.begin();
     }
     WorldTxn transaction = committedWorld.begin();
@@ -547,6 +552,10 @@ public final class PublicationScheduler implements AutoCloseable {
             Optional.ofNullable(context),
             Optional.ofNullable(result),
             Optional.ofNullable(failure)));
+  }
+
+  private static String frameVerb(VmSnapshot.Frame frame) {
+    return frame.verbLocation() + ":" + frame.fullVerbName();
   }
 
   private SegmentResult executeSegment(
@@ -1113,6 +1122,18 @@ public final class PublicationScheduler implements AutoCloseable {
       }
       Thread.ofVirtual().name("moo-read-" + entry.taskId()).start(reading);
       awaitHostCompletion(entry, suspended, reading);
+      return;
+    }
+    if (hostWork.orElseThrow() instanceof HostBuiltins.ExecWait exec) {
+      // Toast keeps an exec task in exec.cc's process table, not on the background thread pool.
+      FutureTask<BuiltinResult> waiting = new FutureTask<>(exec);
+      if (!taskRegistry.registerExternal(entry.taskId(), snapshot, waiting, exec.status())) {
+        cancelWaiting(suspended);
+        return;
+      }
+      // A platform thread: the Linux path blocks in native poll(), which would pin a carrier.
+      Thread.ofPlatform().daemon().name("moo-exec-" + entry.taskId()).start(waiting);
+      awaitHostCompletion(entry, suspended, waiting);
       return;
     }
     FutureTask<BuiltinResult> submitted = new FutureTask<>(hostWork.orElseThrow());

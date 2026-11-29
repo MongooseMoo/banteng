@@ -322,8 +322,25 @@ public final class MooVm {
         String lookupName;
         if (receiverValue instanceof ObjectValue receiver) {
           lookupName = verbName;
-          resolution = world.resolveVerb(receiver.value(), lookupName, true).orElse(null);
+          long target = receiver.value();
+          if (world.object(target).isEmpty()) {
+            // Toast execute.cc OP_CALL_VERB: an invalid object receiver dispatches through a valid
+            // $obj_proto; otherwise call_verb2 has no valid receiver and gives E_INVIND.
+            MooValue prototypeValue = world.readObjectProperty(0, "obj_proto").orElse(null);
+            if (!(prototypeValue instanceof ObjectValue prototype)
+                || world.object(prototype.value()).isEmpty()) {
+              ErrorOps.raise(state, ErrorValue.E_INVIND, world);
+              return;
+            }
+            target = prototype.value();
+          }
+          resolution = world.resolveVerb(target, lookupName, true).orElse(null);
         } else if (receiverValue instanceof AnonymousObjectValue anonymous) {
+          if (world.anonymousObject(anonymous).isEmpty()) {
+            // Toast execute.cc call_verb2: an invalid anonymous receiver gives E_INVIND.
+            ErrorOps.raise(state, ErrorValue.E_INVIND, world);
+            return;
+          }
           lookupName = verbName;
           resolution = world.resolveVerb(anonymous, lookupName, true).orElse(null);
         } else if (receiverValue instanceof WaifValue waif) {

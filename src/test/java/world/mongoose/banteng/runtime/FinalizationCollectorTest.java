@@ -57,6 +57,61 @@ final class FinalizationCollectorTest {
   }
 
   @Test
+  void reusedReachabilityFindsWhatAFullTraceFindsAcrossCommittedEdits() {
+    // Random WAIF graphs with removals and cycles: the long-lived collector extends its cached
+    // reachability, a new collector traces every root, and both must queue the same values.
+    List<WorldProperty> slots = new ArrayList<>();
+    for (String name : List.of(":a", ":b")) {
+      slots.add(new WorldProperty(name, new IntegerValue(0), 0, new PropertyPerms(0), false, true));
+    }
+    for (int index = 0; index < 4; index++) {
+      slots.add(new WorldProperty("p" + index, new IntegerValue(0), 0, new PropertyPerms(0),
+          false, true));
+    }
+    WorldObject root = new WorldObject(0, "root", 0, 0, -1,
+        List.of(), List.of(), List.of(), List.of(), slots);
+    WorldTxn world = new WorldTxn(List.of(), List.of(root), Map.of(), Map.of(), List.of(), 0);
+    java.util.Random random = new java.util.Random(20261128);
+    List<WaifValue> pool = new ArrayList<>();
+    try (MooRuntime runtime = runtime(world)) {
+      var reused = new FinalizationCollector(runtime);
+      for (int round = 0; round < 300; round++) {
+        try (WorldTxn transaction = world.begin()) {
+          for (int step = 1 + random.nextInt(4); step > 0; step--) {
+            int choice = random.nextInt(3);
+            if (choice == 0 || pool.isEmpty()) {
+              pool.add(transaction.createWaif(0, 0));
+            } else if (choice == 1) {
+              assertTrue(transaction.writeObjectProperty(0, "p" + random.nextInt(4),
+                  randomWaifs(random, pool)).isOk());
+            } else {
+              WaifValue holder = pool.get(random.nextInt(pool.size()));
+              assertTrue(transaction.writeWaifProperty(holder, random.nextBoolean() ? "a" : "b",
+                  randomWaifs(random, pool)).isOk());
+            }
+          }
+          reused.queueUnreachableAnonymousObjects(context(transaction), List.of());
+          List<MooValue> extended = transaction.pendingFinalization();
+          transaction.replacePendingFinalization(List.of());
+          new FinalizationCollector(runtime).queueUnreachableAnonymousObjects(
+              context(transaction), List.of());
+          assertEquals(transaction.pendingFinalization(), extended, "round " + round);
+          transaction.replacePendingFinalization(List.of());
+          assertEquals(WorldTxn.Status.COMMITTED, transaction.commit().status(), "round " + round);
+        }
+      }
+    }
+  }
+
+  private static ListValue randomWaifs(java.util.Random random, List<WaifValue> pool) {
+    List<MooValue> chosen = new ArrayList<>();
+    for (int count = random.nextInt(4); count > 0; count--) {
+      chosen.add(pool.get(random.nextInt(pool.size())));
+    }
+    return new ListValue(chosen);
+  }
+
+  @Test
   void propertyBodiesRetainOnlyCollectibleRootsWithoutChangingTheirSlots() {
     AnonymousObjectValue retained = new AnonymousObjectValue();
     AnonymousObjectValue discarded = new AnonymousObjectValue();

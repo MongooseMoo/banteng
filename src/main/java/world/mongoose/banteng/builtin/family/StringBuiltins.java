@@ -12,11 +12,13 @@ import world.mongoose.banteng.builtin.BuiltinRegistrar;
 import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
+import world.mongoose.banteng.builtin.ValueLimits;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
+import world.mongoose.banteng.world.WorldTxn;
 import static world.mongoose.banteng.value.ValueSemantics.foldAscii;
 import static world.mongoose.banteng.value.ValueSemantics.matchesAt;
 
@@ -36,8 +38,9 @@ public final class StringBuiltins {
 
     public static void registerSubstitutionAndAnsi(List<BuiltinSpec> entries, Random random) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("strsub", List.of(new CallShape(List.of(STRING, STRING, STRING), List.of(ANY), Optional.empty()))).implementation(call -> stringSubstitute(call.arguments()));
+        registrar.builtin("strsub", List.of(new CallShape(List.of(STRING, STRING, STRING), List.of(ANY), Optional.empty()))).implementation(call -> stringSubstitute(call.arguments(), call.world()));
         registrar.builtin("strtr", List.of(new CallShape(List.of(STRING, STRING, STRING), List.of(ANY), Optional.empty()))).implementation(call -> stringTranslate(call.arguments()));
+        registrar.builtin("substitute", List.of(new CallShape(List.of(STRING, Set.of(ArgType.LIST)), List.of(), Optional.empty()))).implementation(call -> substitute(call.arguments(), call.world()));
         registrar.builtin("parse_ansi", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).irrevocable().implementation(call -> parseAnsi(call.arguments(), random));
         registrar.builtin("remove_ansi", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).implementation(call -> removeAnsi(call.arguments()));
     }
@@ -49,7 +52,7 @@ public final class StringBuiltins {
         registrar.builtin("strcmp", List.of(new CallShape(List.of(STRING, STRING), List.of(), Optional.empty()))).implementation(call -> stringCompare(call.arguments()));
     }
 
-    private static BuiltinResult stringSubstitute(List<MooValue> arguments) {
+    private static BuiltinResult stringSubstitute(List<MooValue> arguments, WorldTxn world) {
         byte[] source = ((StringValue) arguments.get(0)).bytes();
         byte[] what = ((StringValue) arguments.get(1)).bytes();
         byte[] replacement = ((StringValue) arguments.get(2)).bytes();
@@ -69,7 +72,103 @@ public final class StringBuiltins {
             }
         }
         substituted.write(source, position, source.length - position);
-        return BuiltinResult.value(StringValue.of(substituted.toByteArray()));
+        // Toast bf_strsub builds in a TRY_STREAM stream bounded by max_string_concat.
+        return ValueLimits.enforceStringLimit(StringValue.of(substituted.toByteArray()), world);
+    }
+
+    /** Expands %0-%9 and %% in a template from one match() result, as Toast list.cc bf_substitute. */
+    private static BuiltinResult substitute(List<MooValue> arguments, WorldTxn world) {
+        byte[] template = ((StringValue) arguments.get(0)).bytes();
+        Optional<SubstitutionBounds> parsed = substitutionBounds(arguments.get(1));
+        if (parsed.isEmpty()) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        SubstitutionBounds bounds = parsed.orElseThrow();
+        byte[] subject = bounds.subject();
+        ByteArrayOutputStream output = new ByteArrayOutputStream(template.length);
+        int position = 0;
+        while (position < template.length) {
+            byte current = template[position++];
+            if (current != '%') {
+                output.write(current);
+                continue;
+            }
+            int selector = position < template.length ? template[position++] : 0;
+            if (selector == '%') {
+                output.write('%');
+                continue;
+            }
+            if (selector < '0' || selector > '9') {
+                return BuiltinResult.error(ErrorValue.E_INVARG);
+            }
+            long start = bounds.starts()[selector - '0'] - 1;
+            long end = bounds.ends()[selector - '0'] - 1;
+            if (start <= end) {
+                output.write(subject, (int) start, (int) (end - start + 1));
+            }
+        }
+        Optional<BuiltinResult> limit = ValueLimits.stringLengthError(output.size(), world);
+        return limit.orElseGet(() -> BuiltinResult.value(StringValue.of(output.toByteArray())));
+    }
+
+    /** Validates match data exactly as Toast list.cc check_subs_list; index 0 is the whole match. */
+    private static Optional<SubstitutionBounds> substitutionBounds(MooValue value) {
+        if (!(value instanceof ListValue subs) || subs.size() != 4
+                || !(subs.elements().get(0) instanceof IntegerValue start)
+                || !(subs.elements().get(1) instanceof IntegerValue end)
+                || !(subs.elements().get(2) instanceof ListValue groups) || groups.size() != 9
+                || !(subs.elements().get(3) instanceof StringValue subject)) {
+            return Optional.empty();
+        }
+        byte[] subjectBytes = subject.bytes();
+        long[] starts = new long[10];
+        long[] ends = new long[10];
+        starts[0] = start.value();
+        ends[0] = end.value();
+        for (int group = 1; group <= 9; group++) {
+            if (!(groups.elements().get(group - 1) instanceof ListValue pair) || pair.size() != 2
+                    || !(pair.elements().get(0) instanceof IntegerValue groupStart)
+                    || !(pair.elements().get(1) instanceof IntegerValue groupEnd)) {
+                return Optional.empty();
+            }
+            starts[group] = groupStart.value();
+            ends[group] = groupEnd.value();
+        }
+        for (int group = 0; group <= 9; group++) {
+            if (invalidPair(starts[group], ends[group], subjectBytes.length)) {
+                return Optional.empty();
+            }
+        }
+        return Optional.of(new SubstitutionBounds(starts, ends, subjectBytes));
+    }
+
+    /** Toast list.cc invalid_pair: {0, -1} or 1 <= start, start - 1 <= end <= length. */
+    private static boolean invalidPair(long start, long end, int length) {
+        return !((start == 0 && end == -1) || (start > 0 && end >= start - 1 && end <= length));
+    }
+
+    private static final class SubstitutionBounds {
+        private final long[] starts;
+        private final long[] ends;
+        private final byte[] subject;
+
+        private SubstitutionBounds(long[] starts, long[] ends, byte[] subject) {
+            this.starts = starts;
+            this.ends = ends;
+            this.subject = subject;
+        }
+
+        private long[] starts() {
+            return starts;
+        }
+
+        private long[] ends() {
+            return ends;
+        }
+
+        private byte[] subject() {
+            return subject;
+        }
     }
 
     private static BuiltinResult stringTranslate(List<MooValue> arguments) {

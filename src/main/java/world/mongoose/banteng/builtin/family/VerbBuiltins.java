@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import world.mongoose.banteng.builtin.ArgType;
 import world.mongoose.banteng.builtin.BuiltinCatalog;
 import world.mongoose.banteng.builtin.BuiltinRegistrar;
@@ -14,6 +15,7 @@ import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
 import world.mongoose.banteng.bytecode.MooCompiler;
+import world.mongoose.banteng.syntax.Ast;
 import world.mongoose.banteng.syntax.MooParser;
 import world.mongoose.banteng.syntax.MooUnparser;
 import world.mongoose.banteng.value.MooValue;
@@ -663,6 +665,36 @@ public final class VerbBuiltins {
 
     private static BuiltinResult verbCode(
             List<MooValue> arguments, WorldTxn world, long programmer) {
+        return withReadableVerb(arguments, world, programmer, verb -> {
+            if (verb.programSource().isEmpty()) {
+                return BuiltinResult.value(new ListValue(List.of()));
+            }
+            return BuiltinResult.value(codeLines(
+                    MooParser.parse(verb.programSource()),
+                    arguments.size() >= 3 && arguments.get(2).isTruthy(),
+                    arguments.size() < 4 || arguments.get(3).isTruthy()));
+        });
+    }
+
+    /** verb_code()'s layout of a program: one string per line, optionally fully parenthesized and unindented. */
+    static ListValue codeLines(Ast.Program program, boolean parenthesize, boolean indent) {
+        return new ListValue(
+                Arrays.stream(MooUnparser.unparse(program, parenthesize,
+                        value -> new MooValue.FloatValue(value).toLiteral()).split("\n", -1))
+                        .map(line -> indent ? line : line.stripLeading())
+                        .map(StringValue::of)
+                        .map(MooValue.class::cast)
+                        .toList());
+    }
+
+    /**
+     * The argument and permission checks shared by verb_code() and verb_ast(): E_TYPE unless an
+     * object and a string or integer descriptor, E_INVARG for a non-positive index or an invalid
+     * object, E_VERBNF, then E_PERM unless the programmer may read the verb.
+     */
+    static BuiltinResult withReadableVerb(
+            List<MooValue> arguments, WorldTxn world, long programmer,
+            Function<WorldVerb, BuiltinResult> reader) {
         MooValue receiver = arguments.get(0);
         if (!(receiver instanceof ObjectValue) && !(receiver instanceof AnonymousObjectValue)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
@@ -697,19 +729,6 @@ public final class VerbBuiltins {
         if (!Access.canRead(world, programmer, verb.owner(), verb.perms())) {
             return BuiltinResult.error(ErrorValue.E_PERM);
         }
-
-        boolean indent = arguments.size() < 4 || arguments.get(3).isTruthy();
-        if (verb.programSource().isEmpty()) {
-            return BuiltinResult.value(new ListValue(List.of()));
-        }
-        List<MooValue> lines =
-                Arrays.stream(MooUnparser.unparse(MooParser.parse(verb.programSource()),
-                        arguments.size() >= 3 && arguments.get(2).isTruthy(),
-                        value -> new MooValue.FloatValue(value).toLiteral()).split("\n", -1))
-                        .map(line -> indent ? line : line.stripLeading())
-                        .map(StringValue::of)
-                        .map(MooValue.class::cast)
-                        .toList();
-        return BuiltinResult.value(new ListValue(lines));
+        return reader.apply(verb);
     }
 }

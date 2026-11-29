@@ -64,6 +64,7 @@ public final class ConnectionBuiltins {
             }
             return call.hosts().read().invoke(call);
         });
+        registrar.builtin("read_http", List.of(new CallShape(List.of(STRING), List.of(OBJECT), Optional.empty()))).implementation(ConnectionBuiltins::readHttp);
         registrar.builtin("connected_players", List.of(new CallShape(List.of(), List.of(ANY), Optional.empty()))).implementation(call ->
                 BuiltinResult.value(
                         new ListValue(
@@ -115,6 +116,28 @@ public final class ConnectionBuiltins {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
         registrar.builtin("notify", List.of(new CallShape(List.of(OBJECT, STRING), List.of(ANY, ANY), Optional.empty())))
                 .implementation(call -> notifyLine(call, listenerControl, outputCapacity.getAsLong()));
+    }
+
+    /**
+     * read_http(mode [, connection]) (Toast execute.cc:3636-3673): the mode is checked
+     * case-insensitively before read()'s permission rule; the host then parses or waits.
+     */
+    private static BuiltinResult readHttp(BuiltinCall call) {
+        String mode = ((StringValue) call.arguments().getFirst()).text();
+        if (!mode.equalsIgnoreCase("request") && !mode.equalsIgnoreCase("response")) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        boolean wizard = BuiltinPermissionRule.WIZARD_ONLY.allows(call.world(), call.programmer());
+        if (call.arguments().size() == 1 && !wizard) {
+            return BuiltinResult.error(ErrorValue.E_PERM);
+        }
+        if (call.arguments().size() > 1 && !wizard) {
+            WorldObject target = call.world().object(((ObjectValue) call.arguments().get(1)).value()).orElse(null);
+            if (target == null || target.owner() != call.programmer()) {
+                return BuiltinResult.error(ErrorValue.E_PERM);
+            }
+        }
+        return call.hosts().readHttp().invoke(call);
     }
 
     private static ConnectionRegistryAccess connections(BuiltinHosts invocationHosts) {

@@ -438,9 +438,11 @@ public final class LayoutCompiler {
     collectSymbols(program.statements());
   }
 
-  record Variables(List<String> names, List<String> spellings) {}
+  /** A program's v17 variable table: lower-case names and their recorded spellings. */
+  public record Variables(List<String> names, List<String> spellings) {}
 
-  static Variables variables(Ast.Program program) {
+  /** Returns the program's variable table, builtin variables first, in Toast's slot order. */
+  public static Variables variables(Ast.Program program) {
     LayoutCompiler layout = new LayoutCompiler(program);
     return new Variables(List.copyOf(layout.symbols.keySet()), List.copyOf(layout.symbolSpellings));
   }

@@ -172,7 +172,8 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
           connectionOutput.writeLines(
               runtime.get().receiveLine(
                   connectionId,
-                  new String(inputBuffer, 0, inputCount, StringValue.charset())));
+                  // Toast network.cc:547-548 queues binary input as raw_bytes_to_binary().
+                  StringValue.of(inputBuffer, 0, inputCount).encodeBinary().text()));
           continue;
         }
         for (int inputIndex = 0; inputIndex < inputCount; inputIndex++) {

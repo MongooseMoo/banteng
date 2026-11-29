@@ -65,6 +65,22 @@ public final class MooParser {
     }
   }
 
+  /**
+   * Returns whether {@code value} lexes as exactly one identifier: identifier characters that are
+   * not a keyword or an error name in any letter case (Toast ok_identifier).
+   */
+  public static boolean isIdentifier(String value) {
+    if (value.isEmpty() || !MooLexer.isIdentifierStart(value.charAt(0))) {
+      return false;
+    }
+    for (int index = 1; index < value.length(); index++) {
+      if (!MooLexer.isIdentifierPart(value.charAt(index))) {
+        return false;
+      }
+    }
+    return new MooLexer(value).next().kind() == TokenKind.IDENTIFIER;
+  }
+
   private Ast.Program parseProgram() {
     List<Ast.Statement> statements = parseStatementsUntil(TokenKind.EOF);
     expect(TokenKind.EOF, "end of source");
