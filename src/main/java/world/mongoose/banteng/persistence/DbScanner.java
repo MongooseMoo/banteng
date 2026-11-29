@@ -172,14 +172,20 @@ final class DbScanner implements Closeable {
     return line;
   }
 
-  static String readPropertyName(BufferedReader input) throws IOException {
+  /** Reads a property-name line, which ends only at '\n', so a stored '\r' stays in the name. */
+  static String readPropertyName(DbScanner input) throws IOException {
+    if (!input.startLine()) throw malformed("unexpected end of file while reading property name");
     StringBuilder name = new StringBuilder();
-    int next;
-    while ((next = input.read()) >= 0 && next != '\n') {
-      name.append((char) next);
+    while (true) {
+      int end = input.position;
+      while (end < input.limit && input.buffer[end] != '\n') end++;
+      name.append(input.text(input.position, end));
+      if (end < input.limit) {
+        input.position = end + 1;
+        return name.toString();
+      }
+      if (!input.fill()) throw malformed("unexpected end of file while reading property name");
     }
-    if (next < 0) throw malformed("unexpected end of file while reading property name");
-    return name.toString();
   }
 
   static IOException malformed(String message) {
