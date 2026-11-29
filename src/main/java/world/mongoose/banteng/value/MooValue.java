@@ -756,14 +756,12 @@ public sealed interface MooValue
     public static final class Builder {
       private final Set<MooValue> scalarKeys =
           new TreeSet<>((left, right) -> ValueSemantics.STANDARD.compare(left, right, false));
-      private final LinkedHashMap<MooValue, MooValue> identityBindings = new LinkedHashMap<>();
       private final List<Map.Entry<MooValue, MooValue>> floatBindings = new ArrayList<>();
       private @Nullable MapNode root;
 
       /** Inserts a key, returning false for an existing Toast-comparison-equal key. */
       public boolean add(MooValue key, MooValue value) {
         if (!remember(key)) return false;
-        if (isIdentityKey(key)) identityBindings.putFirst(key, value);
         if (key instanceof FloatValue) floatBindings.add(Map.entry(key, value));
         root = insertLookupNode(root, key, value);
         return true;
@@ -772,16 +770,13 @@ public sealed interface MooValue
       /** Inserts or replaces a binding using the same tree insertion as immutable updates. */
       public void put(MooValue key, MooValue value) {
         remember(key);
-        if (isIdentityKey(key)) identityBindings.putFirst(key, value);
         if (key instanceof FloatValue) floatBindings.add(Map.entry(key, value));
         root = insertLookupNode(root, key, value);
       }
 
       private boolean remember(MooValue key) {
         requireScalarKey(key);
-        if (isIdentityKey(key)) {
-          return !identityBindings.containsKey(key);
-        } else if (key instanceof FloatValue floating && Double.isNaN(floating.value())) {
+        if (key instanceof FloatValue floating && Double.isNaN(floating.value())) {
           return true;
         } else {
           return scalarKeys.add(key);
@@ -791,7 +786,6 @@ public sealed interface MooValue
       /** Freezes the map and relinquishes the builder's mutable tree. */
       public MapValue build() {
         LinkedHashMap<MooValue, MooValue> entries = new LinkedHashMap<>();
-        Set<Type> emittedIdentityTypes = java.util.EnumSet.noneOf(Type.class);
         boolean emittedFloats = false;
         List<MapNode> pending = new ArrayList<>();
         MapNode current = root;
@@ -806,21 +800,14 @@ public sealed interface MooValue
               appendFloatBindings(entries);
               emittedFloats = true;
             }
-          } else if (!isIdentityKey(node.key)) {
+          } else {
             entries.put(node.key, node.value);
-          } else if (emittedIdentityTypes.add(node.key.type())) {
-            for (Map.Entry<MooValue, MooValue> entry : identityBindings.entrySet()) {
-              if (entry.getKey().type() == node.key.type()) {
-                entries.put(entry.getKey(), entry.getValue());
-              }
-            }
           }
           current = node.right;
         }
         MapValue result = new MapValue(entries, root);
         root = null;
         scalarKeys.clear();
-        identityBindings.clear();
         floatBindings.clear();
         return result;
       }
@@ -843,10 +830,6 @@ public sealed interface MooValue
         entries.putAll(segment);
       }
 
-      private static boolean isIdentityKey(MooValue key) {
-        return key instanceof AnonymousObjectValue || key instanceof WaifValue
-            || key instanceof BooleanValue;
-      }
     }
 
     /** Creates a map by taking an immutable insertion-preserving snapshot of {@code entries}. */
