@@ -72,11 +72,10 @@ final class AnonymousObjectPersistenceTest {
     AnonymousObjectValue pending =
         assertInstanceOf(AnonymousObjectValue.class, firstWorld.pendingFinalization().getFirst());
     assertTrue(firstWorld.anonymousObjects().containsKey(pending));
+    // Toast's add_verb takes only a numbered object (verbs.cc bf_add_verb, is_obj()), so the
+    // fixture's add_verb on the anonymous object raises E_TYPE and leaves it without verbs.
     WorldAnonymousObject pendingBody = firstWorld.anonymousObjects().get(pending);
-    assertEquals(1, pendingBody.verbs().size());
-    assertEquals("recycle", pendingBody.verbs().getFirst().names());
-    assertEquals(
-        "server_log(\"recycle called\");\n", pendingBody.verbs().getFirst().programSource());
+    assertEquals(List.of(), pendingBody.verbs());
 
     Path second = temporaryDirectory.resolve("Anon1.db.second");
     runUntilFixtureShutdown(firstCheckpoint, second);
@@ -85,7 +84,7 @@ final class AnonymousObjectPersistenceTest {
   }
 
   @Test
-  void anon2PreservesOnePendingRootForARecursiveCycleAcrossTwoProductionBoots(
+  void anon2PreservesItsOnePendingAnonymousRootAcrossTwoProductionBoots(
       @TempDir Path temporaryDirectory) throws Exception {
     LambdaMooV17Codec codec = new LambdaMooV17Codec();
     Path first = temporaryDirectory.resolve("Anon2.db.new");
@@ -99,43 +98,16 @@ final class AnonymousObjectPersistenceTest {
     Checkpoint secondCheckpoint = codec.read(second);
 
     assertArrayEquals(Files.readAllBytes(first), Files.readAllBytes(second));
+    // Toast's add_property takes only a numbered object (property.cc bf_add_prop, is_obj()):
+    // the fixture's first add_property on anonymous A raises E_TYPE, its except clause logs it,
+    // and B is never created. A stays the one pending root.
     for (WorldSnapshot world :
         List.of(firstWorld, secondCheckpoint.world().snapshot())) {
       assertEquals(1, world.pendingFinalization().size());
-      assertEquals(2, world.anonymousObjects().size());
-      var a =
-          world.anonymousObjects().entrySet().stream()
-              .filter(entry -> entry.getValue().name().equals("A"))
-              .findFirst()
-              .orElseThrow();
-      var b =
-          world.anonymousObjects().entrySet().stream()
-              .filter(entry -> entry.getValue().name().equals("B"))
-              .findFirst()
-              .orElseThrow();
+      assertEquals(1, world.anonymousObjects().size());
+      var a = world.anonymousObjects().entrySet().iterator().next();
       assertSame(a.getKey(), world.pendingFinalization().getFirst());
-      assertSame(
-          b.getKey(),
-          a.getValue().properties().stream()
-              .filter(property -> property.name().equals("next"))
-              .findFirst()
-              .orElseThrow()
-              .value());
-      assertSame(
-          a.getKey(),
-          b.getValue().properties().stream()
-              .filter(property -> property.name().equals("next"))
-              .findFirst()
-              .orElseThrow()
-              .value());
-      assertEquals("recycle", a.getValue().verbs().getFirst().names());
-      assertEquals(
-          "server_log(\"recycle called on A\");\n",
-          a.getValue().verbs().getFirst().programSource());
-      assertEquals("recycle", b.getValue().verbs().getFirst().names());
-      assertEquals(
-          "server_log(\"recycle called on B\");\n",
-          b.getValue().verbs().getFirst().programSource());
+      assertEquals(List.of(), a.getValue().verbs());
     }
   }
 

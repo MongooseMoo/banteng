@@ -37,6 +37,13 @@ final class IndexOps {
           waif, ":_index", new ListValue(List.of(index)), frame, state, world);
       return;
     }
+    if (parentDepth == 1 && !(collection instanceof ListValue) && !(collection instanceof MapValue)) {
+      // An intermediate step of an indexed or range assignment is Toast's OP_PUSH_REF, which
+      // accepts only lists, maps and waifs (execute.cc OP_PUSH_REF, WAIF_DICT build).
+      ErrorOps.typeMismatch(state, collection.type(), world,
+          MooValue.Type.LIST, MooValue.Type.MAP, MooValue.Type.WAIF);
+      return;
+    }
     if (collection instanceof ListValue list && index instanceof IntegerValue integer) {
       MooValue value = list.get(integer.value()).orElse(null);
       if (value == null) {
@@ -137,20 +144,16 @@ final class IndexOps {
     if (collection instanceof StringValue string
         && start instanceof IntegerValue first
         && end instanceof IntegerValue last) {
-      byte[] bytes = string.bytes();
       if (last.value() < first.value()) {
         frame.operandStack.push(StringValue.of(new byte[0]));
         frame.instructionPointer++;
         return;
       }
-      if (first.value() < 1 || last.value() > bytes.length) {
+      if (first.value() < 1 || last.value() > string.length()) {
         ErrorOps.raise(state, ErrorValue.E_RANGE, world);
         return;
       }
-      frame.operandStack.push(
-          StringValue.of(
-              Arrays.copyOfRange(
-                  bytes, Math.toIntExact(first.value() - 1), Math.toIntExact(last.value()))));
+      frame.operandStack.push(string.slice(Math.toIntExact(first.value() - 1), Math.toIntExact(last.value())));
       frame.instructionPointer++;
       return;
     }
@@ -162,9 +165,7 @@ final class IndexOps {
         ErrorOps.raise(state, ErrorValue.E_TYPE, world);
         return;
       }
-      if (start instanceof IntegerValue first
-          && end instanceof IntegerValue last
-          && last.value() < first.value()) {
+      if (ValueSemantics.STANDARD.compare(start, end, false) > 0) {
         frame.operandStack.push(new MapValue(Map.of()));
         frame.instructionPointer++;
         return;

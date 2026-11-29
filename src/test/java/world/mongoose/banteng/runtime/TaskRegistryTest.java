@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import java.lang.reflect.Modifier;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.concurrent.FutureTask;
 import world.mongoose.banteng.builtin.BuiltinCall;
 import world.mongoose.banteng.builtin.BuiltinCatalog;
@@ -184,6 +185,48 @@ final class TaskRegistryTest {
             snapshot,
             new FutureTask<>(() -> BuiltinResult.value(new IntegerValue(2)))));
     assertEquals(true, registry.discardIfCanceled(18));
+    assertEquals(0, registry.size());
+  }
+
+  @Test
+  void readWaitListsLikeToastReadingTaskWithPlayerAndVariables() {
+    TaskRegistry registry = new TaskRegistry();
+    Map<String, MooValue> locals =
+        Map.of(
+            "verb", string("alpha"),
+            "this", new ObjectValue(8));
+    BytecodeProgram program =
+        new MooCompiler()
+            .compile("marker = \"reading\";\nreturn all_members(\"a\", {\"A\", \"b\"});");
+    VmState state = new VmState(new TaskOrigin(locals, 2, new ObjectValue(7),
+        TaskOrigin.calledVerb(locals), TaskOrigin.calledVerb(locals), true), new TaskBudget(60_000, 5, 50));
+    try (WorldTxn transaction = world().begin()) {
+      new MooVm().execute(program, state, transaction, new BuiltinCatalog(BuiltinHosts.builder().build()), BuiltinHosts.builder().build(), 17);
+    }
+    VmSnapshot snapshot = state.snapshot();
+
+    assertEquals(
+        true,
+        registry.registerHost(
+            17,
+            snapshot,
+            new FutureTask<>(() -> BuiltinResult.value(new IntegerValue(1))),
+            OptionalLong.of(3)));
+    try (WorldTxn transaction = world().begin()) {
+      ListValue rows = value(registry, List.of(new IntegerValue(1)), transaction, 3);
+      ListValue row = assertInstanceOf(ListValue.class, rows.get(1).orElseThrow());
+
+      assertEquals(11, row.size());
+      assertEquals(new IntegerValue(17), row.get(1).orElseThrow());
+      assertEquals(new IntegerValue(-1), row.get(2).orElseThrow());
+      assertEquals(new ObjectValue(3), row.get(5).orElseThrow());
+      assertEquals(string("alpha"), row.get(7).orElseThrow());
+      MapValue variables = assertInstanceOf(MapValue.class, row.get(11).orElseThrow());
+      assertEquals(string("reading"), variables.get(string("marker")).orElseThrow());
+      assertEquals(0, value(registry, List.of(), transaction, 2).size());
+      assertEquals(new ListValue(List.of()), handles(registry, transaction));
+    }
+    assertEquals(true, registry.claimHostTerminal(17));
     assertEquals(0, registry.size());
   }
 

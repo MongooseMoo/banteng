@@ -628,6 +628,7 @@ public final class PublicationScheduler implements AutoCloseable {
           VmState child =
               new VmState(new TaskOrigin(fork.locals(), fork.programmer(), fork.verbLocation(),
         fork.calledVerb(), fork.fullVerbName(), fork.debug(), fork.player()), new TaskBudget(MooRuntime.DEFAULT_BACKGROUND_TICKS, MooRuntime.DEFAULT_BACKGROUND_SECONDS, state.snapshot().maxStackDepth()));
+          child.ensureRoot(fork.program());
           VmSnapshot childState = child.snapshot();
           long scheduledStart = Math.addExact(
               System.currentTimeMillis(), Math.round(fork.delaySeconds() * 1_000.0));
@@ -1076,6 +1077,18 @@ public final class PublicationScheduler implements AutoCloseable {
       }
       return;
     }
+    if (hostWork.orElseThrow() instanceof ConnectionIo.ReadWait read) {
+      // Toast parks a reading task on its player's queue; read() never uses the thread pool.
+      FutureTask<BuiltinResult> reading = new FutureTask<>(read);
+      if (!taskRegistry.registerHost(
+          entry.taskId(), snapshot, reading, OptionalLong.of(read.player()))) {
+        cancelWaiting(suspended);
+        return;
+      }
+      Thread.ofVirtual().name("moo-read-" + entry.taskId()).start(reading);
+      awaitHostCompletion(entry, suspended, reading);
+      return;
+    }
     FutureTask<BuiltinResult> submitted = new FutureTask<>(hostWork.orElseThrow());
     if (!taskRegistry.registerHost(
         entry.taskId(),
@@ -1102,6 +1115,12 @@ public final class PublicationScheduler implements AutoCloseable {
       }
       return;
     }
+    awaitHostCompletion(entry, suspended, submitted);
+  }
+
+  /** Wakes the suspended task with the host work's single completion, unless it was killed. */
+  private void awaitHostCompletion(
+      Entry entry, SuspendedWork suspended, FutureTask<BuiltinResult> submitted) {
     Thread.ofVirtual()
         .name("moo-host-wake-" + entry.taskId())
         .start(

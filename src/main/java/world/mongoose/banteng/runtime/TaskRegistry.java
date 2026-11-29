@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.FutureTask;
@@ -102,6 +103,7 @@ public final class TaskRegistry {
                 variables,
                 0,
                 true,
+                true,
                 snapshot))
         != null) {
       throw new IllegalStateException("duplicate live task " + taskId);
@@ -136,6 +138,7 @@ public final class TaskRegistry {
         snapshot.byteSize(),
         activation.locals(),
         0,
+        false,
         true,
         Optional.of(snapshot));
   }
@@ -154,6 +157,21 @@ public final class TaskRegistry {
       long taskId,
       VmSnapshot snapshot,
       FutureTask<BuiltinResult> submitted) {
+    return registerHost(taskId, snapshot, submitted, OptionalLong.empty());
+  }
+
+  /**
+   * Registers a task waiting on host work. A task blocked in read() on {@code readingPlayer}'s
+   * connection is listed like Toast's list_for_reading_task (tasks.cc:2441-2452): start time -1,
+   * the reading player as programmer, its variables, and no background thread handle. Other host
+   * work is listed like Toast's external-queue listing_closure (tasks.cc:2466-2480): a
+   * "waiting on thread N" status and no variables.
+   */
+  synchronized boolean registerHost(
+      long taskId,
+      VmSnapshot snapshot,
+      FutureTask<BuiltinResult> submitted,
+      OptionalLong readingPlayer) {
     if (canceled.contains(taskId)) {
       return false;
     }
@@ -162,24 +180,26 @@ public final class TaskRegistry {
     }
     VmSnapshot.Frame activation = snapshot.frames().getFirst();
     int suspendedInstruction = Math.subtractExact(activation.instructionPointer(), 1);
-    long handle = nextHostHandle++;
+    boolean reading = readingPlayer.isPresent();
+    long handle = reading ? 0 : nextHostHandle++;
     TaskInfo current = tasks.get(taskId);
     long queueSequence = current == null ? nextQueueSequence++ : current.queueSequence();
     tasks.put(
         taskId,
         new TaskInfo(
             taskId,
-            StringValue.of("waiting on thread " + handle),
+            reading ? new IntegerValue(-1) : StringValue.of("waiting on thread " + handle),
             queueSequence,
-            activation.programmer(),
+            reading ? readingPlayer.getAsLong() : activation.programmer(),
             activation.verbLocation(),
             StringValue.of(activation.fullVerbName()),
             activation.program().sourceLine(suspendedInstruction),
             activation.receiver(),
             snapshot.byteSize(),
-            Map.of(),
+            reading ? activation.locals() : Map.of(),
             handle,
             false,
+            reading,
             Optional.of(snapshot)));
     return true;
   }
@@ -285,10 +305,9 @@ public final class TaskRegistry {
 
   BuiltinResult queuedTasks(BuiltinCall call) {
     boolean includeVariables =
-        call.arguments().size() == 1
-            && ((IntegerValue) call.arguments().getFirst()).isTruthy();
+        !call.arguments().isEmpty() && call.arguments().getFirst().isTruthy();
     boolean returnCount =
-        call.arguments().size() == 2 && ((IntegerValue) call.arguments().get(1)).isTruthy();
+        call.arguments().size() == 2 && call.arguments().get(1).isTruthy();
     boolean wizard = call.world().isWizard(call.programmer());
     List<TaskInfo> visible = visibleTo(call.programmer(), wizard).stream()
         .filter(task -> task.taskId() != call.taskId()).toList();
@@ -308,7 +327,7 @@ public final class TaskRegistry {
     synchronized (this) {
       task = tasks.get(taskId);
     }
-    if (task == null || taskId == call.taskId() || task.snapshot().isEmpty()) {
+    if (task == null || taskId == call.taskId() || task.queuedFork() || task.snapshot().isEmpty()) {
       return BuiltinResult.error(ErrorValue.E_INVARG);
     }
     boolean wizard = call.world().isWizard(call.programmer());
@@ -419,6 +438,7 @@ public final class TaskRegistry {
       long bytes,
       Map<String, MooValue> variables,
       long hostHandle,
+      boolean queuedFork,
       boolean variablesVisible,
       Optional<VmSnapshot> snapshot) {
     TaskInfo {

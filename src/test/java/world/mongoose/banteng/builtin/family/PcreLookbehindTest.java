@@ -1,0 +1,98 @@
+package world.mongoose.banteng.builtin.family;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import world.mongoose.banteng.builtin.BuiltinResult;
+import world.mongoose.banteng.value.MooValue.StringValue;
+
+final class PcreLookbehindTest {
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "(?<=a+)b",
+        "(?<!p(..?.)+).",
+        "(?<=a?)b",
+        "(?<=a{1,3})b",
+        "(?<=a(b|cd))e",
+        "(a+)(?<=\\1)b",
+        "(?<=a*)b",
+        "(?<=x(?<=a?)y)z",
+      })
+  void rejectsVariableWidthLookbehindLikePcre2_10_42(String pattern) {
+    assertThrows(PatternSyntaxException.class, () -> PcreLookbehind.check(pattern));
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      value = {
+        "abd cd xd;(?<=ab|c)d;2-3,5-6",
+        "ababc abc;(?<=(?:ab){2})c;4-5",
+        "aab;(a)(?<=\\1)b;1-3",
+        "xab;(a)(?<=\\1)b;1-3",
+        "aab;(?<x>a)(?<=\\k<x>)b;1-3",
+        "ab;(?<=a(?=b+))b;1-2",
+        "ab cb;(?<=a)b;1-2",
+        "ab;(?<=a{1,1})b;1-2",
+        "aab;a+b;0-3",
+      })
+  void acceptsFixedWidthLookbehindAndKeepsMatches(String subject, String pattern, String spans) {
+    Matcher matcher = Pattern.compile(PcreLookbehind.check(pattern)).matcher(subject);
+    List<String> found = new ArrayList<>();
+    while (matcher.find()) {
+      found.add(matcher.start() + "-" + matcher.end());
+    }
+    assertEquals(spans, String.join(",", found));
+  }
+
+  /** Each expectation was observed from libpcre2-8 10.42's pcre2_compile and pcre2_match. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      value = {
+        "ab;(?#(x(y)b;1-2;0",
+        "ab;(?#(x(y)(b);1-2;1",
+        "aaa;a(?#x)+;0-3;0",
+        "aaa;a(?#x){2};0-2;0",
+        "aa0;(a)\\1(?#)0;0-3;1",
+        "abc;(?<=a(?#x)b)c;2-3;0",
+      })
+  void dropsCommentsLikePcre2_10_42(String subject, String pattern, String span, int groups) {
+    Matcher matcher = Pattern.compile(PcreLookbehind.check(pattern)).matcher(subject);
+    assertEquals(true, matcher.find());
+    assertEquals(span, matcher.start() + "-" + matcher.end());
+    assertEquals(groups, matcher.groupCount());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"a(?#x", "(?#x)*a"})
+  void rejectsMalformedCommentsLikePcre2_10_42(String pattern) {
+    assertThrows(
+        PatternSyntaxException.class, () -> Pattern.compile(PcreLookbehind.check(pattern)));
+  }
+
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = ';',
+      value = {"ab;s/(?#(x(y)(b)/[$1]/;a[b]", "aa0;s/(a)\\1(?#)0/x/;x"})
+  void replaceSeesCommentFreeGroups(String subject, String command, String expected) {
+    BuiltinResult result =
+        new PcreService().replace(List.of(StringValue.of(subject), StringValue.of(command)));
+    assertEquals(new BuiltinResult.Value(StringValue.of(expected)), result);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"a{99999999999999999999}", "(?", "(?<abc", "[a", "\\"})
+  void leavesMalformedSyntaxForTheCompiler(String pattern) {
+    assertEquals(pattern, PcreLookbehind.check(pattern));
+  }
+}

@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import world.mongoose.banteng.builtin.BuiltinCall;
 import world.mongoose.banteng.builtin.BuiltinResult;
@@ -87,7 +88,18 @@ final class ConnectionIo {
     context.readRegistrations.add(new ReadRegistration(connectionId, completion));
     long registeredConnectionId = connectionId;
     return BuiltinResult.hostWork(
-        () -> awaitRead(registeredConnectionId, completion));
+        new ReadWait(target, () -> awaitRead(registeredConnectionId, completion)));
+  }
+
+  /**
+   * Host work for a task blocked in read() on {@code player}'s connection. Toast keeps such a task
+   * on the player's task queue (tasks.cc list_for_reading_task), not on the background thread pool.
+   */
+  record ReadWait(long player, Callable<BuiltinResult> await) implements Callable<BuiltinResult> {
+    @Override
+    public BuiltinResult call() throws Exception {
+      return await.call();
+    }
   }
 
   BuiltinResult awaitRead(

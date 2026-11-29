@@ -205,7 +205,8 @@ final class JsonCodec {
         || endsWith(value, "|int")
         || endsWith(value, "|float")
         || endsWith(value, "|err")
-        || endsWith(value, "|str");
+        || endsWith(value, "|str")
+        || endsWith(value, "|bool");
   }
 
   private static boolean endsWith(byte[] value, String suffix) {
@@ -285,12 +286,13 @@ final class JsonCodec {
           throw new IllegalArgumentException("JSON object key must be a string");
         }
         MooValue key = typedString(parseString());
+        if (map.get(key).isPresent()) {
+          throw new IllegalArgumentException("duplicate JSON object key");
+        }
         skipWhitespace();
         consume(':');
         MooValue value = parseValue(depth);
-        if (map.get(key).isEmpty()) {
-          map = map.with(key, value);
-        }
+        map = map.with(key, value);
         skipWhitespace();
         if (consumeIf('}')) {
           return map;
@@ -456,6 +458,9 @@ final class JsonCodec {
       }
       if (endsWith(value, "|str")) {
         return StringValue.of(prefix(value, 4));
+      }
+      if (endsWith(value, "|bool")) {
+        return BooleanValue.of(prefix(value, 5).equals("true"));
       }
       return string;
     }

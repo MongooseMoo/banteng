@@ -158,6 +158,7 @@ final class BuiltinCatalogTest {
           "index",
           "isa",
           "is_player",
+          "is_member",
           "is_clear_property",
           "length",
           "kill_task",
@@ -221,6 +222,7 @@ final class BuiltinCatalogTest {
           "seconds_left",
           "set_connection_option",
           "set_player_flag",
+          "set_property_info",
           "set_task_perms",
           "set_thread_mode",
           "set_verb_args",
@@ -445,7 +447,7 @@ final class BuiltinCatalogTest {
         List.of(
             new CallShape(
                 List.of(Set.of(ArgType.STRING)),
-                List.of(Set.of(ArgType.STRING), Set.of(ArgType.INTEGER)),
+                List.of(Set.of(ArgType.STRING), Set.of(ArgType.FLAG)),
                 Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
@@ -550,7 +552,7 @@ final class BuiltinCatalogTest {
                           List.of(
                               new IntegerValue(2),
                               new IntegerValue(2),
-                              new IntegerValue(0)))))),
+                              new IntegerValue(-3)))))),
           value(functionInfo));
     }
   }
@@ -690,7 +692,7 @@ final class BuiltinCatalogTest {
         List.of(
             new CallShape(
                 List.of(),
-                List.of(Set.of(ArgType.INTEGER), Set.of(ArgType.INTEGER)),
+                List.of(Set.of(ArgType.FLAG), Set.of(ArgType.FLAG)),
                 Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
@@ -743,7 +745,7 @@ final class BuiltinCatalogTest {
         List.of(
             new CallShape(
                 List.of(Set.of(ArgType.OBJECT), Set.of(ArgType.OBJECT)),
-                List.of(Set.of(ArgType.INTEGER)),
+                List.of(Set.of(ArgType.FLAG)),
                 Optional.empty())),
         spec.callShapes());
     WorldObject wizard =
@@ -1805,7 +1807,7 @@ final class BuiltinCatalogTest {
         List.of(new CallShape(List.of(Set.of(ArgType.OBJECT)), List.of(), Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertTrue(spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       BuiltinResult self =
           invoke(catalog, spec, List.of(new ObjectValue(2)), transaction, 2);
@@ -1857,15 +1859,138 @@ final class BuiltinCatalogTest {
               ));
       assertEquals(List.of(2L), transaction.players());
       assertEquals(
-          Optional.of(new IntegerValue(0)),
-          value(invoke(
+          Optional.of(ErrorValue.E_PERM),
+          error(invoke(
+                  catalog,
+                  spec,
+                  List.of(new ObjectValue(2), new IntegerValue(0)),
+                  transaction,
+                  2)
+              ));
+      assertEquals(
+          Optional.of(ErrorValue.E_INVARG),
+          error(invoke(
+                  catalog,
+                  spec,
+                  List.of(new ObjectValue(99), new IntegerValue(0)),
+                  transaction,
+                  2)
+              ));
+      assertEquals(List.of(2L), transaction.players());
+      assertEquals(
+          new BuiltinResult.BootPlayer(2),
+          invoke(
                   catalog,
                   spec,
                   List.of(new ObjectValue(2), new ListValue(List.of())),
                   transaction,
-                  1)
-              ));
+                  1));
       assertEquals(List.of(), transaction.players());
+    }
+  }
+
+  @Test
+  void twoArgumentAtanRaisesFloatWhenANonzeroYUnderflowsToZero() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec atan = catalog.spec("atan").orElseThrow();
+    BuiltinSpec atan2 = catalog.spec("atan2").orElseThrow();
+    try (WorldTxn transaction = world().begin()) {
+      for (List<MooValue> underflow :
+          List.of(
+              List.<MooValue>of(new FloatValue(1e-300), new FloatValue(1e300)),
+              List.<MooValue>of(new FloatValue(-1e-300), new FloatValue(1e300)),
+              List.<MooValue>of(new FloatValue(1.0E-310), new FloatValue(3e300)))) {
+        assertEquals(
+            Optional.of(ErrorValue.E_FLOAT), error(invoke(catalog, atan, underflow, transaction, 1)));
+      }
+      assertEquals(
+          Optional.of(new FloatValue(1.0E-310)),
+          value(invoke(catalog, atan,
+              List.of(new FloatValue(1e-300), new FloatValue(1e10)), transaction, 1)));
+      assertEquals(
+          Optional.of(new FloatValue(0.0)),
+          value(invoke(catalog, atan,
+              List.of(new FloatValue(0.0), new FloatValue(5.0)), transaction, 1)));
+      assertEquals(
+          Optional.of(new FloatValue(Math.PI)),
+          value(invoke(catalog, atan,
+              List.of(new FloatValue(1e-310), new FloatValue(-1e300)), transaction, 1)));
+      assertEquals(
+          Optional.of(new FloatValue(0.0)),
+          value(invoke(catalog, atan,
+              List.of(new FloatValue(1e-300), new FloatValue(Double.POSITIVE_INFINITY)),
+              transaction, 1)));
+      assertEquals(
+          Optional.of(new FloatValue(0.0)),
+          value(invoke(catalog, atan2,
+              List.of(new FloatValue(1e-300), new FloatValue(1e300)), transaction, 1)));
+    }
+  }
+
+  @Test
+  void threadPoolReadsTheThreadCountAsACInt() {
+    List<MooValue> hostCounts = new ArrayList<>();
+    BuiltinCatalog catalog =
+        new BuiltinCatalog(
+            BuiltinHosts.builder()
+                .threadPool(
+                    call -> {
+                      hostCounts.add(call.arguments().get(2));
+                      return BuiltinResult.value(new IntegerValue(1));
+                    })
+                .build());
+    BuiltinSpec threadPool = catalog.spec("thread_pool").orElseThrow();
+    try (WorldTxn transaction = world().begin()) {
+      assertEquals(
+          new BuiltinResult.RaisedError(
+              ErrorValue.E_INVARG,
+              new ListValue(List.of(string("Invalid number of threads"), new IntegerValue(-1),
+                  new ListValue(List.of())))),
+          invoke(catalog, threadPool,
+              List.of(string("INIT"), string("MAIN"), new IntegerValue(4294967295L)),
+              transaction, 1));
+      assertEquals(
+          new BuiltinResult.RaisedError(
+              ErrorValue.E_INVARG,
+              new ListValue(
+                  List.of(string("Invalid number of threads"), new IntegerValue(-2147483648L),
+                      new ListValue(List.of())))),
+          invoke(catalog, threadPool,
+              List.of(string("INIT"), string("MAIN"), new IntegerValue(2147483648L)),
+              transaction, 1));
+      assertEquals(
+          Optional.of(new IntegerValue(1)),
+          value(invoke(catalog, threadPool,
+              List.of(string("INIT"), string("MAIN"), new IntegerValue(4294967297L)),
+              transaction, 1)));
+      assertEquals(List.of(new IntegerValue(1)), hostCounts);
+    }
+  }
+
+  @Test
+  void parseJsonEmbeddedTypesReadsBooleanSuffix() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec parse = catalog.spec("parse_json").orElseThrow();
+    BuiltinSpec generate = catalog.spec("generate_json").orElseThrow();
+    try (WorldTxn transaction = world().begin()) {
+      assertEquals(
+          Optional.of(BooleanValue.TRUE),
+          value(invoke(catalog, parse,
+              List.of(string("\"true|bool\""), string("embedded-types")), transaction, 1)));
+      for (String falseText : List.of("\"false|bool\"", "\"yes|bool\"", "\"|bool\"")) {
+        assertEquals(
+            Optional.of(BooleanValue.FALSE),
+            value(invoke(catalog, parse,
+                List.of(string(falseText), string("embedded-types")), transaction, 1)));
+      }
+      assertEquals(
+          Optional.of(string("true|bool")),
+          value(invoke(catalog, parse,
+              List.of(string("\"true|bool\"")), transaction, 1)));
+      assertEquals(
+          Optional.of(string("\"true|bool|str\"")),
+          value(invoke(catalog, generate,
+              List.of(string("true|bool"), string("embedded-types")), transaction, 1)));
     }
   }
 
@@ -2806,8 +2931,8 @@ final class BuiltinCatalogTest {
                   1)
               ));
       assertEquals(
-          Optional.of(ErrorValue.E_TYPE),
-          error(invoke(catalog, hasKey, List.of(map, new AnonymousObjectValue()), transaction, 1)
+          Optional.of(new IntegerValue(0)),
+          value(invoke(catalog, hasKey, List.of(map, new AnonymousObjectValue()), transaction, 1)
               ));
 
       assertEquals(
@@ -2885,7 +3010,7 @@ final class BuiltinCatalogTest {
 
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
-          Optional.of(new IntegerValue(0)),
+          Optional.of(new IntegerValue(1)),
           value(invoke(catalog, hasKey, List.of(map, BooleanValue.TRUE), transaction, 1)));
       assertEquals(
           Optional.of(new IntegerValue(1)),
@@ -3172,7 +3297,7 @@ final class BuiltinCatalogTest {
         List.of(
             new CallShape(
                 List.of(Set.of(ArgType.STRING)),
-                List.of(Set.of(ArgType.INTEGER)),
+                List.of(Set.of(ArgType.FLAG)),
                 Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.WIZARD_ONLY, spec.permission());
@@ -3217,7 +3342,7 @@ final class BuiltinCatalogTest {
         List.of(
             new CallShape(
                 List.of(Set.of(ArgType.OBJECT)),
-                List.of(Set.of(ArgType.OBJECT), Set.of(ArgType.INTEGER)),
+                List.of(Set.of(ArgType.OBJECT), Set.of(ArgType.FLAG)),
                 Optional.empty())),
         spec.callShapes());
     try (WorldTxn transaction = new WorldTxn(List.of(), List.of(base, room, item)).begin()) {
@@ -3371,7 +3496,7 @@ final class BuiltinCatalogTest {
         List.of(
             new CallShape(
                 List.of(Set.of(ArgType.ANY), Set.of(ArgType.ANY)),
-                List.of(Set.of(ArgType.INTEGER)),
+                List.of(Set.of(ArgType.FLAG)),
                 Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
@@ -6021,7 +6146,7 @@ final class BuiltinCatalogTest {
         new ListValue(List.of(string("A"), new IntegerValue(7), string("a")));
 
     assertEquals(
-        List.of(new CallShape(List.of(), List.of(Set.of(ArgType.INTEGER)), Optional.empty())),
+        List.of(new CallShape(List.of(), List.of(Set.of(ArgType.FLAG)), Optional.empty())),
         setThreadMode.callShapes());
     assertSame(BuiltinPermissionRule.ANY, setThreadMode.permission());
     assertEquals(false, setThreadMode.irrevocable());
@@ -6081,8 +6206,8 @@ final class BuiltinCatalogTest {
                 List.of(Set.of(ArgType.LIST)),
                 List.of(
                     Set.of(ArgType.LIST),
-                    Set.of(ArgType.INTEGER),
-                    Set.of(ArgType.INTEGER)),
+                    Set.of(ArgType.FLAG),
+                    Set.of(ArgType.FLAG)),
                 Optional.empty())),
         sort.callShapes());
     assertSame(BuiltinPermissionRule.ANY, sort.permission());
@@ -6598,7 +6723,7 @@ final class BuiltinCatalogTest {
 
     @Override
     public long openNetworkConnection(
-        String host, int port, boolean ipv6, long listenerHandler,
+        String host, int port, boolean ipv6, long listenerHandler, int timeoutMillis,
         world.mongoose.banteng.builtin.BuiltinHosts.OutboundConnectionRegistrar registration) {
       return -77;
     }

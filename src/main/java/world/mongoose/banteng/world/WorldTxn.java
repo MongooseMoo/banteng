@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -383,6 +384,20 @@ public final class WorldTxn implements AutoCloseable {
 
   private record LocatedVerb(Object location, WorldVerb verb) {}
 
+  /** Finds a descriptor in the object's own verbs, in definition order. */
+  public static int definedVerbIndex(List<WorldVerb> verbs, StringValue descriptor) {
+    String requestedName = descriptor.text().toLowerCase(Locale.ROOT);
+    IdentityHashMap<StringValue, Boolean> reference = new IdentityHashMap<>(1);
+    reference.put(descriptor, Boolean.TRUE);
+    for (int index = 0; index < verbs.size(); index++) {
+      WorldVerb verb = verbs.get(index);
+      if (reference.containsKey(verb.namesValue()) || matchesVerbName(verb, requestedName)) {
+        return index;
+      }
+    }
+    return -1;
+  }
+
   private static boolean matchesVerbName(WorldVerb verb, String requestedName) {
     StringTokenizer names = new StringTokenizer(verb.names(), " ");
     while (names.hasMoreTokens()) {
@@ -656,6 +671,10 @@ public final class WorldTxn implements AutoCloseable {
       return WorldResult.ok(value);
     }
     if (holder instanceof WorldObject object) {
+      if (normalizedName.equals("location") || normalizedName.equals("last_move")
+          || normalizedName.equals("contents")) {
+        return WorldResult.failed(ErrorValue.E_PERM);
+      }
       int flag =
           switch (normalizedName) {
             case "programmer" -> ObjectFlags.FLAG_PROGRAMMER;
@@ -745,9 +764,6 @@ public final class WorldTxn implements AutoCloseable {
       if (!wizard) {
         return WorldResult.failed(ErrorValue.E_PERM);
       }
-    }
-    if (!anonymous && propertyName.equalsIgnoreCase("last_move")) {
-      return WorldResult.failed(ErrorValue.E_PERM);
     }
     WorldProperty property = propertyFor(identity, propertyName).orElse(null);
     if (property != null
@@ -887,23 +903,67 @@ public final class WorldTxn implements AutoCloseable {
   public WaifValue createWaif(long classId, long ownerId) {
     WorldObject waifClass = object(classId).orElseThrow(
         () -> new IllegalArgumentException("missing WAIF class #" + classId));
-    List<WorldProperty> properties = new ArrayList<>();
-    for (WorldProperty property : waifClass.properties()) {
-      if (property.name().startsWith(":")) {
-        properties.add(
-            new WorldProperty(
-                property.name(),
-                property.value(),
-                property.owner(),
-                property.perms(),
-                true,
-                false));
-      }
-    }
     WaifValue identity =
         new WaifValue(new ObjectValue(classId), new ObjectValue(ownerId));
-    replaceWaif(identity, new WorldWaif(properties));
+    replaceWaif(identity, new WorldWaif(waifSlots(waifClass, List.of())));
     return identity;
+  }
+
+  /** Reports whether a property name is a WAIF property name (Toast WAIF_PROP_PREFIX). */
+  private static boolean isWaifPropertyName(String name) {
+    return name.startsWith(":");
+  }
+
+  /**
+   * The WAIF slots for a class's current WAIF (":") properties, in property order. A slot keeps
+   * the value of the previous slot with the same name and is clear otherwise.
+   */
+  private static List<WorldProperty> waifSlots(
+      WorldObject waifClass, List<WorldProperty> previous) {
+    List<WorldProperty> slots = new ArrayList<>();
+    for (WorldProperty property : waifClass.properties()) {
+      if (!isWaifPropertyName(property.name())) {
+        continue;
+      }
+      WorldProperty kept = null;
+      for (WorldProperty slot : previous) {
+        if (slot.name().equalsIgnoreCase(property.name())) {
+          kept = slot;
+          break;
+        }
+      }
+      slots.add(
+          new WorldProperty(
+              property.name(),
+              kept == null ? property.value() : kept.value(),
+              property.owner(),
+              property.perms(),
+              kept == null || kept.clear(),
+              false));
+    }
+    return slots;
+  }
+
+  /**
+   * Reconciles the WAIFs of the given classes with their classes' current WAIF properties after a
+   * WAIF property was added or removed. Toast does this lazily (waif.cc update_waif_propdefs, on a
+   * WAIF's next access), matching propdefs by identity: an added property reads as clear, a
+   * removed one is gone, and one removed and added again is clear. Reconciling at each change
+   * gives the same values, because between changes the slot names match the class propdefs
+   * one-to-one.
+   */
+  private void refreshWaifLayouts(Set<Long> classIds) {
+    Map<WaifValue, WorldWaif> refreshed = new LinkedHashMap<>();
+    for (Map.Entry<WaifValue, WorldWaif> entry : working.waifs().entrySet()) {
+      WorldObject waifClass = working.objects().get(entry.getKey().classObject().value());
+      if (waifClass != null && classIds.contains(waifClass.id())) {
+        WorldWaif body = new WorldWaif(waifSlots(waifClass, entry.getValue().properties()));
+        if (!body.equals(entry.getValue())) {
+          refreshed.put(entry.getKey(), body);
+        }
+      }
+    }
+    replaceWaifs(refreshed);
   }
 
   /** Reads a WAIF override or falls back to the corresponding class property value. */
@@ -1406,50 +1466,50 @@ public final class WorldTxn implements AutoCloseable {
     return WorldResult.ok(true);
   }
 
-  /** Adds one local property, rejecting a duplicate inherited or local name. */
+  /**
+   * Adds one local property (Toast db_properties.cc db_add_propdef), rejecting a name already
+   * defined on the object, an ancestor, or a descendant. A +c slot on the object itself belongs to
+   * the object's owner, as every +c slot does (insert_prop2).
+   */
   public WorldResult<Boolean> addProperty(
       long objectId, String name, MooValue value, long owner, PropertyPerms permissions) {
     return addPropertyFor(objectId, name, value, owner, permissions);
   }
 
-  /** Adds one local property to an anonymous object. */
-  public WorldResult<Boolean> addProperty(
-      AnonymousObjectValue identity,
-      String name,
-      MooValue value,
-      long owner,
-      PropertyPerms permissions) {
-    return addPropertyFor(
-        Objects.requireNonNull(identity, "identity"), name, value, owner, permissions);
-  }
-
   private WorldResult<Boolean> addPropertyFor(
-      Object identity, String name, MooValue value, long owner, PropertyPerms permissions) {
+      long objectId, String name, MooValue value, long owner, PropertyPerms permissions) {
     Objects.requireNonNull(name, "name");
     Objects.requireNonNull(value, "value");
-    PropertyHolder holder = propertyHolder(identity).orElse(null);
-    if (holder == null || propertyFor(identity, name).isPresent()) {
+    Objects.requireNonNull(permissions, "permissions");
+    WorldObject object = object(objectId).orElse(null);
+    if (object == null || WorldProperty.isReservedName(name) || propertyFor(objectId, name).isPresent()) {
       return WorldResult.failed(ErrorValue.E_INVARG);
     }
     Map<Long, WorldObject> oldObjects = working.objects();
-    List<WorldProperty> properties = new ArrayList<>(holder.properties());
+    for (long descendantId : PropertyLayoutEngine.descendantsOf(Set.of(objectId), oldObjects)) {
+      if (localProperty(Objects.requireNonNull(oldObjects.get(descendantId)), name).isPresent()) {
+        return WorldResult.failed(ErrorValue.E_INVARG);
+      }
+    }
+    List<WorldProperty> properties = new ArrayList<>(object.properties());
     int propertyIndex = 0;
     while (propertyIndex < properties.size() && properties.get(propertyIndex).defined()) {
       propertyIndex++;
     }
+    long slotOwner = permissions.chownable() ? object.owner() : owner;
     properties.add(
-        propertyIndex, new WorldProperty(name, value, owner, permissions, false, true));
-    replacePropertyHolder(
-        identity,
-        copyPropertyHolder(holder, holder.name(), holder.owner(), holder.verbs(), properties));
-    if (identity instanceof Long objectId) {
-      Map<Long, WorldObject> newObjects =
-          PropertyLayoutEngine.rebuildPropertyLayouts(
-              oldObjects, working.objects(), Set.of(objectId));
-      Set<Long> affectedObjects =
-          PropertyLayoutEngine.descendantsOf(Set.of(objectId), newObjects);
-      replaceWorld(working.players(), newObjects);
-      refreshAnonymousPropertyLayouts(oldObjects, newObjects, affectedObjects);
+        propertyIndex, new WorldProperty(name, value, slotOwner, permissions, false, true));
+    replaceObject(
+        copyObject(object, object.flags(), object.owner(), object.location(), properties));
+    Map<Long, WorldObject> newObjects =
+        PropertyLayoutEngine.rebuildPropertyLayouts(
+            oldObjects, working.objects(), Set.of(objectId));
+    Set<Long> affectedObjects =
+        PropertyLayoutEngine.descendantsOf(Set.of(objectId), newObjects);
+    replaceWorld(working.players(), newObjects);
+    refreshAnonymousPropertyLayouts(oldObjects, newObjects, affectedObjects);
+    if (isWaifPropertyName(name)) {
+      refreshWaifLayouts(affectedObjects);
     }
     return WorldResult.ok(true);
   }
@@ -1484,6 +1544,9 @@ public final class WorldTxn implements AutoCloseable {
         PropertyLayoutEngine.descendantsOf(Set.of(objectId), newObjects);
     replaceWorld(working.players(), newObjects);
     refreshAnonymousPropertyLayouts(oldObjects, newObjects, affectedObjects);
+    if (isWaifPropertyName(name)) {
+      refreshWaifLayouts(affectedObjects);
+    }
     return WorldResult.ok(true);
   }
 
@@ -1515,22 +1578,139 @@ public final class WorldTxn implements AutoCloseable {
     return WorldResult.failed(ErrorValue.E_PROPNF);
   }
 
+  /**
+   * Sets the owner and permissions of the object's own slot for a local or inherited property,
+   * first renaming the definition when a new name is given (Toast's set_property_info).
+   *
+   * <p>Only a definition local to the object can be renamed, and the new name must not reach an
+   * existing, built-in, or descendant property unless it changes only the case. Descendant and
+   * anonymous slots keep their values; WAIF values are kept only when both names are WAIF (":")
+   * names.
+   */
+  public WorldResult<Boolean> setPropertyInfo(
+      long objectId, String name, long owner, PropertyPerms permissions, Optional<String> newName) {
+    Objects.requireNonNull(name, "name");
+    Objects.requireNonNull(permissions, "permissions");
+    if (object(objectId).isEmpty()) {
+      return WorldResult.failed(ErrorValue.E_INVARG);
+    }
+    String slotName = name;
+    if (newName.isPresent()) {
+      String renamed = newName.orElseThrow();
+      if (!renamePropertyDefinition(objectId, name, renamed)) {
+        return WorldResult.failed(ErrorValue.E_INVARG);
+      }
+      slotName = renamed;
+    }
+    WorldObject object = object(objectId).orElseThrow();
+    List<WorldProperty> properties = new ArrayList<>(object.properties());
+    for (int index = 0; index < properties.size(); index++) {
+      WorldProperty property = properties.get(index);
+      if (property.name().equalsIgnoreCase(slotName)) {
+        properties.set(
+            index,
+            new WorldProperty(
+                property.name(),
+                property.value(),
+                owner,
+                permissions,
+                property.clear(),
+                property.defined()));
+        replaceObject(
+            copyObject(object, object.flags(), object.owner(), object.location(), properties));
+        return WorldResult.ok(true);
+      }
+    }
+    return WorldResult.failed(ErrorValue.E_PROPNF);
+  }
+
+  private boolean renamePropertyDefinition(long objectId, String oldName, String newName) {
+    WorldObject object = object(objectId).orElseThrow();
+    boolean local =
+        object.properties().stream()
+            .anyMatch(property -> property.defined() && property.name().equalsIgnoreCase(oldName));
+    if (!local) {
+      return false;
+    }
+    Set<Long> affected = PropertyLayoutEngine.descendantsOf(Set.of(objectId), working.objects());
+    if (!oldName.equalsIgnoreCase(newName)) {
+      if (WorldProperty.isReservedName(newName) || propertyFor(objectId, newName).isPresent()) {
+        return false;
+      }
+      for (long descendantId : affected) {
+        if (localProperty(object(descendantId).orElseThrow(), newName).isPresent()) {
+          return false;
+        }
+      }
+    }
+    Map<Long, WorldObject> objects = new LinkedHashMap<>(working.objects());
+    for (long affectedId : affected) {
+      WorldObject affectedObject = Objects.requireNonNull(objects.get(affectedId));
+      objects.put(
+          affectedId,
+          copyObject(
+              affectedObject,
+              affectedObject.flags(),
+              affectedObject.owner(),
+              affectedObject.location(),
+              renamedSlots(affectedObject.properties(), oldName, newName)));
+    }
+    replaceWorld(working.players(), objects);
+    for (Map.Entry<AnonymousObjectValue, WorldAnonymousObject> entry :
+        List.copyOf(working.anonymousObjects().entrySet())) {
+      WorldAnonymousObject anonymous = entry.getValue();
+      if (PropertyLayoutEngine.usesAffectedAncestor(anonymous.parents(), objects, affected)) {
+        replaceAnonymousObject(
+            entry.getKey(),
+            new WorldAnonymousObject(
+                anonymous.name(),
+                anonymous.flags(),
+                anonymous.owner(),
+                anonymous.parents(),
+                anonymous.verbs(),
+                renamedSlots(anonymous.properties(), oldName, newName)));
+      }
+    }
+    // Toast waif.cc waif_rename_propdef: a rename between two WAIF (":") names renames the
+    // class's WAIF propdef in place, so WAIF values follow it; any other rename adds or removes a
+    // WAIF propdef, and WAIF values reconcile as for add_property and delete_property.
+    if (isWaifPropertyName(oldName) && isWaifPropertyName(newName)) {
+      Map<WaifValue, WorldWaif> renamed = new LinkedHashMap<>();
+      for (Map.Entry<WaifValue, WorldWaif> entry : working.waifs().entrySet()) {
+        if (affected.contains(entry.getKey().classObject().value())) {
+          renamed.put(
+              entry.getKey(),
+              new WorldWaif(renamedSlots(entry.getValue().properties(), oldName, newName)));
+        }
+      }
+      replaceWaifs(renamed);
+    } else if (isWaifPropertyName(oldName) || isWaifPropertyName(newName)) {
+      refreshWaifLayouts(affected);
+    }
+    return true;
+  }
+
+  private static List<WorldProperty> renamedSlots(
+      List<WorldProperty> properties, String oldName, String newName) {
+    List<WorldProperty> renamed = new ArrayList<>(properties.size());
+    for (WorldProperty property : properties) {
+      renamed.add(
+          property.name().equalsIgnoreCase(oldName)
+              ? new WorldProperty(
+                  newName,
+                  property.value(),
+                  property.owner(),
+                  property.perms(),
+                  property.clear(),
+                  property.defined())
+              : property);
+    }
+    return renamed;
+  }
+
   /** Adds one local verb using the existing immutable verb record. */
   public int addVerb(long objectId, String names, long owner, VerbPerms permissions, ArgSpec dobj, int preposition, ArgSpec iobj) {
     return addVerbFor(objectId, names, owner, permissions, dobj, preposition, iobj);
-  }
-
-  /** Adds one local verb to an anonymous object's immutable body. */
-  public int addVerb(
-      AnonymousObjectValue identity,
-      String names,
-      long owner,
-      VerbPerms permissions,
-      ArgSpec dobj,
-      int preposition,
-      ArgSpec iobj) {
-    return addVerbFor(
-        Objects.requireNonNull(identity, "identity"), names, owner, permissions, dobj, preposition, iobj);
   }
 
   private int addVerbFor(
@@ -1568,25 +1748,10 @@ public final class WorldTxn implements AutoCloseable {
     return setVerbCode(objectId, verbIndex, programSource, new MooCompiler().compile(programSource));
   }
 
-  /** Replaces the source of one zero-based local verb on an anonymous object. */
-  public WorldResult<Boolean> setVerbCode(
-      AnonymousObjectValue identity, int verbIndex, String programSource) {
-    return setVerbCodeFor(
-        Objects.requireNonNull(identity, "identity"), verbIndex, programSource,
-        new MooCompiler().compile(programSource));
-  }
-
   /** Installs already validated source and its compiled program. */
   public WorldResult<Boolean> setVerbCode(
       long objectId, int verbIndex, String source, BytecodeProgram program) {
     return setVerbCodeFor(objectId, verbIndex, source, program);
-  }
-
-  /** Installs already validated source and its compiled program on an anonymous object. */
-  public WorldResult<Boolean> setVerbCode(
-      AnonymousObjectValue identity, int verbIndex, String source,
-      BytecodeProgram program) {
-    return setVerbCodeFor(Objects.requireNonNull(identity, "identity"), verbIndex, source, program);
   }
 
   private WorldResult<Boolean> setVerbCodeFor(
@@ -1602,7 +1767,7 @@ public final class WorldTxn implements AutoCloseable {
     verbs.set(
         verbIndex,
         new WorldVerb(
-            verb.names(),
+            verb.namesValue(),
             verb.owner(),
             verb.perms(),
             verb.dobj(),
@@ -1663,7 +1828,7 @@ public final class WorldTxn implements AutoCloseable {
     verbs.set(
         verbIndex,
         new WorldVerb(
-            verb.names(),
+            verb.namesValue(),
             verb.owner(),
             verb.perms(),
             direct,
@@ -1833,9 +1998,16 @@ public final class WorldTxn implements AutoCloseable {
   }
 
   private void replaceWaif(WaifValue identity, WorldWaif replacement) {
+    replaceWaifs(Map.of(identity, replacement));
+  }
+
+  private void replaceWaifs(Map<WaifValue, WorldWaif> replacements) {
     ensureActiveTransaction();
+    if (replacements.isEmpty()) {
+      return;
+    }
     Map<WaifValue, WorldWaif> waifs = new LinkedHashMap<>(working.waifs());
-    waifs.put(identity, replacement);
+    waifs.putAll(replacements);
     World next =
         new World(
             base.revision(),
@@ -1845,10 +2017,12 @@ public final class WorldTxn implements AutoCloseable {
             working.anonymousObjects(),
             waifs,
             working.pendingFinalization());
-    if (Objects.equals(base.waifs().get(identity), replacement)) {
-      waifWrites.remove(identity);
-    } else {
-      waifWrites.add(identity);
+    for (Map.Entry<WaifValue, WorldWaif> replacement : replacements.entrySet()) {
+      if (Objects.equals(base.waifs().get(replacement.getKey()), replacement.getValue())) {
+        waifWrites.remove(replacement.getKey());
+      } else {
+        waifWrites.add(replacement.getKey());
+      }
     }
     working = next;
   }
