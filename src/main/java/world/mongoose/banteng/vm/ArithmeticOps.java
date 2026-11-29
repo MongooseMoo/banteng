@@ -331,15 +331,17 @@ final class ArithmeticOps {
 
   private static Optional<Ordering> compare(
       MooValue leftValue, MooValue rightValue, ValueSemantics semantics) {
-    if ((leftValue instanceof BooleanValue && rightValue instanceof BooleanValue)
-        || (leftValue instanceof WaifValue && rightValue instanceof WaifValue)) {
-      return Optional.of(Ordering.EQUAL);
-    }
+    // Toast execute.cc OP_LT..OP_GE: mismatched types, lists and maps raise E_TYPE; any
+    // other same-type pair it does not order (BOOL, WAIF, ANON) compares as equal.
     if (leftValue.type() != rightValue.type()
-        || !(leftValue instanceof IntegerValue || leftValue instanceof ObjectValue
-            || leftValue instanceof FloatValue || leftValue instanceof ErrorValue
-            || leftValue instanceof StringValue)) {
+        || leftValue instanceof ListValue
+        || leftValue instanceof MapValue) {
       return Optional.empty();
+    }
+    if (!(leftValue instanceof IntegerValue || leftValue instanceof ObjectValue
+        || leftValue instanceof FloatValue || leftValue instanceof ErrorValue
+        || leftValue instanceof StringValue)) {
+      return Optional.of(Ordering.EQUAL);
     }
     if (leftValue instanceof FloatValue left
         && (Double.isNaN(left.value()) || Double.isNaN(((FloatValue) rightValue).value()))) {

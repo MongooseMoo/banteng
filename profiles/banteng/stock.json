@@ -7,6 +7,7 @@
   "fixture_path": "/mnt/c/Users/Q/code/moo-conformance-tests/src/moo_conformance/_db/Test.db",
   "database_checksum": "1a3f23ebb549e02ccf5341668425118fcdc935b977096add87bc2a8ef29d408e",
   "features": {
+    "feature.exec_support": true,
     "option.OUTBOUND_NETWORK": true,
     "option.PROMOTE_NUMBERS": false,
     "runtime.arch_bits": 64

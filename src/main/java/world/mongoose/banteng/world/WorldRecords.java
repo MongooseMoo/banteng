@@ -5,12 +5,17 @@ import java.util.AbstractSet;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.Objects;
+import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.value.MooValue;
 
@@ -18,16 +23,50 @@ import world.mongoose.banteng.value.MooValue;
 final class WorldRecords<K, V> extends AbstractMap<K, V> {
   private static final int MAX_REPLACEMENTS = 128;
   private final Map<K, V> records;
+  // Replacements of base records and records new to this revision; ADDED lists the new keys in
+  // insertion order, iterated after the base, as a LinkedHashMap orders a newly put key.
   private final Map<K, V> replacements;
+  private final List<K> added;
+  // Base keys this revision removed; they are skipped by every read and iteration.
+  private final Set<K> removed;
   private final long greatestObjectId;
-  private final List<MooValue> collectibleRoots;
-  private final Object collectibleGraph;
+  // Computed on first read: a scan of every record, needed once per collection pass, not per write.
+  private volatile @Nullable List<MooValue> collectibleRoots;
+  private final GraphVersion collectibleGraph;
+
+  /** The record writes that changed collectible edges since the previous version, newest last. */
+  static final class GraphVersion {
+    // A safety bound for worlds whose collector never prunes; the collector cuts the chain behind
+    // the oldest revision it caches (forgetHistoryBefore), which is what normally bounds it.
+    private static final int MAX_DEPTH = 1 << 16;
+    private volatile @Nullable GraphVersion previous;
+    private final List<Change> changes;
+    private final int depth;
+
+    private GraphVersion(@Nullable GraphVersion previous, List<Change> changes) {
+      // A bounded chain keeps old records from being retained without limit.
+      if (previous != null && previous.depth < MAX_DEPTH) {
+        this.previous = previous;
+        this.depth = previous.depth + 1;
+      } else {
+        this.previous = null;
+        this.depth = 0;
+      }
+      this.changes = changes;
+    }
+  }
+
+  /** One record's state before and after a write; null marks absence. */
+  record Change(Object key, @Nullable Object before, @Nullable Object after) {}
 
   private WorldRecords(
-      Map<K, V> owned, Map<K, V> replacements, long greatestObjectId, List<MooValue> collectibleRoots,
-      Object collectibleGraph) {
+      Map<K, V> owned, Map<K, V> replacements, List<K> added, Set<K> removed,
+      long greatestObjectId, @Nullable List<MooValue> collectibleRoots,
+      GraphVersion collectibleGraph) {
     records = Collections.unmodifiableMap(owned);
     this.replacements = replacements;
+    this.added = added;
+    this.removed = removed;
     this.greatestObjectId = greatestObjectId;
     this.collectibleRoots = collectibleRoots;
     this.collectibleGraph = collectibleGraph;
@@ -40,8 +79,8 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
     for (K key : copy.keySet()) {
       if (key instanceof Long id) greatest = Math.max(greatest, id);
     }
-    return new WorldRecords<>(copy, Map.of(), greatest,
-        collectPermanentRoots(copy, Map.of(), greatest), new Object());
+    return new WorldRecords<>(
+        copy, Map.of(), List.of(), Set.of(), greatest, null, new GraphVersion(null, List.of()));
   }
 
   static <K, V> WorldRecords<K, V> with(Map<K, V> records, K key, V value) {
@@ -55,34 +94,80 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
     return greatest;
   }
 
+  /**
+   * Returns {@code replacement} as a revision of {@code previous}: the keys whose records differ
+   * by identity go through {@link #updated}, so the collectible graph keeps its change chain.
+   */
+  @SuppressWarnings("ReferenceEquality")
+  static <K, V> WorldRecords<K, V> derived(Map<K, V> previous, Map<K, V> replacement) {
+    if (replacement instanceof WorldRecords<K, V> owned) return owned;
+    Set<K> changed = new LinkedHashSet<>();
+    for (Map.Entry<K, V> entry : replacement.entrySet()) {
+      if (previous.get(entry.getKey()) != entry.getValue()) changed.add(entry.getKey());
+    }
+    for (K key : previous.keySet()) {
+      if (!replacement.containsKey(key)) changed.add(key);
+    }
+    Map<K, V> replacements = new HashMap<>();
+    for (K key : changed) {
+      V value = replacement.get(key);
+      if (value != null) replacements.put(key, value);
+    }
+    return updated(previous, changed, replacements);
+  }
+
   static <K, V> WorldRecords<K, V> updated(
       Map<K, V> records, Set<K> changed, Map<K, V> replacements) {
     WorldRecords<K, V> original = copyOf(records);
     if (changed.isEmpty()) return original;
     if (changed.size() <= MAX_REPLACEMENTS) {
       Map<K, V> overlay = new HashMap<>(original.replacements);
-      boolean sameKeys = true;
-      boolean edgesChanged = false;
+      List<K> added = new ArrayList<>(original.added);
+      Set<K> removed = new HashSet<>(original.removed);
+      long greatest = original.greatestObjectId;
+      boolean overlaid = true;
+      List<Change> edgeChanges = new ArrayList<>();
       for (K key : changed) {
         V value = replacements.get(key);
-        if (value == null || !original.records.containsKey(key)) {
-          sameKeys = false;
-          break;
+        V before = original.get(key);
+        if (value == null) {
+          if (before == null) continue;
+          // Recomputing the greatest number needs every key: leave that to a copy.
+          if (key instanceof Long id && id == greatest) {
+            overlaid = false;
+            break;
+          }
+          overlay.remove(key);
+          if (!added.remove(key)) removed.add(key);
+        } else {
+          if (before == null) {
+            // A removed base key put back moves to the end: leave that order to a copy.
+            if (removed.contains(key)) {
+              overlaid = false;
+              break;
+            }
+            added.add(key);
+            if (key instanceof Long id) greatest = Math.max(greatest, id);
+          }
+          overlay.put(key, value);
         }
-        overlay.put(key, value);
-        edgesChanged |= !sameCollectibleEdges(original.get(key), value);
+        if (!sameCollectibleEdges(before, value)) edgeChanges.add(new Change(key, before, value));
       }
-      if (sameKeys && overlay.size() <= MAX_REPLACEMENTS) {
-        return original.revised(original.records, overlay, original.greatestObjectId, edgesChanged);
+      if (overlaid && overlay.size() + removed.size() <= MAX_REPLACEMENTS) {
+        return original.revised(original.records, overlay, List.copyOf(added),
+            Set.copyOf(removed), greatest, edgeChanges);
       }
     }
     Map<K, V> copy = new LinkedHashMap<>(original);
     long greatest = original.greatestObjectId;
     boolean removedGreatest = false;
-    boolean collectibleRootsChanged = false;
+    List<Change> edgeChanges = new ArrayList<>();
     for (K key : changed) {
       V replacement = replacements.get(key);
-      collectibleRootsChanged |= !sameCollectibleEdges(original.get(key), replacement);
+      V before = original.get(key);
+      if (!sameCollectibleEdges(before, replacement)) {
+        edgeChanges.add(new Change(key, before, replacement));
+      }
       if (replacement == null) {
         copy.remove(key);
         if (key instanceof Long id && id == greatest) removedGreatest = true;
@@ -97,25 +182,62 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
         if (key instanceof Long id) greatest = Math.max(greatest, id);
       }
     }
-    return original.revised(copy, Map.of(), greatest, collectibleRootsChanged);
+    return original.revised(copy, Map.of(), List.of(), Set.of(), greatest, edgeChanges);
   }
 
-  private WorldRecords<K, V> revised(
-      Map<K, V> base, Map<K, V> overlay, long greatest, boolean edgesChanged) {
-    if (edgesChanged) {
-      return new WorldRecords<>(base, overlay, greatest,
-          collectPermanentRoots(base, overlay, greatest), new Object());
+  private WorldRecords<K, V> revised(Map<K, V> base, Map<K, V> overlay, List<K> addedKeys,
+      Set<K> removedKeys, long greatest, List<Change> edgeChanges) {
+    if (!edgeChanges.isEmpty()) {
+      return new WorldRecords<>(base, overlay, addedKeys, removedKeys, greatest, null,
+          new GraphVersion(collectibleGraph, List.copyOf(edgeChanges)));
     }
-    return new WorldRecords<>(base, overlay, greatest, collectibleRoots, collectibleGraph);
+    return new WorldRecords<>(
+        base, overlay, addedKeys, removedKeys, greatest, collectibleRoots, collectibleGraph);
   }
 
   static List<MooValue> collectibleRoots(Map<Long, WorldObject> objects) {
-    return copyOf(objects).collectibleRoots;
+    WorldRecords<Long, WorldObject> owned = copyOf(objects);
+    List<MooValue> roots = owned.collectibleRoots;
+    if (roots == null) {
+      roots = collectPermanentRoots(owned.entrySet(), owned.greatestObjectId);
+      owned.collectibleRoots = roots;
+    }
+    return roots;
   }
 
   static Object collectibleGraph(Map<?, ?> records) {
     return copyOf(records).collectibleGraph;
   }
+
+  /** Drops the change history older than {@code version}, so its records can be reclaimed. */
+  static void forgetHistoryBefore(Object version) {
+    if (version instanceof GraphVersion graph) graph.previous = null;
+  }
+
+  /**
+   * Returns each record whose collectible edges changed between two versions of one map, with its
+   * state at {@code earlier} and at {@code later}, or empty when {@code earlier} is not on
+   * {@code later}'s retained chain.
+   */
+  static Optional<List<Change>> changesSince(Object later, Object earlier) {
+    if (!(later instanceof GraphVersion newest) || !(earlier instanceof GraphVersion oldest)) {
+      return Optional.empty();
+    }
+    // Walk newest to oldest: the first after seen is the latest, each before seen replaces the
+    // previous one, so the last before kept is the state at EARLIER.
+    Map<Object, Change> net = new LinkedHashMap<>();
+    for (GraphVersion version = newest; version != oldest; version = version.previous) {
+      if (version == null) return Optional.empty();
+      for (int index = version.changes.size() - 1; index >= 0; index--) {
+        Change change = version.changes.get(index);
+        Change kept = net.get(change.key());
+        net.put(change.key(), new Change(change.key(), change.before(),
+            kept == null ? change.after() : kept.after()));
+      }
+    }
+    return Optional.of(List.copyOf(net.values()));
+  }
+
 
   private static boolean sameCollectibleEdges(@Nullable Object before, @Nullable Object after) {
     if (before instanceof WorldObject previousObject && after instanceof WorldObject nextObject
@@ -142,14 +264,12 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
   }
 
   private static List<MooValue> collectPermanentRoots(
-      Map<?, ?> records, Map<?, ?> replacements, long greatestObjectId) {
+      Set<? extends Entry<?, ?>> entries, long greatestObjectId) {
     if (greatestObjectId == -1) return List.of();
     Set<MooValue> seen = Collections.newSetFromMap(new IdentityHashMap<>());
     List<MooValue> roots = new ArrayList<>();
-    for (Entry<?, ?> entry : records.entrySet()) {
-      Object replacement = replacements.isEmpty() ? null : replacements.get(entry.getKey());
-      Object value = replacement == null ? entry.getValue() : replacement;
-      if (value instanceof WorldObject object) {
+    for (Entry<?, ?> entry : entries) {
+      if (entry.getValue() instanceof WorldObject object) {
         for (WorldProperty property : object.collectibleProperties()) {
           if (seen.add(property.value())) roots.add(property.value());
         }
@@ -163,41 +283,65 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
 
   @Override
   public Set<Entry<K, V>> entrySet() {
-    if (replacements.isEmpty()) return records.entrySet();
+    if (replacements.isEmpty() && removed.isEmpty()) return records.entrySet();
     return Collections.unmodifiableSet(new AbstractSet<>() {
       @Override
       public Iterator<Entry<K, V>> iterator() {
-        return records.entrySet().stream().map(entry -> {
+        Stream<Entry<K, V>> base = records.entrySet().stream()
+            .filter(entry -> removed.isEmpty() || !removed.contains(entry.getKey()))
+            .map(entry -> {
           V replacement = replacements.get(entry.getKey());
           return replacement == null ? entry : Map.entry(entry.getKey(), replacement);
-        }).iterator();
+        });
+        Stream<Entry<K, V>> appended = added.stream()
+            .map(key -> Map.entry(key, Objects.requireNonNull(replacements.get(key))));
+        return Stream.concat(base, appended).iterator();
       }
 
       @Override
       public int size() {
-        return records.size();
+        return WorldRecords.this.size();
       }
     });
   }
 
   @Override
   public Set<K> keySet() {
-    return records.keySet();
+    if (added.isEmpty() && removed.isEmpty()) return records.keySet();
+    return Collections.unmodifiableSet(new AbstractSet<>() {
+      @Override
+      public Iterator<K> iterator() {
+        Stream<K> base = records.keySet().stream()
+            .filter(key -> removed.isEmpty() || !removed.contains(key));
+        return Stream.concat(base, added.stream()).iterator();
+      }
+
+      @Override
+      public boolean contains(@Nullable Object key) {
+        return containsKey(key);
+      }
+
+      @Override
+      public int size() {
+        return WorldRecords.this.size();
+      }
+    });
   }
 
   @Override
   public @Nullable V get(@Nullable Object key) {
     V replacement = replacements.isEmpty() ? null : replacements.get(key);
-    return replacement == null ? records.get(key) : replacement;
+    if (replacement != null) return replacement;
+    return !removed.isEmpty() && removed.contains(key) ? null : records.get(key);
   }
 
   @Override
   public boolean containsKey(@Nullable Object key) {
-    return records.containsKey(key);
+    return get(key) != null;
   }
 
   @Override
   public int size() {
-    return records.size();
+    return records.size() - removed.size() + added.size();
   }
 }

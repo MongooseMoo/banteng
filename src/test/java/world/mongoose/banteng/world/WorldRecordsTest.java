@@ -21,6 +21,37 @@ import world.mongoose.banteng.value.MooValue.WaifValue;
 
 final class WorldRecordsTest {
   @Test
+  void newKeysJoinTheOverlayInInsertionOrderUntilARemovalCopies() {
+    Map<Long, String> base = new LinkedHashMap<>();
+    base.put(3L, "three");
+    base.put(1L, "one");
+    var records = WorldRecords.copyOf(base);
+    var grown = WorldRecords.with(WorldRecords.with(records, 9L, "nine"), 5L, "five");
+    grown = WorldRecords.with(grown, 1L, "uno");
+    assertEquals(List.of(3L, 1L, 9L, 5L), List.copyOf(grown.keySet()));
+    assertEquals(List.of("three", "uno", "nine", "five"), List.copyOf(grown.values()));
+    assertEquals(4, grown.size());
+    assertTrue(grown.containsKey(5L));
+    assertFalse(grown.containsKey(7L));
+    assertEquals(List.of(3L, 1L), List.copyOf(records.keySet()));
+    var removed = WorldRecords.updated(grown, Set.of(9L), Map.of());
+    assertEquals(List.of(3L, 1L, 5L), List.copyOf(removed.keySet()));
+    Map<Long, String> expected = new LinkedHashMap<>();
+    expected.put(3L, "three");
+    expected.put(1L, "uno");
+    expected.put(5L, "five");
+    assertEquals(expected, removed);
+    var withoutBase = WorldRecords.updated(removed, Set.of(3L), Map.of());
+    assertEquals(List.of(1L, 5L), List.copyOf(withoutBase.keySet()));
+    assertEquals(2, withoutBase.size());
+    assertFalse(withoutBase.containsKey(3L));
+    assertEquals(null, withoutBase.get(3L));
+    var restored = WorldRecords.with(withoutBase, 3L, "again");
+    assertEquals(List.of(1L, 5L, 3L), List.copyOf(restored.keySet()));
+    assertEquals(List.of(3L, 1L, 5L), List.copyOf(removed.keySet()));
+  }
+
+  @Test
   void publicationSharesUnchangedMapsAndMergesOnlyWrittenRecords() {
     WorldTxn root = new WorldTxn(List.of(), List.of(object(0, "zero"), object(1, "one")));
     WorldSnapshot before = root.snapshot();

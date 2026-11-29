@@ -6,6 +6,7 @@ import java.util.Set;
 import world.mongoose.banteng.builtin.ArgType;
 import world.mongoose.banteng.builtin.BuiltinRegistrar;
 import world.mongoose.banteng.builtin.BuiltinResult;
+import world.mongoose.banteng.builtin.ValueLimits;
 import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
 import world.mongoose.banteng.value.MooValue;
@@ -21,6 +22,7 @@ import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
 
 import world.mongoose.banteng.value.ValueSemantics;
+import world.mongoose.banteng.world.WorldTxn;
 
 /** Owns builtin registrations and implementations for this family. */
 public final class ConversionBuiltins {
@@ -31,10 +33,12 @@ public final class ConversionBuiltins {
 
     public static void registerConversions(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("tostr", List.of(new CallShape(List.of(), List.of(), Optional.of(ANY)))).implementation(call -> toStringValue(call.arguments()));
+        registrar.builtin("tostr", List.of(new CallShape(List.of(), List.of(), Optional.of(ANY)))).implementation(call ->
+                limitedString(toStringValue(call.arguments()), call.world()));
         registrar.builtin("tofloat", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> toFloat(call.arguments()));
         registrar.builtin("toint", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> toInteger(call.arguments()));
-        registrar.builtin("toliteral", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> toLiteral(call.arguments()));
+        registrar.builtin("toliteral", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call ->
+                limitedString(toLiteral(call.arguments()), call.world()));
         registrar.builtin("toobj", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> toObject(call.arguments()));
         registrar.builtin("equal", List.of(new CallShape(List.of(ANY, ANY), List.of(), Optional.empty()))).implementation(call ->
                 equalValues(call.arguments(), call.hosts().valueSemantics()));
@@ -63,6 +67,12 @@ public final class ConversionBuiltins {
                     });
         }
         return BuiltinResult.value(StringValue.of(text.toString()));
+    }
+
+    /** Toast bf_tostr/bf_toliteral build in a TRY_STREAM stream bounded by max_string_concat. */
+    private static BuiltinResult limitedString(BuiltinResult built, WorldTxn world) {
+        return ValueLimits.enforceStringLimit(
+                (StringValue) ((BuiltinResult.Value) built).value(), world);
     }
 
     private static String errorDescription(ErrorValue error) {

@@ -21,6 +21,7 @@ public record BuiltinHosts(
     BuiltinHandler queuedTasks,
     BuiltinHandler killTask,
     BuiltinHandler read,
+    BuiltinHandler readHttp,
     BuiltinHandler threadPool,
     BuiltinHandler threads,
     BuiltinHandler connectionOptions,
@@ -45,6 +46,7 @@ public record BuiltinHosts(
     Objects.requireNonNull(queuedTasks, "queuedTasks");
     Objects.requireNonNull(killTask, "killTask");
     Objects.requireNonNull(read, "read");
+    Objects.requireNonNull(readHttp, "readHttp");
     Objects.requireNonNull(threadPool, "threadPool");
     Objects.requireNonNull(threads, "threads");
     Objects.requireNonNull(connectionOptions, "connectionOptions");
@@ -81,6 +83,7 @@ public record BuiltinHosts(
                     : new ListValue(List.of()));
     private BuiltinHandler killTask = Builder::invalidArgument;
     private BuiltinHandler read = Builder::invalidArgument;
+    private BuiltinHandler readHttp = Builder::invalidArgument;
     private BuiltinHandler threadPool = Builder::invalidArgument;
     private BuiltinHandler threads =
         call -> BuiltinResult.value(new ListValue(List.of()));
@@ -124,6 +127,11 @@ public record BuiltinHosts(
 
     public Builder read(BuiltinHandler value) {
       read = value;
+      return this;
+    }
+
+    public Builder readHttp(BuiltinHandler value) {
+      readHttp = value;
       return this;
     }
 
@@ -223,6 +231,7 @@ public record BuiltinHosts(
           queuedTasks,
           killTask,
           read,
+          readHttp,
           threadPool,
           threads,
           connectionOptions,

@@ -667,6 +667,36 @@ final class MooVmTest {
   }
 
   @Test
+  void comparesTwoAnonymousValuesRelationallyAsTheSameDefaultZeroValue() {
+    Map<String, MooValue> locals =
+        Map.of("first", new AnonymousObjectValue(), "second", new AnonymousObjectValue());
+    VmState state = new VmState(new TaskOrigin(locals, 0, new ObjectValue(-1),
+        "", "", true), new TaskBudget(60_000, 5, 50));
+    BytecodeProgram program =
+        new MooCompiler()
+            .compile(
+                MooParser.parse(
+                    "return {first < second, first <= second, first > second, first >= second, "
+                        + "second < first, second <= first, second > first, second >= first};"));
+
+    new PureVmFixture().execute(program, state);
+
+    assertEquals(VmState.Outcome.RETURNED, state.outcome());
+    assertEquals(
+        new ListValue(
+            List.of(
+                new IntegerValue(0),
+                new IntegerValue(1),
+                new IntegerValue(0),
+                new IntegerValue(1),
+                new IntegerValue(0),
+                new IntegerValue(1),
+                new IntegerValue(0),
+                new IntegerValue(1))),
+        state.returnValue().orElseThrow());
+  }
+
+  @Test
   void chrProducesTheRequestedLatin1ByteThroughBuiltinDispatch() {
     VmState state = new VmState(new TaskOrigin(java.util.Map.of(), 0, new world.mongoose.banteng.value.MooValue.ObjectValue(-1),
         "", "", true), new TaskBudget(60_000, 5, 50));
@@ -4315,6 +4345,60 @@ final class MooVmTest {
   }
 
   @Test
+  void verbCallOnAnInvalidObjectRaisesInvalidIndirectionUnlessObjProtoIsValid() {
+    // Toast execute.cc OP_CALL_VERB and call_verb2: no valid receiver gives E_INVIND; an invalid
+    // object receiver dispatches through a valid $obj_proto.
+    WorldVerb probe =
+        new WorldVerb("probe", 1, new VerbPerms(4), ArgSpec.NONE, -1, ArgSpec.NONE, "return this;");
+    WorldObject system =
+        new WorldObject(0, "system", 0, 1, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldObject player =
+        new WorldObject(1, "player", 0, 1, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldObject prototype =
+        new WorldObject(2, "prototype", 0, 1, -1, -1, List.of(), List.of(), List.of(probe), List.of());
+    Map<String, MooValue> variables =
+        Map.of("player", new ObjectValue(1), "this", new ObjectValue(1));
+    VmState state =
+        new VmState(new TaskOrigin(variables, 1, TaskOrigin.inferVerbLocation(variables),
+            TaskOrigin.calledVerb(variables), TaskOrigin.calledVerb(variables), true),
+            new TaskBudget(60_000, 5, 50));
+    executeAndClose(
+        new MooCompiler().compile(MooParser.parse("return `#99:probe() ! ANY';")),
+        state,
+        new WorldTxn(List.of(), List.of(system, player, prototype)),
+        new BuiltinCatalog(BuiltinHosts.builder().build()));
+    assertEquals(ErrorValue.E_INVIND, state.returnValue().orElseThrow());
+
+    WorldObject systemWithPrototype =
+        new WorldObject(
+            0, "system", 0, 1, -1, -1, List.of(), List.of(), List.of(),
+            List.of(new WorldProperty(
+                "obj_proto", new ObjectValue(2), 1, new PropertyPerms(1), false, true)));
+    VmState protoState =
+        new VmState(new TaskOrigin(variables, 1, TaskOrigin.inferVerbLocation(variables),
+            TaskOrigin.calledVerb(variables), TaskOrigin.calledVerb(variables), true),
+            new TaskBudget(60_000, 5, 50));
+    executeAndClose(
+        new MooCompiler().compile(MooParser.parse("return `#99:probe() ! ANY';")),
+        protoState,
+        new WorldTxn(List.of(), List.of(systemWithPrototype, player, prototype)),
+        new BuiltinCatalog(BuiltinHosts.builder().build()));
+    assertEquals(new ObjectValue(99), protoState.returnValue().orElseThrow());
+
+    // Toast execute.cc OP_GET_PROP: a property read on an invalid object gives E_INVIND.
+    VmState propertyState =
+        new VmState(new TaskOrigin(variables, 1, TaskOrigin.inferVerbLocation(variables),
+            TaskOrigin.calledVerb(variables), TaskOrigin.calledVerb(variables), true),
+            new TaskBudget(60_000, 5, 50));
+    executeAndClose(
+        new MooCompiler().compile(MooParser.parse("return `#99.location ! ANY';")),
+        propertyState,
+        new WorldTxn(List.of(), List.of(system, player, prototype)),
+        new BuiltinCatalog(BuiltinHosts.builder().build()));
+    assertEquals(ErrorValue.E_INVIND, propertyState.returnValue().orElseThrow());
+  }
+
+  @Test
   void passFromALocationWithoutParentsRaisesInvalidIndirection() {
     WorldVerb verb = new WorldVerb(
         "which",
@@ -5327,6 +5411,39 @@ final class MooVmTest {
             ErrorValue.E_PROPNF,
             new IntegerValue(1),
             new IntegerValue(3))),
+        state.returnValue().orElseThrow());
+  }
+
+  @Test
+  void propertiesAndVerbsOfAnAnonymousChildListOnlyItsOwnDefinitions() {
+    WorldObject wizard =
+        new WorldObject(
+            1, "wizard", 4, 1, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldObject parent =
+        new WorldObject(
+            7, "parent", 0, 1, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldTxn world = new WorldTxn(List.of(1L), List.of(wizard, parent));
+    Map<String, MooValue> locals = Map.of("player", new ObjectValue(1), "this", new ObjectValue(1));
+    VmState state =
+        new VmState(new TaskOrigin(locals, 1, TaskOrigin.inferVerbLocation(locals),
+        TaskOrigin.calledVerb(locals), TaskOrigin.calledVerb(locals), true), new TaskBudget(60_000, 5, 50));
+
+    executeAndClose(
+        new MooCompiler()
+            .compile(
+                MooParser.parse(
+                    "add_property(#7, \"p\", 17, {#1, \"r\"}); "
+                        + "add_verb(#7, {#1, \"rxd\", \"v\"}, {\"this\", \"none\", \"this\"}); "
+                        + "a = create(#7, 1); "
+                        + "return {properties(a), verbs(a)};")),
+        state,
+        world,
+        new BuiltinCatalog(BuiltinHosts.builder().build()));
+
+    assertEquals(
+        VmState.Outcome.RETURNED, state.outcome(), () -> state.uncaughtError().toString());
+    assertEquals(
+        new ListValue(List.of(new ListValue(List.of()), new ListValue(List.of()))),
         state.returnValue().orElseThrow());
   }
 

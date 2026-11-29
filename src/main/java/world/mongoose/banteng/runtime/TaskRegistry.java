@@ -179,29 +179,70 @@ public final class TaskRegistry {
       throw new IllegalStateException("duplicate host work " + taskId);
     }
     VmSnapshot.Frame activation = snapshot.frames().getFirst();
-    int suspendedInstruction = Math.subtractExact(activation.instructionPointer(), 1);
     boolean reading = readingPlayer.isPresent();
     long handle = reading ? 0 : nextHostHandle++;
+    putWaiting(
+        taskId,
+        snapshot,
+        reading ? new IntegerValue(-1) : StringValue.of("waiting on thread " + handle),
+        reading ? readingPlayer.getAsLong() : activation.programmer(),
+        reading,
+        handle);
+    return true;
+  }
+
+  /**
+   * Registers a task waiting in exec(). Toast lists it through exec.cc's external queue
+   * (tasks.cc listing_closure): {@code status} (the command path) in place of a start time, the
+   * verb programmer, no variables and no background thread handle.
+   */
+  synchronized boolean registerExternal(
+      long taskId, VmSnapshot snapshot, FutureTask<BuiltinResult> submitted, String status) {
+    if (canceled.contains(taskId)) {
+      return false;
+    }
+    if (hostWork.putIfAbsent(taskId, submitted) != null) {
+      throw new IllegalStateException("duplicate host work " + taskId);
+    }
+    putWaiting(
+        taskId,
+        snapshot,
+        StringValue.of(status),
+        snapshot.frames().getFirst().programmer(),
+        false,
+        0);
+    return true;
+  }
+
+  @GuardedBy("this")
+  private void putWaiting(
+      long taskId,
+      VmSnapshot snapshot,
+      MooValue status,
+      long programmer,
+      boolean variablesVisible,
+      long handle) {
+    VmSnapshot.Frame activation = snapshot.frames().getFirst();
+    int suspendedInstruction = Math.subtractExact(activation.instructionPointer(), 1);
     TaskInfo current = tasks.get(taskId);
     long queueSequence = current == null ? nextQueueSequence++ : current.queueSequence();
     tasks.put(
         taskId,
         new TaskInfo(
             taskId,
-            reading ? new IntegerValue(-1) : StringValue.of("waiting on thread " + handle),
+            status,
             queueSequence,
-            reading ? readingPlayer.getAsLong() : activation.programmer(),
+            programmer,
             activation.verbLocation(),
             StringValue.of(activation.fullVerbName()),
             activation.program().sourceLine(suspendedInstruction),
             activation.receiver(),
             snapshot.byteSize(),
-            reading ? activation.locals() : Map.of(),
+            variablesVisible ? activation.locals() : Map.of(),
             handle,
             false,
-            reading,
+            variablesVisible,
             Optional.of(snapshot)));
-    return true;
   }
 
   synchronized boolean claimHostTerminal(long taskId) {

@@ -107,6 +107,15 @@ public sealed interface MooValue
       };
     }
 
+    /** Returns Toast's parse_type name for this type (unparse.cc). */
+    public String toastName() {
+      return switch (this) {
+        case ANONYMOUS -> "anonymous object";
+        case BOOLEAN -> "bool";
+        default -> name().toLowerCase(java.util.Locale.ROOT);
+      };
+    }
+
   }
 
   /** A signed 64-bit MOO integer. */
@@ -328,6 +337,11 @@ public sealed interface MooValue
     /** Returns the byte length of this string. */
     public int length() {
       return bytes.length;
+    }
+
+    /** Returns one byte as an unsigned Latin-1 character code, without copying. */
+    public int byteAt(int index) {
+      return bytes[index] & 0xFF;
     }
 
     /** Concatenates two immutable strings into one allocation. */
@@ -769,9 +783,28 @@ public sealed interface MooValue
 
       /** Inserts or replaces a binding using the same tree insertion as immutable updates. */
       public void put(MooValue key, MooValue value) {
-        remember(key);
+        replace(key, value);
+      }
+
+      /**
+       * Inserts or replaces a binding like {@link #put}, returning the binding it replaced, so a
+       * caller can size each intermediate map as Toast's OP_MAP_INSERT does.
+       */
+      public Optional<Map.Entry<MooValue, MooValue>> replace(MooValue key, MooValue value) {
+        Map.@Nullable Entry<MooValue, MooValue> previous =remember(key) ? null : binding(key);
         if (key instanceof FloatValue) floatBindings.add(Map.entry(key, value));
         root = insertLookupNode(root, key, value);
+        return Optional.ofNullable(previous);
+      }
+
+      private Map.@Nullable Entry<MooValue, MooValue> binding(MooValue key) {
+        @Nullable MapNode current = root;
+        while (current != null) {
+          int comparison = ValueSemantics.STANDARD.compare(current.key, key, false);
+          if (comparison == 0) return Map.entry(current.key, current.value);
+          current = comparison < 0 ? current.right : current.left;
+        }
+        return null;
       }
 
       private boolean remember(MooValue key) {
@@ -858,14 +891,20 @@ public sealed interface MooValue
 
     private record Size(int referenceKinds, long bytes) {}
 
+    /** value_bytes() of an empty map. */
+    public static final long EMPTY_MAP_BYTES = 32;
+    /** value_bytes() each map entry adds beyond its key's and value's own bytes. */
+    public static final long MAP_ENTRY_OVERHEAD_BYTES = 24;
+
     private static Size measure(Map<MooValue, MooValue> entries) {
       int references = 0;
-      long bytes = 32;
+      long bytes = EMPTY_MAP_BYTES;
       for (Map.Entry<MooValue, MooValue> entry : entries.entrySet()) {
         MooValue key = entry.getKey();
         MooValue value = entry.getValue();
         references |= key.referenceKinds() | value.referenceKinds();
-        bytes += 24 + key.valueBytesWithoutWaifProperties() + value.valueBytesWithoutWaifProperties();
+        bytes += MAP_ENTRY_OVERHEAD_BYTES
+            + key.valueBytesWithoutWaifProperties() + value.valueBytesWithoutWaifProperties();
       }
       return new Size(references, bytes);
     }

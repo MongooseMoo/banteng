@@ -113,6 +113,11 @@ final class PropertyOps {
       ErrorOps.raise(state, ErrorValue.E_TYPE, world);
       return;
     }
+    if (world.object(object.value()).isEmpty()) {
+      // Toast execute.cc OP_GET_PROP: an invalid object gives E_INVIND before any lookup.
+      ErrorOps.raise(state, ErrorValue.E_INVIND, world);
+      return;
+    }
     WorldProperty property = world.property(object.value(), nameText).orElse(null);
     if (property != null) {
       long programmer = state.programmer();

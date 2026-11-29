@@ -43,6 +43,10 @@ public final class ListBuiltins {
 
     public static void registerListEdits(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
+        registrar.builtin("slice", List.of(new CallShape(List.of(Set.of(ArgType.LIST)),
+                List.of(ANY, ANY), Optional.empty()))).implementation(call -> sliceValues(call.arguments()));
+        registrar.builtin("validate_string_lines", List.of(new CallShape(List.of(Set.of(ArgType.LIST)),
+                List.of(), Optional.empty()))).implementation(call -> validateStringLines(call.arguments()));
         registrar.builtin("listappend", List.of(
                 new CallShape(
                         List.of(Set.of(ArgType.LIST), ANY),
@@ -107,6 +111,64 @@ public final class ListBuiltins {
             return BuiltinResult.value(new IntegerValue(map.size()));
         }
         return BuiltinResult.error(ErrorValue.E_TYPE);
+    }
+
+    /** Selects one column, several columns, or one map field from every row, as Toast list.cc bf_slice. */
+    private static BuiltinResult sliceValues(List<MooValue> arguments) {
+        ListValue input = (ListValue) arguments.getFirst();
+        MooValue selector = arguments.size() < 2 ? new IntegerValue(1) : arguments.get(1);
+        if (!(selector instanceof IntegerValue || selector instanceof ListValue
+                || selector instanceof StringValue)) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        List<MooValue> indices = selector instanceof ListValue list ? list.elements() : List.of(selector);
+        if (indices.isEmpty()) return BuiltinResult.error(ErrorValue.E_RANGE);
+        if (!(selector instanceof StringValue)) {
+            for (MooValue index : indices) {
+                if (!(index instanceof IntegerValue integer)) return BuiltinResult.error(ErrorValue.E_INVARG);
+                if (integer.value() <= 0) return BuiltinResult.error(ErrorValue.E_RANGE);
+            }
+        }
+        List<MooValue> result = new ArrayList<>(input.size());
+        for (MooValue row : input.elements()) {
+            if (selector instanceof StringValue key) {
+                if (!(row instanceof MapValue map)) return BuiltinResult.error(ErrorValue.E_INVARG);
+                Optional<MooValue> selected = map.get(key);
+                if (selected.isPresent()) result.add(selected.orElseThrow());
+                else if (arguments.size() == 3) result.add(arguments.get(2));
+                continue;
+            }
+            if (!(row instanceof ListValue || row instanceof StringValue)) {
+                return BuiltinResult.error(ErrorValue.E_INVARG);
+            }
+            byte[] bytes = row instanceof StringValue string ? string.bytes() : new byte[0];
+            int size = row instanceof ListValue list ? list.size() : bytes.length;
+            List<MooValue> selected = new ArrayList<>(indices.size());
+            for (MooValue index : indices) {
+                long position = ((IntegerValue) index).value();
+                if (position > size) return BuiltinResult.error(ErrorValue.E_RANGE);
+                int offset = (int) position - 1;
+                selected.add(row instanceof ListValue list ? list.elements().get(offset)
+                        : StringValue.of(new byte[] {bytes[offset]}));
+            }
+            result.add(selector instanceof ListValue ? new ListValue(selected) : selected.getFirst());
+        }
+        return BuiltinResult.value(new ListValue(result));
+    }
+
+    /** Mongoose validate_string_lines, as Barn builtins/lists.go builtinValidateStringLines. */
+    private static BuiltinResult validateStringLines(List<MooValue> arguments) {
+        for (MooValue row : ((ListValue) arguments.getFirst()).elements()) {
+            if (!(row instanceof StringValue string)) {
+                return BuiltinResult.error(ErrorValue.E_TYPE);
+            }
+            for (byte current : string.bytes()) {
+                if (current == '\n' || current == '\r') {
+                    return BuiltinResult.error(ErrorValue.E_INVARG);
+                }
+            }
+        }
+        return BuiltinResult.value(new IntegerValue(1));
     }
 
     private static BuiltinResult listInsert(

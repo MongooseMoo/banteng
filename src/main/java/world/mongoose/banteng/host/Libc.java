@@ -11,7 +11,14 @@ import java.lang.invoke.MethodHandle;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.SignStyle;
+import java.time.temporal.ChronoField;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.StringTokenizer;
 
@@ -19,6 +26,13 @@ import java.util.StringTokenizer;
 @SuppressWarnings("restricted")
 public final class Libc {
   private Libc() {}
+
+  /** strftime "%a %b %d %H:%M:%S %Y %Z" in the C locale. */
+  private static final DateTimeFormatter CTIME_FORMAT = new DateTimeFormatterBuilder()
+      .appendPattern("EEE MMM dd HH:mm:ss ")
+      .appendValue(ChronoField.YEAR, 4, 10, SignStyle.NORMAL)
+      .appendPattern(" zzz")
+      .toFormatter(Locale.US);
 
   private record Bindings(
       MethodHandle clock, MethodHandle usage, MethodHandle localtime, MethodHandle strftime) {}
@@ -58,6 +72,17 @@ public final class Libc {
 
   /** Formats the local time using the existing libc format and space-padded day. */
   public static Optional<String> ctime(long epochSecond) {
+    if (System.getProperty("os.name").startsWith("Windows")) {
+      // The Windows C runtime has no localtime_r; java.time renders the same strftime format.
+      try {
+        String text = CTIME_FORMAT.format(
+            Instant.ofEpochSecond(epochSecond).atZone(ZoneId.systemDefault()));
+        if (text.charAt(8) == '0') text = text.substring(0, 8) + ' ' + text.substring(9);
+        return Optional.of(text);
+      } catch (DateTimeException outOfRange) {
+        return Optional.empty();
+      }
+    }
     Bindings api = bindings("ctime");
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment time = arena.allocate(ValueLayout.JAVA_LONG);
