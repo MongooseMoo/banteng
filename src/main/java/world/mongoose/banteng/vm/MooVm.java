@@ -717,7 +717,7 @@ public final class MooVm {
     }
     ResolvedVerb hook = world.resolveVerb(recycleTarget, "recycle", true).orElse(null);
     if (hook == null) {
-      if (!ErrorOps.propagateWorldFailure(world.removeAnonymousObject(recycleTarget), state, world)) {
+      if (!ErrorOps.propagateWorldFailure(world.removeAnonymousObjects(Set.of(recycleTarget)), state, world)) {
         return;
       }
       frame.operandStack.push(new IntegerValue(0));
@@ -730,7 +730,7 @@ public final class MooVm {
       }
     }
     state.effects().deferAnonymousCollection(collectionDeferrals);
-    if (!ErrorOps.propagateWorldFailure(world.removeAnonymousObject(recycleTarget), state, world)) {
+    if (!ErrorOps.propagateWorldFailure(world.removeAnonymousObjects(Set.of(recycleTarget)), state, world)) {
       return;
     }
     if (!callVerb(state, recycleTarget, hook, new ListValue(List.of()), "recycle",

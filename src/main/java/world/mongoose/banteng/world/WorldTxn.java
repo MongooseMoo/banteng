@@ -38,6 +38,7 @@ public final class WorldTxn implements AutoCloseable {
   private final Set<AnonymousObjectValue> anonymousReads = new LinkedHashSet<>();
   private final Set<AnonymousObjectValue> anonymousWrites = new LinkedHashSet<>();
   private final Set<WaifValue> waifWrites = new LinkedHashSet<>();
+  private final Map<WaifValue, Optional<WorldWaif>> pendingWaifEdits = new LinkedHashMap<>();
   private final Set<ScanPredicate> scanPredicates = new LinkedHashSet<>();
   private final List<MooValue> stagedEffects = new ArrayList<>();
   private World working;
@@ -86,7 +87,7 @@ public final class WorldTxn implements AutoCloseable {
 
   /** Returns an immutable committed snapshot on the root or local snapshot on a transaction. */
   public WorldSnapshot snapshot() {
-    return transaction ? working.snapshot() : history.snapshot();
+    return transaction ? workingWorld().snapshot() : history.snapshot();
   }
 
   /** Retains one committed revision until a checkpoint writer closes the returned lease. */
@@ -184,16 +185,17 @@ public final class WorldTxn implements AutoCloseable {
     return Optional.ofNullable(working.anonymousObjects().get(requested));
   }
 
-  /** Removes one anonymous body while preserving the identity of every other body. */
-  public WorldResult<Boolean> removeAnonymousObject(AnonymousObjectValue identity) {
+  /** Removes the present anonymous bodies in one world update. */
+  public WorldResult<Boolean> removeAnonymousObjects(Set<AnonymousObjectValue> identities) {
     ensureActiveTransaction();
-    Objects.requireNonNull(identity, "identity");
-    if (!working.anonymousObjects().containsKey(identity)) {
+    Set<AnonymousObjectValue> removed = new LinkedHashSet<>(identities);
+    removed.retainAll(working.anonymousObjects().keySet());
+    if (removed.isEmpty()) {
       return WorldResult.failed(ErrorValue.E_INVARG);
     }
     Map<AnonymousObjectValue, WorldAnonymousObject> anonymousObjects =
         new LinkedHashMap<>(working.anonymousObjects());
-    anonymousObjects.remove(identity);
+    anonymousObjects.keySet().removeAll(removed);
     World next =
         new World(
             base.revision(),
@@ -203,7 +205,7 @@ public final class WorldTxn implements AutoCloseable {
             anonymousObjects,
             working.waifs(),
             working.pendingFinalization());
-    anonymousWrites.add(identity);
+    anonymousWrites.addAll(removed);
     working = next;
     return WorldResult.ok(true);
   }
@@ -211,30 +213,20 @@ public final class WorldTxn implements AutoCloseable {
   /** Returns one WAIF body by reference identity. */
   public Optional<WorldWaif> waif(WaifValue identity) {
     ensureActiveTransaction();
-    return Optional.ofNullable(working.waifs().get(Objects.requireNonNull(identity, "identity")));
+    Objects.requireNonNull(identity, "identity");
+    Optional<WorldWaif> edited = pendingWaifEdits.get(identity);
+    return edited != null ? edited : Optional.ofNullable(working.waifs().get(identity));
   }
 
-  /** Removes one WAIF body while preserving the identity of every other body. */
-  public WorldResult<Boolean> removeWaif(WaifValue identity) {
+  /** Removes the present bodies of one WAIF component in one world update. */
+  public void removeWaifs(Set<WaifValue> identities) {
     ensureActiveTransaction();
-    Objects.requireNonNull(identity, "identity");
-    if (!working.waifs().containsKey(identity)) {
-      return WorldResult.failed(ErrorValue.E_INVARG);
+    for (WaifValue identity : identities) {
+      if (waif(identity).isPresent()) {
+        pendingWaifEdits.put(identity, Optional.empty());
+        waifWrites.add(identity);
+      }
     }
-    Map<WaifValue, WorldWaif> waifs = new LinkedHashMap<>(working.waifs());
-    waifs.remove(identity);
-    World next =
-        new World(
-            base.revision(),
-            working.players(),
-            working.objects(),
-            working.lastUsedObjectId(),
-            working.anonymousObjects(),
-            waifs,
-            working.pendingFinalization());
-    waifWrites.add(identity);
-    working = next;
-    return WorldResult.ok(true);
   }
 
   /** Looks up a zero-based verb slot on an object. */
@@ -954,7 +946,7 @@ public final class WorldTxn implements AutoCloseable {
    */
   private void refreshWaifLayouts(Set<Long> classIds) {
     Map<WaifValue, WorldWaif> refreshed = new LinkedHashMap<>();
-    for (Map.Entry<WaifValue, WorldWaif> entry : working.waifs().entrySet()) {
+    for (Map.Entry<WaifValue, WorldWaif> entry : workingWorld().waifs().entrySet()) {
       WorldObject waifClass = working.objects().get(entry.getKey().classObject().value());
       if (waifClass != null && classIds.contains(waifClass.id())) {
         WorldWaif body = new WorldWaif(waifSlots(waifClass, entry.getValue().properties()));
@@ -1676,7 +1668,7 @@ public final class WorldTxn implements AutoCloseable {
     // WAIF propdef, and WAIF values reconcile as for add_property and delete_property.
     if (isWaifPropertyName(oldName) && isWaifPropertyName(newName)) {
       Map<WaifValue, WorldWaif> renamed = new LinkedHashMap<>();
-      for (Map.Entry<WaifValue, WorldWaif> entry : working.waifs().entrySet()) {
+      for (Map.Entry<WaifValue, WorldWaif> entry : workingWorld().waifs().entrySet()) {
         if (affected.contains(entry.getKey().classObject().value())) {
           renamed.put(
               entry.getKey(),
@@ -1853,12 +1845,7 @@ public final class WorldTxn implements AutoCloseable {
 
   private static Optional<WorldProperty> localProperty(
       PropertyHolder object, String propertyName) {
-    for (WorldProperty property : object.properties()) {
-      if (property.name().equalsIgnoreCase(propertyName)) {
-        return Optional.of(property);
-      }
-    }
-    return Optional.empty();
+    return Optional.ofNullable(((WorldProperties) object.properties()).findByName(propertyName));
   }
 
   private Optional<PropertyHolder> propertyHolder(Object identity) {
@@ -1930,9 +1917,17 @@ public final class WorldTxn implements AutoCloseable {
   }
 
   private void replaceObject(WorldObject replacement) {
-    Map<Long, WorldObject> objects = new LinkedHashMap<>(working.objects());
-    objects.put(replacement.id(), replacement);
-    replaceWorld(working.players(), objects);
+    ensureActiveTransaction();
+    Map<Long, WorldObject> objects = WorldRecords.with(working.objects(), replacement.id(), replacement);
+    World next = new World(base.revision(), working.players(), objects,
+        working.lastUsedObjectId(), working.anonymousObjects(), working.waifs(),
+        working.pendingFinalization());
+    if (Objects.equals(base.objects().get(replacement.id()), replacement)) {
+      recordWrites.remove(replacement.id());
+    } else {
+      recordWrites.add(replacement.id());
+    }
+    working = next;
   }
 
   private void replacePropertyHolder(Object identity, PropertyHolder replacement) {
@@ -1978,8 +1973,7 @@ public final class WorldTxn implements AutoCloseable {
       AnonymousObjectValue identity, WorldAnonymousObject replacement) {
     ensureActiveTransaction();
     Map<AnonymousObjectValue, WorldAnonymousObject> anonymousObjects =
-        new LinkedHashMap<>(working.anonymousObjects());
-    anonymousObjects.put(identity, replacement);
+        WorldRecords.with(working.anonymousObjects(), identity, replacement);
     World next =
         new World(
             base.revision(),
@@ -2003,28 +1997,14 @@ public final class WorldTxn implements AutoCloseable {
 
   private void replaceWaifs(Map<WaifValue, WorldWaif> replacements) {
     ensureActiveTransaction();
-    if (replacements.isEmpty()) {
-      return;
-    }
-    Map<WaifValue, WorldWaif> waifs = new LinkedHashMap<>(working.waifs());
-    waifs.putAll(replacements);
-    World next =
-        new World(
-            base.revision(),
-            working.players(),
-            working.objects(),
-            working.lastUsedObjectId(),
-            working.anonymousObjects(),
-            waifs,
-            working.pendingFinalization());
     for (Map.Entry<WaifValue, WorldWaif> replacement : replacements.entrySet()) {
+      pendingWaifEdits.put(replacement.getKey(), Optional.of(replacement.getValue()));
       if (Objects.equals(base.waifs().get(replacement.getKey()), replacement.getValue())) {
         waifWrites.remove(replacement.getKey());
       } else {
         waifWrites.add(replacement.getKey());
       }
     }
-    working = next;
   }
 
   private void replaceWorld(List<Long> players, Map<Long, WorldObject> objects) {
@@ -2063,7 +2043,25 @@ public final class WorldTxn implements AutoCloseable {
   }
 
   World workingWorld() {
+    if (!pendingWaifEdits.isEmpty()) {
+      Map<WaifValue, WorldWaif> replacements = new LinkedHashMap<>();
+      for (Map.Entry<WaifValue, Optional<WorldWaif>> edit : pendingWaifEdits.entrySet()) {
+        if (edit.getValue().isPresent()) {
+          replacements.put(edit.getKey(), edit.getValue().orElseThrow());
+        }
+      }
+      Map<WaifValue, WorldWaif> waifs =
+          WorldRecords.updated(working.waifs(), pendingWaifEdits.keySet(), replacements);
+      working = new World(base.revision(), working.players(), working.objects(),
+          working.lastUsedObjectId(), working.anonymousObjects(), waifs,
+          working.pendingFinalization());
+      pendingWaifEdits.clear();
+    }
     return working;
+  }
+
+  boolean hasPendingWaifEdits() {
+    return !pendingWaifEdits.isEmpty();
   }
 
   Set<Long> recordReads() {

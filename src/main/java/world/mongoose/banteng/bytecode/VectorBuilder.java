@@ -263,15 +263,23 @@ final class VectorBuilder {
                     <= 65_536
                 ? 2
                 : 4;
+    List<Integer> unitOffsets = new ArrayList<>(units.size() + 1);
+    unitOffsets.add(0);
+    for (int index = 0; index < units.size(); index++) {
+      int width = switch (units.get(index)) {
+        case BYTE -> 1;
+        case LITERAL -> literalWidth;
+        case FORK -> forkWidth;
+        case VARIABLE -> variableWidth;
+        case LABEL -> labelWidth;
+        case STACK -> stackWidth;
+      };
+      unitOffsets.add(unitOffsets.get(index) + width);
+    }
     return new VectorLayout(
-        List.copyOf(units),
+        List.copyOf(unitOffsets),
         List.copyOf(calls),
         List.copyOf(handlerGroups),
-        List.copyOf(finallyLabels),
-        literalWidth,
-        forkWidth,
-        variableWidth,
-        labelWidth,
-        stackWidth);
+        List.copyOf(finallyLabels));
   }
 }
