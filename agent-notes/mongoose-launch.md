@@ -228,4 +228,13 @@ merges, Banteng CI runs the managed suite with --profile toaststunt, so every
 test Toast can run is selected and a missing builtin fails.
 
 ## Next step
-Merge subagent diffs into master working tree, rebuild, relaunch, log in.
+- Full conformance on the merged tree: 37 failed, 14243 passed; versus master
+  no regressions (crypt on Windows, plus fork_timing and
+  suspended_computed_codes flakes that also fail on master).
+- The index-set limit check (Toast-correct) made ValueLimits.waifPropertyBytes
+  45% of CPU; WAIF bodies now memoize their uncleared bytes when no slot holds
+  a WAIF (WorldProperties.unclearedBytesWithoutWaifs). Tests pass; Mongoose
+  latency after it not yet measured.
+- Q (2026-11-29): "MERGE THE WORK RIGHT NOW". Opened banteng PR #143
+  (perf/mongoose-runtime) and moo-conformance-tests PR #316
+  (fix/windows-server-tree-kill). Next: CI green, then merge both.

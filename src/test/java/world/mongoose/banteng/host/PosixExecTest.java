@@ -51,8 +51,10 @@ final class PosixExecTest {
   @Test
   void passesEnvironmentEntriesUnchanged() {
     PosixExec.Exited exited = assertInstanceOf(PosixExec.Exited.class,
-        run("/usr/bin/env", strings("env"), strings("PATH=/bin:/usr/bin", "NO_EQUALS_SIGN", "A=1"), null));
-    assertEquals("PATH=/bin:/usr/bin\nNO_EQUALS_SIGN\nA=1\n", text(exited.stdout()));
+        run("/bin/cat", strings("cat", "/proc/self/environ"),
+            strings("PATH=/bin:/usr/bin", "NO_EQUALS_SIGN", "A=1"), null));
+    // The kernel's copy of the child's environment, independent of how env(1) prints entries.
+    assertEquals("PATH=/bin:/usr/bin\0NO_EQUALS_SIGN\0A=1\0", text(exited.stdout()));
   }
 
   @Test

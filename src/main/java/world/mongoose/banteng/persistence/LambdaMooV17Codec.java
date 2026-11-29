@@ -98,6 +98,12 @@ public final class LambdaMooV17Codec implements DbCodec {
     void promote(Path source, Path target) throws IOException;
   }
 
+  private long dumpGeneration;
+
+  private static Path temporaryCheckpoint(Path target, long generation) {
+    return target.resolveSibling(target.getFileName() + ".#" + generation + "#");
+  }
+
   /** Writes a byte-stable v17 checkpoint through an atomic same-directory replacement. */
   @Override
   public void writeAtomic(
@@ -114,10 +120,14 @@ public final class LambdaMooV17Codec implements DbCodec {
     Path target = checkpoint.toAbsolutePath().normalize();
     Path directory = Objects.requireNonNull(target.getParent(), "checkpoint parent directory");
     Files.createDirectories(directory);
-    Path temporary =
-        target.resolveSibling(
-            target.getFileName() + "." + ProcessHandle.current().pid() + ".tmp");
-    Files.deleteIfExists(temporary);
+    // Toast db_file.cc dump_database: remove the previous generation's temporary, then write
+    // <checkpoint>.#<generation># opened as fopen(name, "w") does, following any link there.
+    long generation;
+    synchronized (this) {
+      Files.deleteIfExists(temporaryCheckpoint(target, dumpGeneration));
+      generation = ++dumpGeneration;
+    }
+    Path temporary = temporaryCheckpoint(target, generation);
     boolean supportsPosix = Files.getFileStore(directory).supportsFileAttributeView("posix");
     FileAttribute<?>[] attributes =
         supportsPosix
@@ -139,7 +149,8 @@ public final class LambdaMooV17Codec implements DbCodec {
       try (FileChannel channel =
               FileChannel.open(
                   temporary,
-                  Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+                  Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                      StandardOpenOption.TRUNCATE_EXISTING),
                   attributes);
           BufferedWriter output =
               new BufferedWriter(
@@ -148,8 +159,14 @@ public final class LambdaMooV17Codec implements DbCodec {
         write(output, world, tasks, activeConnections);
         output.flush();
         channel.force(true);
+      } catch (IOException error) {
+        throw new IOException("Trying to dump database: " + error.getMessage(), error);
       }
-      promoter.promote(temporary, target);
+      try {
+        promoter.promote(temporary, target);
+      } catch (IOException error) {
+        throw new IOException("Renaming temporary dump file: " + error.getMessage(), error);
+      }
       promoted = true;
       if (supportsPosix) {
         try (FileChannel directoryChannel = FileChannel.open(directory, StandardOpenOption.READ)) {
