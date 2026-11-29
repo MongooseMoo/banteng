@@ -15,6 +15,21 @@ indexes property lookup, and bounds the number of due timers admitted ahead
 of input. Startup notifications keep their publication order and a suspended
 startup hook releases the listener after its first published slice.
 
+On 2026-11-28 the branch was rebased onto master after PR #140 merged. The
+third commit dropped as already upstream. Merges with #140's changes:
+- WorldTxn.replaceWaifs records into pendingWaifEdits, and #140's WAIF
+  layout loops read workingWorld() so they see pending edits.
+- WorldRecords adds an object's collectible last_move to the permanent roots
+  and treats a change to it as a graph change, as #140's collector did.
+- LambdaMooV17Codec compiles verbs in parallel through #140's
+  DatabaseVerbCompiler, buffering parser warnings per verb and logging them
+  in object order.
+- DbScanner.readPropertyName reads raw bytes until a line feed, keeping a
+  stored carriage return.
+- MapValue.Builder keeps booleans, anonymous objects and WAIFs in its sorted
+  key tree, because #140 made them a total order; this matches MapValue.with.
+- StringValue keeps #140's owning constructor; the slice factory copies.
+
 ## Decisions and why
 
 Measure an actual application greeting. The listener binds before startup
