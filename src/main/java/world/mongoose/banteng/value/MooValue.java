@@ -2,10 +2,7 @@ package world.mongoose.banteng.value;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -408,14 +405,7 @@ public sealed interface MooValue
       if (!(other instanceof StringValue string)) {
         return false;
       }
-      if (bytes.length == 0 || string.bytes.length == 0) {
-        return bytes.length == string.bytes.length;
-      }
-      Optional<String> decoded = decodeValidUtf8(bytes);
-      Optional<String> otherDecoded = decodeValidUtf8(string.bytes);
-      if (decoded.isPresent() && otherDecoded.isPresent()) {
-        return foldUnicode(decoded.orElseThrow()).equals(foldUnicode(otherDecoded.orElseThrow()));
-      }
+      // Toast utils.cc equality(): strcasecmp folds ASCII letters only.
       if (bytes.length != string.bytes.length) {
         return false;
       }
@@ -429,10 +419,6 @@ public sealed interface MooValue
 
     @Override
     public int hashCode() {
-      Optional<String> decoded = decodeValidUtf8(bytes);
-      if (decoded.isPresent()) {
-        return foldUnicode(decoded.orElseThrow()).hashCode();
-      }
       int hash = 1;
       for (byte value : bytes) {
         hash = 31 * hash + Byte.toUnsignedInt(foldAscii(value));
@@ -445,28 +431,6 @@ public sealed interface MooValue
       return toLiteral();
     }
 
-    private static Optional<String> decodeValidUtf8(byte[] value) {
-      try {
-        return Optional.of(
-            StandardCharsets.UTF_8
-                .newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(value))
-                .toString());
-      } catch (CharacterCodingException error) {
-        return Optional.empty();
-      }
-    }
-
-    private static String foldUnicode(String value) {
-      StringBuilder folded = new StringBuilder(value.length());
-      value
-          .codePoints()
-          .map(codePoint -> Character.toLowerCase(Character.toUpperCase(codePoint)))
-          .forEach(folded::appendCodePoint);
-      return folded.toString();
-    }
 
     private static byte foldAscii(byte value) {
       int unsigned = Byte.toUnsignedInt(value);

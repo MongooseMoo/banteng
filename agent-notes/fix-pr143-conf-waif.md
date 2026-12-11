@@ -1,0 +1,50 @@
+# fix-pr143-conf-waif
+
+## Goal
+Make Banteng pass the 22 failing conformance tests in language/waif.yaml, builtins/waif_class_lifetime.yaml,
+server/boot_keeps_tasks.yaml, language/map_authority.yaml, language/collection_assignment_observations.yaml
+(suite moo-conformance-tests main at 2000742), matching ToastStunt.
+
+## State
+Started. Reading failures.
+
+## Decisions and why
+- waif.yaml *_is_invarg / object_bytes_is_invind (9 tests): Toast `Var::is_object()` (include/structures.h:195)
+  counts TYPE_WAIF, and `is_valid()` (db_objects.cc:536) reads the waif pointer as an Objid, so it is invalid.
+  bf_verbs (verbs.cc:60), bf_verb_info (282), bf_verb_code (480), bf_respond_to (558), disassemble.cc:476,
+  bf_ancestors (objects.cc:726), bf_chparent_chparents (570-586: both types, then validity), bf_recycle (810),
+  bf_object_bytes (1041, E_INVIND) therefore give E_INVARG/E_INVIND for a waif. Banteng now does the same in
+  VerbBuiltins, ObjectBuiltins, ServerBuiltins (descendants already did).
+- waif_verb_call_prepends_one_colon_to_supplied_name: Toast execute.cc:2145-2150 always prepends one ':'
+  to the supplied name for a waif receiver; call_verb2 env setup (execute.cc:775) strips one ':' for `verb`.
+  Banteng MooVm skipped the prefix when the name already began with ':'; now always prepends.
+
+- waif_class_lifetime (7 tests): Toast keeps WAIF slots lazily. waif.cc update_waif_propdefs (405-582) runs
+  only from waif_get_prop (660), waif_put_prop (729), waif_bytes (838), write_waif (880). It (a) invalidates the
+  waif (class := #-1, no slots, waif.cc:378-398) when the class object is gone, (b) otherwise remaps the
+  waif's old propdef list onto the class's current list by name *pointer* identity (merge at 485-536).
+  Pointer identity: add_property stores str_ref(name) (db_properties.cc:42); string literals are
+  deduplicated per program (code_gen.cc add_literal 250-292, case-sensitive equality); at db load every
+  string goes through str_intern (db_file.cc:1245-1255, db_io.cc:146, case-sensitive). So deleting ":x"
+  and re-adding with the same literal before any access keeps the waif's value; re-adding with
+  ":" + "x" clears it. The class cache (Object.waif_propdefs) is dropped by insert_prop2/remove_prop2
+  (db_properties.cc:140, 311), chparent (db_properties.cc:972, db_objects.cc), and renamed in place by
+  db_rename_propdef (db_properties.cc:248-292, waif.cc waif_rename_propdef 147-180).
+  Banteng refreshed WAIF slots eagerly at each change matching names case-insensitively
+  (WorldTxn.refreshWaifLayouts), which cannot show these lazy results.
+
+- collection_assignment list_range_checks...: Toast execute.cc EOP_RANGESET (2308-2345) raises
+  PUSH_TYPE_MISMATCH in order: value type != base type -> (1, value_type, base.type); non-collection base ->
+  (3, base, LIST, MAP, STR); map with list/map bound -> 8 scalar types; list/str non-int bound -> (1, to-or-from, INT).
+  IndexOps.setRange raised bare E_TYPE; now uses ErrorOps.typeMismatch in that order.
+- map_authority non_ascii_case_variant_string_keys_stay_distinct: Toast equality()/compare() (utils.cc:418-476)
+  use strcasecmp, ASCII-only. StringValue.equals/hashCode folded Unicode case, so MapValue's LinkedHashMap
+  collapsed É and é while its lookup tree (ValueSemantics.compareStrings, ASCII) kept both: length() said 2.
+  StringValue.equals/hashCode now fold ASCII bytes only, matching ValueSemantics.
+
+## Surprises
+- Banteng PUSH_STRING (MooVm.java:249) builds a fresh StringValue per execution, so literal identity
+  is not observable today.
+
+## Next step
+Read failure list and test YAMLs.

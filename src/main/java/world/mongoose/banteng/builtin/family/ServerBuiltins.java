@@ -30,6 +30,7 @@ import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
+import world.mongoose.banteng.value.MooValue.WaifValue;
 import world.mongoose.banteng.world.PropertyHolder;
 import world.mongoose.banteng.world.WorldProperty;
 import world.mongoose.banteng.world.WorldTxn;
@@ -289,6 +290,9 @@ public final class ServerBuiltins {
             object = world.object(permanent.value()).orElse(null);
         } else if (target instanceof AnonymousObjectValue anonymous) {
             object = world.anonymousObject(anonymous).orElse(null);
+        } else if (target instanceof WaifValue) {
+            // Toast objects.cc bf_object_bytes: a waif passes is_object() and fails is_valid().
+            object = null;
         } else {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }

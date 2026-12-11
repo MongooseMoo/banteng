@@ -281,6 +281,10 @@ public final class ObjectBuiltins {
             }
             return BuiltinResult.value(new ListValue(result));
         }
+        if (value instanceof WaifValue) {
+            // Toast objects.cc bf_ancestors: a waif passes is_object() and fails is_valid().
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
         return BuiltinResult.error(ErrorValue.E_TYPE);
     }
 
@@ -477,12 +481,17 @@ public final class ObjectBuiltins {
     private static BuiltinResult changeParents(
             List<MooValue> arguments, WorldTxn world, long programmer) {
         MooValue target = arguments.getFirst();
-        if (!(target instanceof ObjectValue) && !(target instanceof AnonymousObjectValue)) {
+        if (!(target instanceof ObjectValue) && !(target instanceof AnonymousObjectValue)
+                && !(target instanceof WaifValue)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
         ParentArgument parents = parentArgument(arguments.get(1), world);
         if (parents.error().isPresent()) {
             return BuiltinResult.error(parents.error().orElseThrow());
+        }
+        if (target instanceof WaifValue) {
+            // Toast objects.cc bf_chparent_chparents: types first, then is_valid(obj) fails.
+            return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         long owner;
         boolean recursive = false;
@@ -753,6 +762,10 @@ public final class ObjectBuiltins {
                 return BuiltinResult.error(ErrorValue.E_PERM);
             }
             return new BuiltinResult.Recycle(object.value());
+        }
+        if (receiver instanceof WaifValue) {
+            // Toast objects.cc bf_recycle: a waif passes is_object() and fails is_valid().
+            return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         return BuiltinResult.error(ErrorValue.E_TYPE);
     }
