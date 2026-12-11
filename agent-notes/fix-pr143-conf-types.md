@@ -71,6 +71,12 @@ matching ToastStunt exactly. Not included: push, PR.
   - OP_REF (plain index read) :1629 is PUSH_ERROR(E_TYPE): plain message, no detail.
 
 ## Surprises
+- server/ dir locally: 8 failures. 3 are in the PR's CI list (boot_keeps_tasks). 4 are
+  startup_repair_broken2-5 (LambdaMooV5Reader.repairTopology throws "invalid hierarchy field
+  types" instead of repairing and logging); persistence code is untouched by this branch, and these
+  are not in the CI failure list, so they need a separate look. 1 is toastcore_interactive_lifecycle,
+  whose fixture toastcore.db is missing from the local suite checkout.
+- vm/ dir: 90 passed.
 
 ## Next step
-Read failure list and Toast sources.
+Done: all 65 target tests pass locally (Windows). Lead to push and confirm on Linux CI.
