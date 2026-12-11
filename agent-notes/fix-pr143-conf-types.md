@@ -34,6 +34,14 @@ matching ToastStunt exactly. Not included: push, PR.
   PR's CI list except basic/string crypt_hashes_string (Windows has no libc crypt: host/Crypt.java
   returns "*0"). Other dirs: new-vs-CI failures are only Windows host builtins (crypt, fileio,
   memory_usage, spellcheck, ctime); none mention Type mismatch / traceback / VARNF.
+- conformance/promote_numbers.yaml (CI's second step, --promote-numbers=true): 3 passed.
+- Unit tests (`:test --offline -x :errorprone-checks:compileTestJava -x :rewrite-recipes:*`;
+  Maven is unreachable from this machine, "Permission denied: getsockopt"): MooVmTest
+  breaksForLoopNamedByItsSecondVariable... asserted the old slot order (i=25, j=26); in Toast the
+  body's `j` is registered before the loop's final action, so j=25, i=26. Test updated. Remaining
+  4 failures are Windows host only, in code this change does not touch: OperationsCommandTest x2
+  (launches documented commands through `bash -lc`, server exits 2), BuiltinCatalogTest crypt
+  (no libc crypt) and memory_usage (no /proc statm).
 
 ## Decisions and why
 - Shared mechanism: Banteng already has `ErrorOps.typeMismatch` (vm/ErrorOps.java), a port of Toast
