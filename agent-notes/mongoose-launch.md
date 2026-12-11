@@ -267,3 +267,13 @@ test Toast can run is selected and a missing builtin fails.
   429 Too Many Requests from repo.maven.apache.org fetching
   org.openrewrite:rewrite-bom:8.89.0 (transient, not code). Next: rerun the
   failed job once the run completes, watch to green.
+- Same run: MOO conformance suite 149 failed, 11378 passed. CI checks out
+  moo-conformance-tests `main`, which gained tests since 2026-11-29 (most on
+  2026-12-10, PR 334 merged 00:35 UTC Dec 11). Every one of the 149 names is
+  absent from suite main as of 2026-11-29 08:51 (2884e542; lookup verified on
+  basic/types.yaml, test added in 1e4556b). So none is a regression from this
+  PR; master would meet the same tests. The check is required, so the fixes go
+  on this branch. Groups: fileio (43), type-mismatch detail messages (~65),
+  WAIF lifetime/restart (~20), strings/regex/JSON/misc (~20). Failure lines:
+  session scratchpad fail-summaries.txt. Work split to four worktree agents
+  branched from the PR head; I merge their branches here.
