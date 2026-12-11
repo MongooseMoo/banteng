@@ -656,7 +656,7 @@ public final class FileIoBuiltins {
       try {
         permissions = modeString(Files.getPosixFilePermissions(path));
       } catch (UnsupportedOperationException notPosix) {
-        permissions = null;
+        permissions = windowsMode(path, attributes);
       }
       return new FileInfo(
           attributes.size(),
@@ -666,6 +666,31 @@ public final class FileIoBuiltins {
           seconds(attributes.lastModifiedTime()),
           seconds(attributes.lastModifiedTime()));
     }
+  }
+
+  /**
+   * The permission bits the Microsoft C runtime's _stat reports: read always, write unless the file
+   * is read-only, execute for directories and .exe/.com/.bat/.cmd files, user bits copied to group
+   * and other. Null when the host has no DOS attributes either.
+   */
+  private static @Nullable String windowsMode(Path path, BasicFileAttributes attributes)
+      throws IOException {
+    boolean readOnly;
+    try {
+      readOnly = Files.readAttributes(path, java.nio.file.attribute.DosFileAttributes.class).isReadOnly();
+    } catch (UnsupportedOperationException noDos) {
+      return null;
+    }
+    Path fileName = path.getFileName();
+    String name = fileName == null ? "" : fileName.toString().toLowerCase(Locale.ROOT);
+    boolean executable =
+        attributes.isDirectory()
+            || name.endsWith(".exe")
+            || name.endsWith(".com")
+            || name.endsWith(".bat")
+            || name.endsWith(".cmd");
+    int user = 4 | (readOnly ? 0 : 2) | (executable ? 1 : 0);
+    return String.format(Locale.ROOT, "%d%d%d", user, user, user);
   }
 
   private static Object attribute(Map<String, Object> attributes, String name) {
