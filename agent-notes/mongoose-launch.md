@@ -296,6 +296,20 @@ test Toast can run is selected and a missing builtin fails.
   CNumberScan ports glibc strtoimax/strtod. Local-only failures it saw and
   left: server/startup_repair_broken2-5 (LambdaMooV5Reader.repairTopology
   "invalid hierarchy field types"; not in the CI failure list, so they pass
-  on Linux CI), toastcore_interactive_lifecycle (fixture absent locally). Local Gradle: cache cleanup removed
+  on Linux CI), toastcore_interactive_lifecycle (fixture absent locally).
+- waif done: 22/22 locally, 0 CR. WAIF slots reconcile lazily by propdef
+  identity (WaifPropdefs, interned names), login survives boot_player in
+  do_login_command, StringValue equality folds ASCII only (Toast strcasecmp).
+- Merged fileio, types, waif into this branch. One conflict: IndexOps.setRange,
+  where both branches added the same EOP_RANGESET type check; types also had
+  rangeBoundsMismatch (covers anon map bounds via ErrorOps.unhashable), which
+  made waif's lower bound checks duplicates. Resolved with the types file
+  (waif changed nothing else in IndexOps).
+- Merged build, the 15 suite files of those three groups: 366 passed, 3 failed
+  (Windows-host: chmod_errors_name_mode_path_or_chmod,
+  blank_name_is_an_ordinary_missing_file, mode_type_and_stat_strings; the last
+  passes on Linux CI). Unit tests: 821, the same 4 Windows failures as the
+  base (crypt, memory_usage, OperationsCommandTest x2). Script:
+  scratchpad run-merged.sh. Next: misc branch, then push and watch CI. Local Gradle: cache cleanup removed
   artifacts and the firewall blocks java.exe outbound; agents use the
   scratchpad local-m2.init.gradle.kts with --offline.
