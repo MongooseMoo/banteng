@@ -286,7 +286,16 @@ test Toast can run is selected and a missing builtin fails.
   and blank_name_is_an_ordinary_missing_file are Windows-host only (agent
   probed the Linux Java exceptions in WSL). StdioFile ports glibc 2.36 stdio.
   Oracle Toast is /root/src/toaststunt in WSL at 03af4fa, not ~/src/toaststunt.
-  The agent wrote CRLF; converted back to LF on its branch. Check every agent
-  branch for CRLF before merging. Local Gradle: cache cleanup removed
+  The agent wrote CRLF (995/788 real CR bytes); converted back to LF on its
+  branch (0 CR, same as the PR base). Check every agent branch for CR before
+  merging with `git show HEAD:<f> | tr -cd '\r' | wc -c`: in Git Bash,
+  `grep -c $'\r$'` counts every line even in LF files (ErrorOps: 282 lines,
+  0 CR bytes), so it cannot detect CRLF.
+- types done: all 65 pass locally, nothing newly failing; branch has 0 CR.
+  ErrorOps.typeMismatch shared; LayoutCompiler slot order per parser.y;
+  CNumberScan ports glibc strtoimax/strtod. Local-only failures it saw and
+  left: server/startup_repair_broken2-5 (LambdaMooV5Reader.repairTopology
+  "invalid hierarchy field types"; not in the CI failure list, so they pass
+  on Linux CI), toastcore_interactive_lifecycle (fixture absent locally). Local Gradle: cache cleanup removed
   artifacts and the firewall blocks java.exe outbound; agents use the
   scratchpad local-m2.init.gradle.kts with --offline.
