@@ -104,7 +104,7 @@ final class MooCompilerTest {
 
   @Test
   void returnsToastFormattedSourceDiagnosticsWithoutThrowing() {
-    MooCompiler.CompilationResult result = new MooCompiler().compileResult("return (\n");
+    MooCompiler.CompilationResult result = new MooCompiler().compileResult("return (");
 
     assertTrue(result.program().isEmpty());
     assertEquals(
@@ -186,10 +186,12 @@ final class MooCompilerTest {
 
     MooCompiler.CompilationResult incomplete =
         new MooCompiler().compileResult("if (1)\n  break;\n  return (");
+    // Toast eval("if (1)", "  break;", "  return ("): end of input follows the newline Toast
+    // adds after the last line, so the syntax error is on line 4.
     assertEquals(
         List.of(
             new MooCompiler.Diagnostic(2, "No enclosing loop for `break' statement"),
-            new MooCompiler.Diagnostic(3, "syntax error")),
+            new MooCompiler.Diagnostic(4, "syntax error")),
         incomplete.diagnostics());
   }
 
@@ -197,8 +199,12 @@ final class MooCompilerTest {
   void preservesToastLexerDiagnosticsThatAreMoreSpecificThanSyntaxError() {
     MooCompiler compiler = new MooCompiler();
 
+    // Toast: {"Line 1:  Missing quote", "Line 2:  syntax error"}; the string swallows the
+    // newline, and end of input follows the newline Toast adds after the last line.
     assertEquals(
-        List.of(new MooCompiler.Diagnostic(1, "Missing quote")),
+        List.of(
+            new MooCompiler.Diagnostic(1, "Missing quote"),
+            new MooCompiler.Diagnostic(2, "syntax error")),
         compiler.compileResult("return \"unterminated;\n").diagnostics());
     assertEquals(
         List.of(new MooCompiler.Diagnostic(1, "Malformed object number")),

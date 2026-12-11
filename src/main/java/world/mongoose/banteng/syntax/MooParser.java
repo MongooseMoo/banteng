@@ -39,7 +39,9 @@ public final class MooParser {
   }
 
   private MooParser(String source, UnaryOperator<Ast.Call> builtinCall) {
-    lexer = new MooLexer(source);
+    // Toast's parser reads programs a line at a time and its getch yields '\n' after every line,
+    // the last included, so end of input comes after one more newline (code.cc, parser.y).
+    lexer = new MooLexer(source + "\n");
     this.builtinCall = builtinCall;
     current = lexer.next();
   }
