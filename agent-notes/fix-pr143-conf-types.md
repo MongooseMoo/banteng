@@ -71,6 +71,11 @@ matching ToastStunt exactly. Not included: push, PR.
   - OP_REF (plain index read) :1629 is PUSH_ERROR(E_TYPE): plain message, no detail.
 
 ## Surprises
+- Lead assigned range-set type mismatches here (conf-waif-fixer drops its copy).
+  language/collection_assignment_observations.yaml (incl. list_range_checks_replacement_then_upper_
+  then_lower_bound, from g-waif.txt) passes with this branch's IndexOps.setRange/rangeBoundsMismatch:
+  6 passed. The other g-waif.txt E_TYPE failures are waif builtin argument errors
+  (E_INVARG/E_INVIND expected), not range-set, so they stay with conf-waif-fixer.
 - server/ dir locally: 8 failures. 3 are in the PR's CI list (boot_keeps_tasks). 4 are
   startup_repair_broken2-5 (LambdaMooV5Reader.repairTopology throws "invalid hierarchy field
   types" instead of repairing and logging); persistence code is untouched by this branch, and these
