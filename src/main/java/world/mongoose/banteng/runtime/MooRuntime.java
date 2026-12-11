@@ -719,7 +719,11 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       return RuntimeStep.returned(List.of("That verb appears to have disappeared ..."));
     }
     String source = connection.programmingSource.toString();
-    MooCompiler.CompilationResult compilation = new MooCompiler().compileResult(source);
+    // The parser supplies the newline after the last line, as Toast's list getch does.
+    MooCompiler.CompilationResult compilation =
+        new MooCompiler()
+            .compileResult(
+                source.endsWith("\n") ? source.substring(0, source.length() - 1) : source);
     List<String> output =
         compilation.diagnostics().stream()
             .map(MooCompiler.Diagnostic::display)

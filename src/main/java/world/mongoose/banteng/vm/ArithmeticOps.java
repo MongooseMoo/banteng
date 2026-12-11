@@ -255,12 +255,9 @@ final class ArithmeticOps {
     };
   }
 
+  /** Toast numbers.cc do_modulus: fmod(fmod(n, d) + d, d); Java's double % is C fmod. */
   private static double mooRemainder(double left, double right) {
-    double remainder = left % right;
-    if (remainder != 0.0 && Math.copySign(1.0, remainder) != Math.copySign(1.0, right)) {
-      remainder += right;
-    }
-    return remainder == 0.0 ? Math.copySign(0.0, right) : remainder;
+    return ((left % right) + right) % right;
   }
 
   private static void pushFiniteFloat(

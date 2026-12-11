@@ -1,7 +1,6 @@
 package world.mongoose.banteng.builtin.family;
 
 import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -43,16 +42,12 @@ final class JsonCodec {
     return StringValue.of(output.toByteArray());
   }
 
-  static MooValue parse(StringValue source, Mode mode) {
-    Parser parser = new Parser(source.bytes(), mode);
-    MooValue value = parser.parseValue(0);
-    parser.skipWhitespace();
-    if (!parser.atEnd()) {
-      if (!parser.rootNumber || parser.peek() == '.') {
-        throw new IllegalArgumentException("invalid trailing JSON input");
-      }
-    }
-    return value;
+  /**
+   * Parses like Toast's yajl configuration (json.cc json_parse_string): comments allowed, UTF-8
+   * checked, and anything after the first complete value is never read.
+   */
+  static MooValue parse(StringValue source, Mode mode, int maxDepth) {
+    return new Parser(source.bytes(), mode, maxDepth).parseValue();
   }
 
   private static void generateValue(
@@ -66,7 +61,8 @@ final class JsonCodec {
       if (!Double.isFinite(floating.value())) {
         throw new IllegalArgumentException("JSON cannot represent a non-finite float");
       }
-      ascii(output, Double.toString(floating.value()));
+      // yajl_gen_double: "%.15g", with ".0" appended when the text has no '.' or 'e'.
+      ascii(output, floating.toLiteral());
     } else if (value instanceof BooleanValue bool) {
       ascii(output, bool.value() ? "true" : "false");
     } else if (value instanceof ObjectValue object) {
@@ -143,7 +139,9 @@ final class JsonCodec {
                   ? "|float"
                   : key instanceof ObjectValue
                       ? "|obj"
-                      : key instanceof ErrorValue ? "|err" : "";
+                      : key instanceof ErrorValue
+                          ? "|err"
+                          : key instanceof BooleanValue ? "|bool" : "";
     }
     if (key instanceof IntegerValue integer) {
       quoted(
@@ -153,7 +151,12 @@ final class JsonCodec {
     } else if (key instanceof FloatValue floating) {
       quoted(
           output,
-          StringValue.of(Double.toString(floating.value()) + suffix).bytes(),
+          StringValue.of(floating.toLiteral() + suffix).bytes(),
+          disableBinaryEscapes);
+    } else if (key instanceof BooleanValue bool) {
+      quoted(
+          output,
+          StringValue.of((bool.value() ? "true" : "false") + suffix).bytes(),
           disableBinaryEscapes);
     } else if (key instanceof ObjectValue object) {
       quoted(output, StringValue.of("#" + object.value() + suffix).bytes(), disableBinaryEscapes);
@@ -229,55 +232,67 @@ final class JsonCodec {
   private static final class Parser {
     private final byte[] input;
     private final Mode mode;
+    private final int maxDepth;
     private int position;
-    private boolean rootNumber;
+    private int depth;
 
-    Parser(byte[] input, Mode mode) {
+    Parser(byte[] input, Mode mode, int maxDepth) {
       this.input = input.clone();
       this.mode = mode;
+      this.maxDepth = maxDepth;
     }
 
-    MooValue parseValue(int depth) {
-      if (depth >= 100) {
-        throw new IllegalArgumentException("JSON nesting is too deep");
-      }
+    MooValue parseValue() {
       skipWhitespace();
       if (atEnd()) {
         throw new IllegalArgumentException("missing JSON value");
       }
       return switch (peek()) {
         case '"' -> typedString(parseString());
-        case '[' -> parseArray(depth + 1);
-        case '{' -> parseObject(depth + 1);
+        case '[' -> parseArray();
+        case '{' -> parseObject();
         case 't' -> literal("true", BooleanValue.TRUE);
         case 'f' -> literal("false", BooleanValue.FALSE);
         case 'n' -> literal("null", ErrorValue.E_NONE);
-        default -> parseNumber(depth == 0);
+        default -> parseNumber();
       };
     }
 
-    private MooValue parseArray(int depth) {
+    /** json.cc handle_start_map/handle_start_array: refuse a container once maxDepth are open. */
+    private void openContainer() {
+      if (depth >= maxDepth) {
+        throw new IllegalArgumentException("JSON nesting is too deep");
+      }
+      depth++;
+    }
+
+    private MooValue parseArray() {
+      openContainer();
       consume('[');
       skipWhitespace();
       List<MooValue> values = new ArrayList<>();
       if (consumeIf(']')) {
+        depth--;
         return new ListValue(values);
       }
       while (true) {
-        values.add(parseValue(depth));
+        values.add(parseValue());
         skipWhitespace();
         if (consumeIf(']')) {
+          depth--;
           return new ListValue(values);
         }
         consume(',');
       }
     }
 
-    private MooValue parseObject(int depth) {
+    private MooValue parseObject() {
+      openContainer();
       consume('{');
       skipWhitespace();
       MapValue map = new MapValue(Map.of());
       if (consumeIf('}')) {
+        depth--;
         return map;
       }
       while (true) {
@@ -291,17 +306,18 @@ final class JsonCodec {
         }
         skipWhitespace();
         consume(':');
-        MooValue value = parseValue(depth);
+        MooValue value = parseValue();
         map = map.with(key, value);
         skipWhitespace();
         if (consumeIf('}')) {
+          depth--;
           return map;
         }
         consume(',');
       }
     }
 
-    private MooValue parseNumber(boolean root) {
+    private MooValue parseNumber() {
       int start = position;
       consumeIf('-');
       int integerStart = position;
@@ -334,7 +350,6 @@ final class JsonCodec {
       }
       String number =
           new String(input, start, position - start, StringValue.charset());
-      rootNumber = root;
       if (!floating) {
         try {
           return new IntegerValue(Long.parseLong(number));
@@ -354,84 +369,145 @@ final class JsonCodec {
       return new FloatValue(value);
     }
 
+    /** yajl_lex.c yajl_lex_string: validates the token, then yajl_string_decode decodes it. */
     private StringValue parseString() {
       consume('"');
-      ByteArrayOutputStream value = new ByteArrayOutputStream();
-      while (!atEnd()) {
+      int start = position;
+      while (true) {
+        if (atEnd()) {
+          throw new IllegalArgumentException("unterminated JSON string");
+        }
         int current = take();
         if (current == '"') {
-          return StringValue.of(value.toByteArray());
+          break;
         }
-        if (current < 0x20) {
+        if (current == '\\') {
+          if (atEnd()) {
+            throw new IllegalArgumentException("unfinished JSON escape");
+          }
+          int escaped = take();
+          if (escaped == 'u') {
+            for (int index = 0; index < 4; index++) {
+              if (atEnd() || Character.digit((char) take(), 16) < 0) {
+                throw new IllegalArgumentException("invalid JSON unicode escape");
+              }
+            }
+          } else if ("\"\\/bfnrt".indexOf(escaped) < 0) {
+            throw new IllegalArgumentException("invalid JSON escape");
+          }
+        } else if (current < 0x20) {
           throw new IllegalArgumentException("unescaped control byte in JSON string");
+        } else if (current > 0x7f) {
+          utf8Continuation(current);
         }
+      }
+      return StringValue.of(decode(start, position - 1));
+    }
+
+    /** yajl_lex.c yajl_lex_utf8_char: checks only the lead byte's shape and its continuations. */
+    private void utf8Continuation(int lead) {
+      int continuations;
+      if ((lead >> 5) == 0x6) {
+        continuations = 1;
+      } else if ((lead >> 4) == 0xe) {
+        continuations = 2;
+      } else if ((lead >> 3) == 0x1e) {
+        continuations = 3;
+      } else {
+        throw new IllegalArgumentException("invalid UTF-8 in JSON string");
+      }
+      for (int index = 0; index < continuations; index++) {
+        if (atEnd() || (take() >> 6) != 0x2) {
+          throw new IllegalArgumentException("invalid UTF-8 in JSON string");
+        }
+      }
+    }
+
+    /**
+     * yajl_encode.c yajl_string_decode over input[start, end), where input[end] is the closing
+     * quote. Every byte a \\u escape produces is written as a ~XX binary escape.
+     */
+    private byte[] decode(int start, int end) {
+      ByteArrayOutputStream output = new ByteArrayOutputStream(end - start);
+      int index = start;
+      while (index < end) {
+        int current = Byte.toUnsignedInt(input[index]);
         if (current != '\\') {
-          value.write(current);
+          output.write(current);
+          index++;
           continue;
         }
-        if (atEnd()) {
-          throw new IllegalArgumentException("unfinished JSON escape");
+        index++;
+        switch (Byte.toUnsignedInt(input[index])) {
+          case '"' -> output.write('"');
+          case '\\' -> output.write('\\');
+          case '/' -> output.write('/');
+          case 'b' -> binaryEscape(output, 0x08);
+          case 'f' -> binaryEscape(output, 0x0c);
+          case 'n' -> binaryEscape(output, 0x0a);
+          case 'r' -> binaryEscape(output, 0x0d);
+          case 't' -> output.write('\t');
+          case 'u' -> {
+            int codePoint = hexCodeUnit(index + 1);
+            index += 4;
+            if ((codePoint & 0xFC00) == 0xD800) {
+              index++;
+              if (index + 1 < end && input[index] == '\\' && input[index + 1] == 'u') {
+                int surrogate = hexCodeUnit(index + 2);
+                codePoint =
+                    ((codePoint & 0x3F) << 10)
+                        | ((((codePoint >> 6) & 0xF) + 1) << 16)
+                        | (surrogate & 0x3FF);
+                index += 5;
+                utf32ToUtf8(output, codePoint);
+              } else {
+                // Toast writes '?' and its index step skips the byte after the escape.
+                output.write('?');
+              }
+            } else {
+              utf32ToUtf8(output, codePoint);
+            }
+          }
+          default -> output.write('?');
         }
-        switch (take()) {
-          case '"' -> value.write('"');
-          case '\\' -> value.write('\\');
-          case '/' -> value.write('/');
-          case 'b' -> binaryByte(value, '\b');
-          case 'f' -> binaryByte(value, '\f');
-          case 'n' -> binaryByte(value, '\n');
-          case 'r' -> binaryByte(value, '\r');
-          case 't' -> value.write('\t');
-          case 'u' -> writeUnicode(value);
-          default -> throw new IllegalArgumentException("invalid JSON escape");
-        }
+        index++;
       }
-      throw new IllegalArgumentException("unterminated JSON string");
+      return output.toByteArray();
     }
 
-    private void writeUnicode(ByteArrayOutputStream output) {
-      int first = readHexCodeUnit();
-      int codePoint = first;
-      if (Character.isHighSurrogate((char) first)) {
-        if (position + 2 > input.length || take() != '\\' || take() != 'u') {
-          throw new IllegalArgumentException("unpaired JSON surrogate");
-        }
-        int second = readHexCodeUnit();
-        if (!Character.isLowSurrogate((char) second)) {
-          throw new IllegalArgumentException("unpaired JSON surrogate");
-        }
-        codePoint = Character.toCodePoint((char) first, (char) second);
-      } else if (Character.isLowSurrogate((char) first)) {
-        throw new IllegalArgumentException("unpaired JSON surrogate");
+    private int hexCodeUnit(int from) {
+      int value = 0;
+      for (int index = from; index < from + 4; index++) {
+        value = (value << 4) | Character.digit((char) Byte.toUnsignedInt(input[index]), 16);
       }
-      for (byte encoded :
-          new String(Character.toChars(codePoint)).getBytes(StandardCharsets.UTF_8)) {
-        binaryByte(output, Byte.toUnsignedInt(encoded));
+      return value;
+    }
+
+    /** yajl_encode.c Utf32toUtf8: each UTF-8 byte as ~XX, even plain ASCII. */
+    private static void utf32ToUtf8(ByteArrayOutputStream output, int codePoint) {
+      if (codePoint < 0x80) {
+        binaryEscape(output, codePoint);
+      } else if (codePoint < 0x800) {
+        binaryEscape(output, (codePoint >> 6) | 0xC0);
+        binaryEscape(output, (codePoint & 0x3F) | 0x80);
+      } else if (codePoint < 0x10000) {
+        binaryEscape(output, (codePoint >> 12) | 0xE0);
+        binaryEscape(output, ((codePoint >> 6) & 0x3F) | 0x80);
+        binaryEscape(output, (codePoint & 0x3F) | 0x80);
+      } else if (codePoint < 0x200000) {
+        binaryEscape(output, (codePoint >> 18) | 0xF0);
+        binaryEscape(output, ((codePoint >> 12) & 0x3F) | 0x80);
+        binaryEscape(output, ((codePoint >> 6) & 0x3F) | 0x80);
+        binaryEscape(output, (codePoint & 0x3F) | 0x80);
+      } else {
+        output.write('?');
       }
     }
 
-    private static void binaryByte(ByteArrayOutputStream output, int value) {
-      if (value >= 0x20 && value < 0x7f) {
-        output.write(value);
-        return;
-      }
+    private static void binaryEscape(ByteArrayOutputStream output, int value) {
       output.write('~');
       output.write(Character.toUpperCase(Character.forDigit(value >>> 4, 16)));
       output.write(Character.toUpperCase(Character.forDigit(value & 0x0f, 16)));
-    }
-
-    private int readHexCodeUnit() {
-      if (position + 4 > input.length) {
-        throw new IllegalArgumentException("short JSON unicode escape");
-      }
-      int value = 0;
-      for (int index = 0; index < 4; index++) {
-        int digit = Character.digit((char) take(), 16);
-        if (digit < 0) {
-          throw new IllegalArgumentException("invalid JSON unicode escape");
-        }
-        value = (value << 4) | digit;
-      }
-      return value;
     }
 
     private MooValue typedString(StringValue string) {
@@ -465,50 +541,91 @@ final class JsonCodec {
       return string;
     }
 
+    /** C strtol(text, NULL, 10): leading space, sign, digits; overflow clamps (json.cc:290). */
     private static long parseLongPrefix(byte[] value, int suffixLength) {
       String raw = prefix(value, suffixLength);
       if (raw.startsWith("#")) {
         raw = raw.substring(1);
       }
-      int length = numericPrefixLength(raw, false);
-      if (length == 0 || (length == 1 && (raw.charAt(0) == '-' || raw.charAt(0) == '+'))) {
-        return 0;
-      }
-      try {
-        return Long.parseLong(raw.substring(0, length));
-      } catch (NumberFormatException ignored) {
-        return 0;
-      }
-    }
-
-    private static double parseDoublePrefix(byte[] value, int suffixLength) {
-      String raw = prefix(value, suffixLength);
-      int length = numericPrefixLength(raw, true);
-      if (length == 0 || (length == 1 && (raw.charAt(0) == '-' || raw.charAt(0) == '+'))) {
-        return 0.0;
-      }
-      try {
-        return Double.parseDouble(raw.substring(0, length));
-      } catch (NumberFormatException ignored) {
-        return 0.0;
-      }
-    }
-
-    private static int numericPrefixLength(String value, boolean floating) {
-      int index = 0;
-      if (index < value.length() && (value.charAt(index) == '-' || value.charAt(index) == '+')) {
+      int index = skipCSpace(raw, 0);
+      boolean negative = false;
+      if (index < raw.length() && (raw.charAt(index) == '-' || raw.charAt(index) == '+')) {
+        negative = raw.charAt(index) == '-';
         index++;
       }
-      while (index < value.length() && Character.isDigit(value.charAt(index))) {
-        index++;
-      }
-      if (floating && index < value.length() && value.charAt(index) == '.') {
-        index++;
-        while (index < value.length() && Character.isDigit(value.charAt(index))) {
-          index++;
+      long result = 0;
+      while (index < raw.length() && isAsciiDigit(raw.charAt(index))) {
+        int digit = raw.charAt(index++) - '0';
+        if (negative) {
+          result = result < (Long.MIN_VALUE + digit) / 10 ? Long.MIN_VALUE : result * 10 - digit;
+        } else {
+          result = result > (Long.MAX_VALUE - digit) / 10 ? Long.MAX_VALUE : result * 10 + digit;
         }
       }
+      return result;
+    }
+
+    /** C strtod(text, NULL) for decimal, inf and nan forms (json.cc:304). */
+    private static double parseDoublePrefix(byte[] value, int suffixLength) {
+      String raw = prefix(value, suffixLength);
+      int start = skipCSpace(raw, 0);
+      int index = start;
+      if (index < raw.length() && (raw.charAt(index) == '-' || raw.charAt(index) == '+')) {
+        index++;
+      }
+      String rest = raw.substring(index).toLowerCase(Locale.ROOT);
+      boolean negative = index > start && raw.charAt(start) == '-';
+      if (rest.startsWith("inf")) {
+        return negative ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+      }
+      if (rest.startsWith("nan")) {
+        return Double.NaN;
+      }
+      int digitsStart = index;
+      while (index < raw.length() && isAsciiDigit(raw.charAt(index))) {
+        index++;
+      }
+      int digits = index - digitsStart;
+      if (index < raw.length() && raw.charAt(index) == '.') {
+        index++;
+        int fractionStart = index;
+        while (index < raw.length() && isAsciiDigit(raw.charAt(index))) {
+          index++;
+        }
+        digits += index - fractionStart;
+      }
+      if (digits == 0) {
+        return 0.0;
+      }
+      if (index < raw.length() && (raw.charAt(index) == 'e' || raw.charAt(index) == 'E')) {
+        int exponent = index + 1;
+        if (exponent < raw.length()
+            && (raw.charAt(exponent) == '-' || raw.charAt(exponent) == '+')) {
+          exponent++;
+        }
+        if (exponent < raw.length() && isAsciiDigit(raw.charAt(exponent))) {
+          index = exponent;
+          while (index < raw.length() && isAsciiDigit(raw.charAt(index))) {
+            index++;
+          }
+        }
+      }
+      String number = raw.substring(start, index);
+      if (number.endsWith(".")) {
+        number += "0";
+      }
+      return Double.parseDouble(number.replace("-.", "-0.").replace("+.", "+0."));
+    }
+
+    private static int skipCSpace(String value, int index) {
+      while (index < value.length() && " \t\n\u000b\f\r".indexOf(value.charAt(index)) >= 0) {
+        index++;
+      }
       return index;
+    }
+
+    private static boolean isAsciiDigit(char value) {
+      return value >= '0' && value <= '9';
     }
 
     private static String prefix(byte[] value, int suffixLength) {
@@ -531,13 +648,43 @@ final class JsonCodec {
       }
     }
 
+    /** Skips whitespace and yajl comments (yajl_lex.c yajl_lex_comment). */
     private void skipWhitespace() {
       while (!atEnd()) {
         int current = peek();
+        if (current == '/') {
+          skipComment();
+          continue;
+        }
         if (current != ' ' && current != '\t' && current != '\r' && current != '\n') {
           return;
         }
         position++;
+      }
+    }
+
+    private void skipComment() {
+      position++;
+      if (atEnd()) {
+        return;
+      }
+      int kind = take();
+      if (kind == '/') {
+        while (!atEnd()) {
+          if (take() == '\n') {
+            return;
+          }
+        }
+        return;
+      }
+      if (kind != '*') {
+        throw new IllegalArgumentException("invalid JSON comment");
+      }
+      while (!atEnd()) {
+        if (take() == '*' && !atEnd() && peek() == '/') {
+          position++;
+          return;
+        }
       }
     }
 

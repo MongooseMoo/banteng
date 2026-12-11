@@ -270,9 +270,11 @@ public final class StringBuiltins {
                 randomized.write(parsed[position++]);
             }
         }
-        parsed =
-                replaceAsciiIgnoringCase(
-                        randomized.toByteArray(), StringValue.of("[null]").bytes(), new byte[0]);
+        // Toast list.cc bf_parse_ansi runs the [null] pass twice: once by stream_add_strsub,
+        // then again through ANSI_TAG_TO_CODE.
+        byte[] nullTag = StringValue.of("[null]").bytes();
+        parsed = replaceAsciiIgnoringCase(randomized.toByteArray(), nullTag, new byte[0]);
+        parsed = replaceAsciiIgnoringCase(parsed, nullTag, new byte[0]);
         return BuiltinResult.value(StringValue.of(parsed));
     }
 
