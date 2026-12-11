@@ -1134,8 +1134,10 @@ final class BuiltinCatalogTest {
                   transaction,
                   2)
               ));
+      // Toast answers {}: regexpr.c turns the [ab]+ loop into an update jump because the
+      // fastmap after it (a backreference) is empty, so the loop cannot give characters back.
       assertEquals(
-          Optional.of(matchResult("abab", 1, 4, 1, 2)),
+          Optional.of(new ListValue(List.of())),
           value(invoke(
                   catalog,
                   match,

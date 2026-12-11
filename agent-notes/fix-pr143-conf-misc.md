@@ -5,17 +5,23 @@ Make Banteng pass the 19 misc conformance tests added to moo-conformance-tests o
 
 ## State
 - JSON: 4 tests fixed and committed (json.yaml, json_decoded_names_and_strings.yaml; all json*.yaml, parse_json_mode.yaml, generated parse_json.yaml pass locally). BuiltinCatalogTest: 2 failures, both Windows-host (crypt, memory_usage), unrelated.
-- Match patterns: in progress. Banteng translates MOO patterns to java.util.regex (ToastRegexService.java); Toast uses regexpr.c (1642 lines) via pattern.cc.
+- Match patterns: 4 tests fixed and committed (ToastRegexService.java now a regexpr.c port). All match_*.yaml, rmatch_call_shapes, generated match/rmatch, substitute*, flag_args_accept_bool pass; ToastRegexServiceTest passes.
+- PCRE: 4 tests fixed (PcreService.java). All pcre*.yaml, generated pcre_*.yaml, sqlite.yaml, sqlite_toast_parity.yaml pass.
+- BuiltinCatalogTest.matchAndRmatchPreserveToastRegexDialectResultsAndErrors expected match("abab", "%([ab]+%)%1") to match; Toast (WSL oracle) answers {}. Assertion corrected to Toast's answer.
+- Build: run gradlew with JAVA_HOME=C:\users\q\scoop\apps\openjdk17\17.0.2-8 from PowerShell; the machine's firewall lockdown allows outbound only for that java.exe, and the Gradle cache needed re-downloads. The toolchain still compiles with Java 25.
 
 ## Decisions and why
 - JSON (JsonCodec.java). Toast references:
   - generate float: yajl_gen.c:241-254 `sprintf("%.15g")` (dbl_fmt, DBL_DIG) then append ".0" when no '.' and no 'e'.
-  - \u escapes: yajl_encode.c:143-243 Utf32toUtf8 writes EVERY decoded byte as ~XX (ASCII too: a -> "~61"); lone high surrogate -> "?" and the next char is dropped; \b\f\n\r -> ~08 ~0C ~0A ~0D, \t raw tab.
+  - \u escapes: yajl_encode.c:143-243 Utf32toUtf8 writes EVERY decoded byte as ~XX (ASCII too: \u0061 -> "~61"); lone high surrogate -> "?" and the next char is dropped; \b\f\n\r -> ~08 ~0C ~0A ~0D, \t raw tab.
   - comments: json.cc:571 cfg {allowComments = !strict, checkUTF8 = 1}; yajl_lex.c:440-475 `//` to newline, `/* */`; any other '/' is an error.
   - strings: yajl_lex.c:207-245 UTF-8 validated (lead-byte shape and continuation bytes only).
   - depth: json.cc:341-407 fails when opening an array/map while open containers >= max; max = server_int_option("json_max_parse_depth", 1000) (options.h:549), read live each call (json.cc:674).
 
 - match()/rmatch(): the java.util.regex translation cannot express regexpr.c's quirks the new tests probe (reversed range "[z-a]" sets only 'z', ranges built from casefolded endpoints, "a+?" / "a*?" / "a??" as stacked greedy operators, %b/%B at buffer edges). Decision: replace ToastRegexService's translation with a direct port of Toast's pattern.cc translate_pattern + regexpr.c (re_compile_pattern 255-721, fastmap 736-874, re_match_2 881-1338, re_search_2 1355-1453), syntax RE_CONTEXT_INDEP_OPS only (pattern.cc MOO_SYNTAX), casefold = C isupper/tolower (pattern.cc init_casefold_once). The existing 1M character-read budget (E_QUOTA) is kept; Toast also returns E_QUOTA (-2) when the failure stack would pass 65536 entries (MAX_FAILURES 100000, regexpr.c:1209).
+
+- pcre_match (pcre_moo.cc:248-300): every named group is reported, an unset one as match "" at {0, -1} (PCRE2_UNSET cast to int, +1 for the start); numbered groups only when set (pcre2_substring_get_bynumber fails for unset). PcreService now translates every PCRE capture to a plain Java group and keeps its own number/name tables, so branch resets (?|...) map one PCRE number to several Java groups, and backreferences (\N, \g{N}, \g{-N}, \k<name>, (?P=name)) become (?:\j1|\j2). pcre_replace expands its template through the same table.
+- Toast oracle: WSL `/root/src/toaststunt/build-release/moo -e in.db out.db` reads `;expr` lines on stdin (scratch script toast-eval.sh in the scratchpad).
 
 ## Surprises
 - 2026-12-10 18:47: entries vanished from the shared Gradle cache (C:/Users/Q/scoop/persist/gradle/.gradle/caches/modules-2/files-2.1, e.g. net.ltgt.errorprone plugin marker pom), likely Gradle's own unused-entry cleanup (configuration-cache hits never touch plugin files). Java cannot open outbound sockets on this machine ("Permission denied: getsockopt" from a bare java.net.Socket, sandbox disabled), while PowerShell can fetch the same URL (HTTP 200). Workaround: fetch missing artifacts with PowerShell into a scratch maven-layout repo and add it with a Gradle --init-script (no repo files changed).
