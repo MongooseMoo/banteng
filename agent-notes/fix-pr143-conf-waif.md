@@ -6,7 +6,10 @@ server/boot_keeps_tasks.yaml, language/map_authority.yaml, language/collection_a
 (suite moo-conformance-tests main at 2000742), matching ToastStunt.
 
 ## State
-Started. Reading failures.
+All 22 target tests pass locally (Windows): language/waif.yaml, builtins/waif_class_lifetime.yaml,
+server/boot_keeps_tasks.yaml, language/map_authority.yaml, language/collection_assignment_observations.yaml
+each run with no failures (only skips: feature "anonymous" absent from the stock profile, POSIX named
+pipes on Windows). Committed on fix/pr143-conf-waif. Full-suite regression run and unit tests: see below.
 
 ## Decisions and why
 - waif.yaml *_is_invarg / object_bytes_is_invind (9 tests): Toast `Var::is_object()` (include/structures.h:195)
@@ -58,15 +61,25 @@ Started. Reading failures.
     value_bytes, checkpoint write. Merge follows waif.cc:485-536 with == on names.
   * A waif whose class object is gone is invalidated on access: class becomes #-1 (WaifValue's class
     is now mutable, as Toast mutates w->_class in place, visible to toliteral/verb calls), slots dropped.
+  * The checkpoint writer computes the reconciled slots (WaifPropdefs.reconcile) and writes class #-1 for
+    a vanished class without mutating the live WAIF (Toast checkpoints in a forked child by default).
+    The loader takes each class's WaifPropdefs.of() list (waif_after_loading); loaded property names
+    are String.intern()ed and programs compiled at load intern their literals (str_intern during load).
+  * Known deviation: Toast's in-place rename (waif_rename_propdef) reaches the WAIFs that hold the
+    class's cached list; Banteng has no per-class cache, so it renames the slots of WAIFs whose slots name
+    exactly the class's pre-rename propdefs. Toast also drops the cache on any property add/delete or
+    chparent, even of non-WAIF properties, after which a rename would lose values for older WAIFs;
+    Banteng does not model that drop. No test covers it.
 
 ## Surprises
 - Banteng PUSH_STRING (MooVm.java:249) builds a fresh StringValue per execution, so literal identity
   is not observable today.
 
-- boot_keeps_tasks (3 tests): reproduced by hand. A do_login_command that calls boot_player(player)
-  and returns without suspending loses every world write of the task ("start") and user_disconnected
-  never runs; the same verb with suspend(0) after boot works. Investigating the commit path in
-  runtime (ConnectionIo.applyBootPlayerTargets, MooRuntime.publishVmState).
+- boot_keeps_tasks: a do_login_command that calls boot_player(player) and returns without suspending
+  lost every world write and user_disconnected; with suspend(0) it worked (the resumed task does not go
+  through finishLogin). The exception only showed on the server's stderr, not in its log file.
+- The shared Gradle cache briefly lost net.ltgt.errorprone and this sandbox cannot reach
+  plugins.gradle.org; the build worked again once the plugin reappeared in the cache.
 
 ## Next step
-Find why the boot+return attempt is discarded; then the waif lazy-propdefs redesign.
+Compare the full local conformance run with the CI failure list; run unit tests for changed files.
