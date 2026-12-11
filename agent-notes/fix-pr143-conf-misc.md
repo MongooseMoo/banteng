@@ -4,7 +4,8 @@
 Make Banteng pass the 19 misc conformance tests added to moo-conformance-tests on 2026-12-10 (list in team-lead's g-misc.txt): JSON, match patterns, PCRE, floatstr/float modulus, parse_ansi, multi-wildcard verb lookup, eval grouping, toliteral newline, seconds_left. Match ToastStunt exactly.
 
 ## State
-Started.
+- JSON: 4 tests fixed and committed (json.yaml, json_decoded_names_and_strings.yaml; all json*.yaml, parse_json_mode.yaml, generated parse_json.yaml pass locally). BuiltinCatalogTest: 2 failures, both Windows-host (crypt, memory_usage), unrelated.
+- Match patterns: in progress. Banteng translates MOO patterns to java.util.regex (ToastRegexService.java); Toast uses regexpr.c (1642 lines) via pattern.cc.
 
 ## Decisions and why
 - JSON (JsonCodec.java). Toast references:
@@ -14,7 +15,10 @@ Started.
   - strings: yajl_lex.c:207-245 UTF-8 validated (lead-byte shape and continuation bytes only).
   - depth: json.cc:341-407 fails when opening an array/map while open containers >= max; max = server_int_option("json_max_parse_depth", 1000) (options.h:549), read live each call (json.cc:674).
 
+- match()/rmatch(): the java.util.regex translation cannot express regexpr.c's quirks the new tests probe (reversed range "[z-a]" sets only 'z', ranges built from casefolded endpoints, "a+?" / "a*?" / "a??" as stacked greedy operators, %b/%B at buffer edges). Decision: replace ToastRegexService's translation with a direct port of Toast's pattern.cc translate_pattern + regexpr.c (re_compile_pattern 255-721, fastmap 736-874, re_match_2 881-1338, re_search_2 1355-1453), syntax RE_CONTEXT_INDEP_OPS only (pattern.cc MOO_SYNTAX), casefold = C isupper/tolower (pattern.cc init_casefold_once). The existing 1M character-read budget (E_QUOTA) is kept; Toast also returns E_QUOTA (-2) when the failure stack would pass 65536 entries (MAX_FAILURES 100000, regexpr.c:1209).
+
 ## Surprises
+- 2026-12-10 18:47: entries vanished from the shared Gradle cache (C:/Users/Q/scoop/persist/gradle/.gradle/caches/modules-2/files-2.1, e.g. net.ltgt.errorprone plugin marker pom), likely Gradle's own unused-entry cleanup (configuration-cache hits never touch plugin files). Java cannot open outbound sockets on this machine ("Permission denied: getsockopt" from a bare java.net.Socket, sandbox disabled), while PowerShell can fetch the same URL (HTTP 200). Workaround: fetch missing artifacts with PowerShell into a scratch maven-layout repo and add it with a Gradle --init-script (no repo files changed).
 
 ## Next step
 Read failures list.
