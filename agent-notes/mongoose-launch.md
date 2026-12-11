@@ -257,7 +257,8 @@ test Toast can run is selected and a missing builtin fails.
   condition, bound visible to range analysis); WorldWaif reads its slots
   through an instanceof-checked helper instead of casting the List. Local:
   192 covering tests, only the Windows crypt/memory_usage failures.
-  Pushed to perf/mongoose-runtime; CI run 48686826214 started 2026-12-11
-  01:02 UTC. Next: CI green and code scanning clear; if GitHub still reports
+  Code fixes pushed to perf/mongoose-runtime; CI run 48686826214 started
+  2026-12-11 01:02 UTC. This note entry is committed and goes up with the
+  next push. Next: CI green and code scanning clear; if GitHub still reports
   BLOCKED with every required check green, read the ruleset's merge_queue
   rule (merge happens through the queue). No line-by-line review done.
