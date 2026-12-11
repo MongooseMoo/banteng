@@ -10,8 +10,8 @@ Done. Files changed: src/main/java/world/mongoose/banteng/builtin/family/FileIoB
 builtins and error values), src/main/java/world/mongoose/banteng/builtin/family/StdioFile.java (new: the
 glibc stdio port and errno mapping).
 
-Local Windows run of the three files: 38 of the 43 listed tests pass, plus the rest of each file.
-The 3 that fail locally fail only because of the Windows host, and the code matches Toast/Linux:
+Local Windows run of the three files: 41 of the 43 listed tests pass, plus the rest of each file except mode_type_and_stat_strings.
+The tests that fail locally fail only because of the Windows host, and the code matches Toast/Linux:
 - chmod_errors_name_mode_path_or_chmod: Java has no POSIX permissions on Windows ("Operation not
   supported"). On Linux, Files.setPosixFilePermissions of a missing path throws NoSuchFileException
   (checked in WSL with Java 17: probe below), giving "No such file or directory"/"chmod" as Toast does
