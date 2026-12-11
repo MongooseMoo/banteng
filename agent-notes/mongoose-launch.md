@@ -282,3 +282,11 @@ test Toast can run is selected and a missing builtin fails.
   First check (15 min): all four progressing (types, waif, misc committed;
   misc JSON 4/4 done). waif's first commit touched range-set type errors,
   which types owns; told waif to drop that part and types to cover it.
+- fileio done: 41/43 pass on Windows; chmod_errors_name_mode_path_or_chmod
+  and blank_name_is_an_ordinary_missing_file are Windows-host only (agent
+  probed the Linux Java exceptions in WSL). StdioFile ports glibc 2.36 stdio.
+  Oracle Toast is /root/src/toaststunt in WSL at 03af4fa, not ~/src/toaststunt.
+  The agent wrote CRLF; converted back to LF on its branch. Check every agent
+  branch for CRLF before merging. Local Gradle: cache cleanup removed
+  artifacts and the firewall blocks java.exe outbound; agents use the
+  scratchpad local-m2.init.gradle.kts with --offline.
