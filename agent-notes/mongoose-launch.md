@@ -321,6 +321,18 @@ test Toast can run is selected and a missing builtin fails.
   Windows; Linux CI decides).
 - Fully merged build: all 27 files of the CI failure list, 894 passed,
   3 failed (the Windows-host fileio three). Unit tests 821, the same 4
-  Windows failures. Next: push, watch CI (also reruns the 429 job). Local Gradle: cache cleanup removed
+  Windows failures. Next: push, watch CI (also reruns the 429 job).
+- CI run 48700026117 on the merged head: all six checks pass (conformance
+  suite included); mergeStateStatus CLEAN. Code scanning reported 11 new
+  warnings/notes in agent code (check still green). Read each:
+  WaifPropdefs ==/!= on Strings is deliberate (Toast compares name
+  pointers); StdioFile:546 always-false test is glibc _IO_new_file_xsputn
+  copied verbatim; CNumberScan, JsonCodec and PcreService:479/487 parse
+  strings already checked to be well-formed numbers. Real one:
+  PcreService.groupReference Integer.parseInt on an all-digit reference
+  overflowed (\g{99999999999}), so NumberFormatException escaped pcre
+  builtins. Fixed: more than 9 digits is a pattern error (E_INVARG, as other
+  compile errors); PcreLookbehindTest.oversizedGroupReferenceIsAPatternError
+  failed before the fix, passes after. Local Gradle: cache cleanup removed
   artifacts and the firewall blocks java.exe outbound; agents use the
   scratchpad local-m2.init.gradle.kts with --offline.

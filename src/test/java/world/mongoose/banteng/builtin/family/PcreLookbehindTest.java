@@ -90,6 +90,17 @@ final class PcreLookbehindTest {
     assertEquals(new BuiltinResult.Value(StringValue.of(expected)), result);
   }
 
+  /** PCRE rejects a group number beyond its limit at compile time; Banteng must not overflow. */
+  @ParameterizedTest
+  @ValueSource(strings = {"\\g{99999999999}", "\\g99999999999", "\\g{-99999999999}", "(?99999999999)"})
+  void oversizedGroupReferenceIsAPatternError(String reference) {
+    PcreService service = new PcreService();
+    BuiltinResult missingGroup =
+        service.replace(List.of(StringValue.of("aa"), StringValue.of("s/(a)\\g{9}/x/")));
+    assertEquals(missingGroup,
+        service.replace(List.of(StringValue.of("aa"), StringValue.of("s/(a)" + reference + "/x/"))));
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"a{99999999999999999999}", "(?", "(?<abc", "[a", "\\"})
   void leavesMalformedSyntaxForTheCompiler(String pattern) {

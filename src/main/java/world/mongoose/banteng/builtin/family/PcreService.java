@@ -453,6 +453,10 @@ final class PcreService {
         if (digits.isEmpty() || !digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
           throw new PatternSyntaxException("bad group reference", source, 0);
         }
+        // PCRE caps group numbers at 65535, so a longer number is a compile error, not an overflow.
+        if (digits.length() > 9) {
+          throw new PatternSyntaxException("subpattern number is too big", source, 0);
+        }
         int value = Integer.parseInt(digits);
         if (first == '-') {
           // Relative to the groups opened so far.
