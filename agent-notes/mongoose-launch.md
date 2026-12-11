@@ -310,6 +310,17 @@ test Toast can run is selected and a missing builtin fails.
   blank_name_is_an_ordinary_missing_file, mode_type_and_stat_strings; the last
   passes on Linux CI). Unit tests: 821, the same 4 Windows failures as the
   base (crypt, memory_usage, OperationsCommandTest x2). Script:
-  scratchpad run-merged.sh. Next: misc branch, then push and watch CI. Local Gradle: cache cleanup removed
+  scratchpad run-merged.sh.
+- waif left a staged revert of its IndexOps edits (following my overlap
+  message); committed it on its branch and re-merged keeping the types
+  IndexOps, so the merge added only its note lines.
+- misc done: 19/19 locally, 0 CR, merged cleanly. regexpr.c port for
+  match/rmatch, PCRE groups numbered by Banteng, yajl JSON, fmod float %,
+  verbcasecmp, parser adds Toast's trailing newline (errors at end of input
+  report the next line), seconds_left rounds to 4 ms ticks (checked only on
+  Windows; Linux CI decides).
+- Fully merged build: all 27 files of the CI failure list, 894 passed,
+  3 failed (the Windows-host fileio three). Unit tests 821, the same 4
+  Windows failures. Next: push, watch CI (also reruns the 429 job). Local Gradle: cache cleanup removed
   artifacts and the firewall blocks java.exe outbound; agents use the
   scratchpad local-m2.init.gradle.kts with --offline.
