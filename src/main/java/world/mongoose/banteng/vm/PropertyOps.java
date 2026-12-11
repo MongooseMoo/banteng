@@ -41,11 +41,11 @@ final class PropertyOps {
     }
     String nameText = propertyName.text();
     if (receiver instanceof WaifValue waif) {
+      // Toast waif.cc waif_get_prop: update the WAIF, answer the built-in names, then require a
+      // valid class.
+      world.syncWaif(waif);
       if (nameText.equalsIgnoreCase("class")) {
-        frame.operandStack.push(
-            world.object(waif.classObject().value()).isPresent()
-                ? waif.classObject()
-                : new ObjectValue(-1));
+        frame.operandStack.push(waif.classObject());
         frame.instructionPointer++;
         return;
       }
@@ -57,6 +57,10 @@ final class PropertyOps {
       if (nameText.equalsIgnoreCase("wizard") || nameText.equalsIgnoreCase("programmer")) {
         frame.operandStack.push(new IntegerValue(0));
         frame.instructionPointer++;
+        return;
+      }
+      if (world.object(waif.classObject().value()).isEmpty()) {
+        ErrorOps.raise(state, ErrorValue.E_INVIND, world);
         return;
       }
       WorldProperty property = world.waifProperty(waif, nameText).orElse(null);

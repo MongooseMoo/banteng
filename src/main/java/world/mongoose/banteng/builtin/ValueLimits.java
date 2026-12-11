@@ -43,6 +43,8 @@ public final class ValueLimits {
             }
             case WaifValue waif -> {
                 long bytes = 0;
+                // Toast waif.cc waif_bytes runs update_waif_propdefs first.
+                world.syncWaif(waif);
                 var body = world.waif(waif).orElse(null);
                 long flat = body == null ? -1 : body.unclearedBytesWithoutWaifs();
                 if (flat >= 0) {

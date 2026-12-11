@@ -1144,74 +1144,59 @@ public final class WorldTxn implements AutoCloseable {
 
   /** Allocates a WAIF whose ordered slots derive from its class's colon-prefixed properties. */
   public WaifValue createWaif(long classId, long ownerId) {
-    WorldObject waifClass = object(classId).orElseThrow(
-        () -> new IllegalArgumentException("missing WAIF class #" + classId));
+    if (object(classId).isEmpty()) {
+      throw new IllegalArgumentException("missing WAIF class #" + classId);
+    }
     WaifValue identity =
         new WaifValue(new ObjectValue(classId), new ObjectValue(ownerId));
-    replaceWaif(identity, new WorldWaif(waifSlots(waifClass, List.of())));
+    replaceWaif(identity, new WorldWaif(WaifPropdefs.clearSlots(waifPropdefs(classId))));
     return identity;
   }
 
   /** Reports whether a property name is a WAIF property name (Toast WAIF_PROP_PREFIX). */
   private static boolean isWaifPropertyName(String name) {
-    return name.startsWith(":");
+    return WaifPropdefs.isWaifPropertyName(name);
+  }
+
+  /** The class's current WAIF propdefs (Toast waif.cc gen_waif_propdefs). */
+  private List<WorldProperty> waifPropdefs(long classId) {
+    return WaifPropdefs.of(classId, id -> object(id).orElse(null));
   }
 
   /**
-   * The WAIF slots for a class's current WAIF (":") properties, in property order. A slot keeps
-   * the value of the previous slot with the same name and is clear otherwise.
+   * Toast waif.cc update_waif_propdefs, run where Toast runs it: WAIF property reads and writes
+   * (including .class and .owner), value_bytes and checkpoint writes. Property and hierarchy
+   * changes do not touch WAIFs; each catches up here. A WAIF whose class object is gone is
+   * invalidated (waif.cc invalidate_waif): its class becomes #-1 and its slots are dropped, so a
+   * class recreated later does not revive it.
    */
-  private static List<WorldProperty> waifSlots(
-      WorldObject waifClass, List<WorldProperty> previous) {
-    List<WorldProperty> slots = new ArrayList<>();
-    for (WorldProperty property : waifClass.properties()) {
-      if (!isWaifPropertyName(property.name())) {
-        continue;
-      }
-      WorldProperty kept = null;
-      for (WorldProperty slot : previous) {
-        if (slot.name().equalsIgnoreCase(property.name())) {
-          kept = slot;
-          break;
-        }
-      }
-      slots.add(
-          new WorldProperty(
-              property.name(),
-              kept == null ? property.value() : kept.value(),
-              property.owner(),
-              property.perms(),
-              kept == null || kept.clear(),
-              false));
+  public void syncWaif(WaifValue identity) {
+    Objects.requireNonNull(identity, "identity");
+    WorldWaif body = waif(identity).orElse(null);
+    if (body == null) {
+      return;
     }
-    return slots;
-  }
-
-  /**
-   * Reconciles the WAIFs of the given classes with their classes' current WAIF properties after a
-   * WAIF property was added or removed. Toast does this lazily (waif.cc update_waif_propdefs, on a
-   * WAIF's next access), matching propdefs by identity: an added property reads as clear, a
-   * removed one is gone, and one removed and added again is clear. Reconciling at each change
-   * gives the same values, because between changes the slot names match the class propdefs
-   * one-to-one.
-   */
-  private void refreshWaifLayouts(Set<Long> classIds) {
-    Map<WaifValue, WorldWaif> refreshed = new LinkedHashMap<>();
-    for (Map.Entry<WaifValue, WorldWaif> entry : workingWorld().waifs().entrySet()) {
-      WorldObject waifClass = working.objects().get(entry.getKey().classObject().value());
-      if (waifClass != null && classIds.contains(waifClass.id())) {
-        WorldWaif body = new WorldWaif(waifSlots(waifClass, entry.getValue().properties()));
-        if (!body.equals(entry.getValue())) {
-          refreshed.put(entry.getKey(), body);
-        }
+    long classId = identity.classObject().value();
+    if (object(classId).isEmpty()) {
+      if (classId != -1) {
+        identity.invalidateClass();
       }
+      if (!body.properties().isEmpty()) {
+        replaceWaif(identity, new WorldWaif(List.of()));
+      }
+      return;
     }
-    replaceWaifs(refreshed);
+    List<WorldProperty> slots =
+        WaifPropdefs.reconcile(body.properties(), waifPropdefs(classId));
+    if (!WaifPropdefs.sameSlots(slots, body.properties())) {
+      replaceWaif(identity, new WorldWaif(slots));
+    }
   }
 
   /** Reads a WAIF override or falls back to the corresponding class property value. */
   public Optional<MooValue> readWaifProperty(WaifValue identity, String propertyName) {
     Objects.requireNonNull(propertyName, "propertyName");
+    syncWaif(identity);
     WorldWaif body = waif(identity).orElse(null);
     if (body == null) {
       return Optional.empty();
@@ -1270,14 +1255,16 @@ public final class WorldTxn implements AutoCloseable {
       WaifValue identity, String propertyName, MooValue value, long programmer) {
     Objects.requireNonNull(identity, "identity");
     Objects.requireNonNull(propertyName, "propertyName");
-    if (waif(identity).isEmpty()) {
-      return WorldResult.failed(ErrorValue.E_INVIND);
-    }
+    // Toast waif.cc waif_put_prop: update, the built-in names, then the class's validity.
+    syncWaif(identity);
     if (propertyName.equalsIgnoreCase("class")
         || propertyName.equalsIgnoreCase("owner")
         || propertyName.equalsIgnoreCase("wizard")
         || propertyName.equalsIgnoreCase("programmer")) {
       return WorldResult.failed(ErrorValue.E_PERM);
+    }
+    if (waif(identity).isEmpty() || object(identity.classObject().value()).isEmpty()) {
+      return WorldResult.failed(ErrorValue.E_INVIND);
     }
     WorldProperty property = waifProperty(identity, propertyName).orElse(null);
     if (property != null
@@ -1751,9 +1738,6 @@ public final class WorldTxn implements AutoCloseable {
         PropertyLayoutEngine.descendantsOf(Set.of(objectId), newObjects);
     replaceWorld(working.players(), newObjects);
     refreshAnonymousPropertyLayouts(oldObjects, newObjects, affectedObjects);
-    if (isWaifPropertyName(name)) {
-      refreshWaifLayouts(affectedObjects);
-    }
     return WorldResult.ok(true);
   }
 
@@ -1787,9 +1771,6 @@ public final class WorldTxn implements AutoCloseable {
         PropertyLayoutEngine.descendantsOf(Set.of(objectId), newObjects);
     replaceWorld(working.players(), newObjects);
     refreshAnonymousPropertyLayouts(oldObjects, newObjects, affectedObjects);
-    if (isWaifPropertyName(name)) {
-      refreshWaifLayouts(affectedObjects);
-    }
     return WorldResult.ok(true);
   }
 
@@ -1886,6 +1867,7 @@ public final class WorldTxn implements AutoCloseable {
         }
       }
     }
+    Map<Long, WorldObject> objectsBefore = working.objects();
     Map<Long, WorldObject> objects = new LinkedHashMap<>(working.objects());
     for (long affectedId : affected) {
       WorldObject affectedObject = Objects.requireNonNull(objects.get(affectedId));
@@ -1915,20 +1897,23 @@ public final class WorldTxn implements AutoCloseable {
       }
     }
     // Toast waif.cc waif_rename_propdef: a rename between two WAIF (":") names renames the
-    // class's WAIF propdef in place, so WAIF values follow it; any other rename adds or removes a
-    // WAIF propdef, and WAIF values reconcile as for add_property and delete_property.
+    // propdef in the class's cached list in place, so a WAIF holding that list (one up to date
+    // with its class) keeps the value; any other WAIF, and any other rename, catches up at its
+    // next access (syncWaif), where the renamed propdef is a new one and its value is lost.
     if (isWaifPropertyName(oldName) && isWaifPropertyName(newName)) {
       Map<WaifValue, WorldWaif> renamed = new LinkedHashMap<>();
       for (Map.Entry<WaifValue, WorldWaif> entry : workingWorld().waifs().entrySet()) {
-        if (affected.contains(entry.getKey().classObject().value())) {
+        long classId = entry.getKey().classObject().value();
+        if (affected.contains(classId)
+            && WaifPropdefs.sameNames(
+                entry.getValue().properties(),
+                WaifPropdefs.of(classId, objectsBefore::get))) {
           renamed.put(
               entry.getKey(),
               new WorldWaif(renamedSlots(entry.getValue().properties(), oldName, newName)));
         }
       }
       replaceWaifs(renamed);
-    } else if (isWaifPropertyName(oldName) || isWaifPropertyName(newName)) {
-      refreshWaifLayouts(affected);
     }
     return true;
   }

@@ -24,6 +24,14 @@ import world.mongoose.banteng.value.MooValue.FloatValue;
 public final class MooCompiler {
   private int catchSequence;
   private final Map<FloatValue, FloatValue> floatLiterals = new HashMap<>();
+  /**
+   * One String instance per distinct (case-sensitive) string literal of a program, as Toast's
+   * code_gen.cc add_literal keeps one literal per equal value; WAIF propdefs compare names by
+   * that identity.
+   */
+  private final Map<String, String> stringLiterals = new HashMap<>();
+  /** Whether literals are interned JVM-wide, as Toast interns strings while loading a database. */
+  private boolean internLiterals;
   private final List<List<String>> activeLoopVariables = new ArrayList<>();
   private final List<Integer> activeLoopStarts = new ArrayList<>();
   private final List<List<Integer>> activeLoopBreaks = new ArrayList<>();
@@ -38,6 +46,7 @@ public final class MooCompiler {
   /** Loads a stored program, warning and rewriting calls to absent builtins. */
   public BytecodeProgram compileStored(
       String source, Predicate<String> knownBuiltin, Consumer<Diagnostic> warning) {
+    internLiterals = true;
     return compile(MooParser.parse(source, call -> {
       if (knownBuiltin.test(call.name())) {
         return call;
@@ -244,6 +253,7 @@ public final class MooCompiler {
     List<BytecodeProgram> forkVectors = new ArrayList<>();
     catchSequence = 0;
     floatLiterals.clear();
+    stringLiterals.clear();
     activeLoopVariables.clear();
     activeLoopStarts.clear();
     activeLoopBreaks.clear();
@@ -868,7 +878,9 @@ public final class MooCompiler {
       return;
     }
     if (expression instanceof Ast.StringLiteral string) {
-      instructions.add(new Instruction(Opcode.PUSH_STRING, string.value()));
+      instructions.add(new Instruction(
+          Opcode.PUSH_STRING, stringLiterals.computeIfAbsent(
+              string.value(), value -> internLiterals ? value.intern() : value)));
       return;
     }
     if (expression instanceof Ast.ObjectLiteral object) {
