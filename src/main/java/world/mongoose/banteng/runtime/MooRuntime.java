@@ -1385,7 +1385,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
             storedName = stored.names();
           }
         }
-        label = location.toLiteral() + ":" + storedName + " (this == " + receiver.toLiteral() + ")";
+        // Toast execute.cc print_error_backtrace: "(this == ...)" only when the receiver is
+        // the verb location itself.
+        label = location.toLiteral() + ":" + storedName
+            + (location.equals(receiver) ? " (this == " + receiver.toLiteral() + ")" : "");
       }
       if (index == 0) {
         lines.add(label + ", line " + line + ":  " + description);

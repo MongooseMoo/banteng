@@ -1,0 +1,55 @@
+# fix-pr143-conf-types
+
+## Goal
+Make Banteng pass the 65 failing conformance tests in language/opcode_type_mismatch_error.yaml,
+arith_type_mismatch_error.yaml, bitwise_type_mismatch_error.yaml, splice_type_mismatch.yaml,
+varnf_variable_spelling.yaml, error_traceback.yaml and basic/types.yaml (toint/tofloat parsing),
+matching ToastStunt exactly. Not included: push, PR.
+
+## State
+- Added ErrorOps.mapKeyMismatch / unhashable (the 8-type list Toast repeats at 4 sites, kept once).
+- IndexOps: push-ref list index / map key, EOP_FIRST/LAST, range read base + bounds, range set
+  base/value + bounds (shared rangeBoundsMismatch). OP_REF plain read and OP_INDEXSET stay plain
+  E_TYPE like Toast.
+- ListOps: list add-tail, splice check, list append, map insert.
+- LoopOps: fork, for-in, for-range.
+- ArithmeticOps: in, negate, complement, bitwise/shift, * - / %, comparisons (int/float mix stays
+  plain: Toast numbers.cc:222 compare_numbers returns bare E_TYPE). `^` stays plain (EOP_EXP pushes
+  do_power's error).
+- PropertyOps: propertyTypeMismatch for get/put (Toast's odd expected type kept).
+- LayoutCompiler variable registration order now follows Toast parser.y: for/while/fork/except
+  variables registered after expressions and body (parser.y:154-231, :348); optional scatter
+  target after its default (:777). This is also the slot order (find_id = find_or_add_name).
+- Remaining: traceback, toint/tofloat.
+
+## Decisions and why
+- Shared mechanism: Banteng already has `ErrorOps.typeMismatch` (vm/ErrorOps.java), a port of Toast
+  execute.cc:4130 type_mismatch_string / :4160 type_mismatch_value (expected = runtime codes with
+  0x80 complex flag, got = type & TYPE_DB_MASK). Every E_TYPE site below calls it; no per-opcode copy.
+- Toast type-mismatch sites (~/src/toaststunt, src/execute.cc), the types each reports:
+  - OP_FOR_RANGE :1029  got = (to not int/obj ? to : from); expected int, obj
+  - OP_MAP_INSERT :1105 got key; expected the 8 hashable types
+  - OP_LIST_ADD_TAIL :1136, OP_LIST_APPEND :1158 (tail non-list ? tail : list); expected list
+  - OP_CHECK_LIST_FOR_SPLICE :1281 expected list
+  - comparisons :1336 got rhs; expected lhs type (runtime code, e.g. list 132, map 138)
+  - OP_IN :1400 got rhs; expected list, map
+  - arith * - / % :1455 got (lhs non-number ? lhs : rhs); expected int, float. Includes
+    int/float mixes rejected inside do_multiply etc. (E_TYPE from numbers.cc).
+  - OP_ADD :1515-1525 (already ported in ArithmeticOps)
+  - unary minus :1578 expected int, float
+  - OP_PUSH_REF :1727 map key (8 types) / :1736 list index int / :1746 base list,map(,waif if WAIF_DICT)
+  - OP_RANGE_REF :1768 base list,map,str / :1775 map bounds 8 types / :1782 list bounds int
+  - OP_GET_PROP :1899, OP_PUSH_GET_PROP :1951, OP_PUT_PROP :2006: incorrect = (name non-str ? name
+    : obj); expected = incorrect==str ? obj : str (so `1.foo` says "expected string; got integer")
+  - OP_FORK :2115 expected int, float
+  - EOP_RANGESET :2327/:2329/:2337/:2345
+  - EOP_FIRST :2431, EOP_LAST :2456 expected str, list, map
+  - EOP_SCATTER :2497 expected list
+  - EOP_FOR_LIST_1/2 :2670/:2732 expected str, list, map
+  - bitwise & | ^ :2815, shifts :2862 got (lhs non-int ? lhs : rhs); complement :2888; expected int
+  - OP_REF (plain index read) :1629 is PUSH_ERROR(E_TYPE): plain message, no detail.
+
+## Surprises
+
+## Next step
+Read failure list and Toast sources.

@@ -46,7 +46,8 @@ final class ArithmeticOps {
       return;
     }
     if (!(collection instanceof ListValue || collection instanceof MapValue)) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      // Toast execute.cc OP_IN.
+      ErrorOps.typeMismatch(state, collection.type(), world, MooValue.Type.LIST, MooValue.Type.MAP);
       return;
     }
     frame.operandStack.push(new IntegerValue(valueSemantics.memberIndex(requested, collection, false)));
@@ -70,13 +71,15 @@ final class ArithmeticOps {
       frame.instructionPointer++;
       return;
     }
-    ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+    // Toast execute.cc OP_UNARY_MINUS.
+    ErrorOps.typeMismatch(state, operand.type(), world, MooValue.Type.INTEGER, MooValue.Type.FLOAT);
   }
 
   static void bitwiseComplement(Frame frame, VmState state, WorldTxn world) {
     MooValue operand = frame.operandStack.pop();
     if (!(operand instanceof IntegerValue integer)) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      // Toast execute.cc EOP_COMPLEMENT.
+      ErrorOps.typeMismatch(state, operand.type(), world, MooValue.Type.INTEGER);
       return;
     }
     frame.operandStack.push(new IntegerValue(~integer.value()));
@@ -89,7 +92,10 @@ final class ArithmeticOps {
     MooValue leftValue = frame.operandStack.pop();
     if (!(leftValue instanceof IntegerValue left)
         || !(rightValue instanceof IntegerValue right)) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      // Toast execute.cc EOP_BITAND..EOP_BITSHR: the first non-integer operand is blamed.
+      ErrorOps.typeMismatch(state,
+          leftValue instanceof IntegerValue ? rightValue.type() : leftValue.type(), world,
+          MooValue.Type.INTEGER);
       return;
     }
     if ((operation == Opcode.BITSHL || operation == Opcode.BITSHR)
@@ -187,8 +193,15 @@ final class ArithmeticOps {
     }
     if (operation == Opcode.ADD) {
       addTypeMismatch(state, leftValue.type(), rightValue.type(), world);
-    } else {
+    } else if (operation == Opcode.POWER) {
+      // Toast EOP_EXP pushes do_power's plain error (execute.cc EOP_EXP).
       ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+    } else {
+      // Toast execute.cc OP_MULT..OP_MOD: the first non-number operand is blamed, else the
+      // right one (an integer/float mix).
+      ErrorOps.typeMismatch(state,
+          isNumber(leftValue) ? rightValue.type() : leftValue.type(), world,
+          MooValue.Type.INTEGER, MooValue.Type.FLOAT);
     }
   }
 
@@ -320,7 +333,13 @@ final class ArithmeticOps {
     }
     Optional<Ordering> optionalComparison = compare(leftValue, rightValue, valueSemantics);
     if (optionalComparison.isEmpty()) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      if (isNumber(leftValue) && isNumber(rightValue)) {
+        // Toast compare_numbers refuses an integer/float mix with a plain E_TYPE.
+        ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      } else {
+        // Toast execute.cc OP_LT..OP_GE: the right operand is blamed against the left's type.
+        ErrorOps.typeMismatch(state, rightValue.type(), world, leftValue.type());
+      }
       return;
     }
     Ordering comparison = optionalComparison.orElseThrow();
@@ -367,6 +386,10 @@ final class ArithmeticOps {
           comparison == Ordering.GREATER || comparison == Ordering.EQUAL;
       default -> throw new IllegalArgumentException("unsupported arithmetic opcode: " + operation);
     };
+  }
+
+  private static boolean isNumber(MooValue value) {
+    return value instanceof IntegerValue || value instanceof FloatValue;
   }
 
   private static boolean isMixedIntegerFloat(MooValue left, MooValue right) {

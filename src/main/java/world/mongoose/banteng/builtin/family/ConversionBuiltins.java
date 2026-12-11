@@ -1,5 +1,4 @@
 package world.mongoose.banteng.builtin.family;
-import java.math.BigInteger;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -94,18 +93,7 @@ public final class ConversionBuiltins {
             return BuiltinResult.value(new FloatValue(error.code()));
         }
         if (argument instanceof StringValue string) {
-            try {
-                String text = string.text().strip();
-                if (text.matches("[+-]?0[xX][0-9a-fA-F]+(?:\\.[0-9a-fA-F]*)?")) {
-                    text += "p0";
-                }
-                double converted = Double.parseDouble(text);
-                return Double.isFinite(converted)
-                        ? BuiltinResult.value(new FloatValue(converted))
-                        : BuiltinResult.error(ErrorValue.E_INVARG);
-            } catch (NumberFormatException error) {
-                return BuiltinResult.error(ErrorValue.E_INVARG);
-            }
+            return parseToastFloat(string.text());
         }
         return BuiltinResult.error(ErrorValue.E_TYPE);
     }
@@ -130,19 +118,7 @@ public final class ConversionBuiltins {
             return BuiltinResult.value(new IntegerValue(error.code()));
         }
         if (argument instanceof StringValue string) {
-            String text = string.text().strip();
-            try {
-                return BuiltinResult.value(new IntegerValue(Long.parseLong(text)));
-            } catch (NumberFormatException integerError) {
-                try {
-                    double converted = Double.parseDouble(text);
-                    return Double.isFinite(converted)
-                            ? BuiltinResult.value(new IntegerValue((long) converted))
-                            : BuiltinResult.value(new IntegerValue(0));
-                } catch (NumberFormatException floatingError) {
-                    return BuiltinResult.value(new IntegerValue(0));
-                }
-            }
+            return BuiltinResult.value(new IntegerValue(parseToastNumber(string.text(), 0, true)));
         }
         return BuiltinResult.error(ErrorValue.E_TYPE);
     }
@@ -176,6 +152,47 @@ public final class ConversionBuiltins {
         return BuiltinResult.error(ErrorValue.E_TYPE);
     }
 
+    /**
+     * Toast numbers.cc parse_float, as become_float uses it: spaces, one optional minus, then
+     * strtod (which takes its own whitespace and sign), then only spaces; a non-finite result is
+     * E_INVARG.
+     */
+    private static BuiltinResult parseToastFloat(String text) {
+        int index = 0;
+        while (index < text.length() && text.charAt(index) == ' ') {
+            index++;
+        }
+        boolean negative = index < text.length() && text.charAt(index) == '-';
+        if (negative) {
+            index++;
+        }
+        CNumberScan.DoubleScan scan = CNumberScan.strtod(text, index);
+        if (scan.end() == index || !onlySpacesFrom(text, scan.end())
+                || !Double.isFinite(scan.value())) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        return BuiltinResult.value(new FloatValue(negative ? -scan.value() : scan.value()));
+    }
+
+    /**
+     * Toast numbers.cc parse_number from {@code start}, giving 0 where it fails (become_integer):
+     * strtoimax, then strtod when allowed and the integer read stopped at nothing, '.', 'e' or
+     * 'E', then only spaces.
+     */
+    private static long parseToastNumber(String text, int start, boolean tryFloatingPoint) {
+        CNumberScan.IntegerScan integer = CNumberScan.strtoimax(text, start);
+        long result = integer.value();
+        int end = integer.end();
+        if (tryFloatingPoint && (end == start || (end < text.length()
+                && (text.charAt(end) == '.' || text.charAt(end) == 'e' || text.charAt(end) == 'E')))) {
+            CNumberScan.DoubleScan floating = CNumberScan.strtod(text, start);
+            result = CNumberScan.truncateToLong(floating.value());
+            end = floating.end();
+        }
+        return end == start || !onlySpacesFrom(text, end) ? 0 : result;
+    }
+
+    /** Toast numbers.cc parse_object: spaces, an optional '#', then parse_number. */
     private static long parseToastObjectId(String text) {
         int index = 0;
         while (index < text.length() && text.charAt(index) == ' ') {
@@ -184,46 +201,16 @@ public final class ConversionBuiltins {
         if (index < text.length() && text.charAt(index) == '#') {
             index++;
         }
-        while (index < text.length() && isAsciiWhitespace(text.charAt(index))) {
-            index++;
-        }
-
-        int numberStart = index;
-        if (index < text.length() && (text.charAt(index) == '+' || text.charAt(index) == '-')) {
-            index++;
-        }
-        int digitStart = index;
-        while (index < text.length() && text.charAt(index) >= '0' && text.charAt(index) <= '9') {
-            index++;
-        }
-        if (index == digitStart) {
-            return 0;
-        }
-        int numberEnd = index;
-        while (index < text.length() && text.charAt(index) == ' ') {
-            index++;
-        }
-        if (index != text.length()) {
-            return 0;
-        }
-
-        BigInteger parsed = new BigInteger(text.substring(numberStart, numberEnd));
-        if (parsed.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) > 0) {
-            return Long.MAX_VALUE;
-        }
-        if (parsed.compareTo(BigInteger.valueOf(Long.MIN_VALUE)) < 0) {
-            return Long.MIN_VALUE;
-        }
-        return parsed.longValue();
+        return parseToastNumber(text, index, false);
     }
 
-    private static boolean isAsciiWhitespace(char character) {
-        return character == ' '
-                || character == '\t'
-                || character == '\n'
-                || character == '\u000B'
-                || character == '\f'
-                || character == '\r';
+    private static boolean onlySpacesFrom(String text, int index) {
+        for (int cursor = index; cursor < text.length(); cursor++) {
+            if (text.charAt(cursor) != ' ') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static BuiltinResult equalValues(

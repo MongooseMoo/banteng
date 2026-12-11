@@ -37,7 +37,8 @@ final class LoopOps {
     } else if (delay instanceof FloatValue floating) {
       seconds = floating.value();
     } else {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      // Toast execute.cc OP_FORK.
+      ErrorOps.typeMismatch(state, delay.type(), world, MooValue.Type.INTEGER, MooValue.Type.FLOAT);
       return;
     }
     if (seconds < 0) {
@@ -118,7 +119,9 @@ final class LoopOps {
                 map,
                 map.orderedEntries().stream().map(Map.Entry::getKey).findFirst());
       } else {
-        ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+        // Toast execute.cc EOP_FOR_LIST_1 and EOP_FOR_LIST_2.
+        ErrorOps.typeMismatch(state, iterable.type(), world,
+            MooValue.Type.STRING, MooValue.Type.LIST, MooValue.Type.MAP);
         return;
       }
       frame.loops.put(instructionIndex, cursor);
@@ -197,7 +200,11 @@ final class LoopOps {
         cursor =
             new RangeCursor(VmSnapshot.RangeKind.OBJECT, startValue, endValue);
       } else {
-        ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+        // Toast execute.cc OP_FOR_RANGE: the upper bound is blamed unless it is an integer or
+        // object, then the lower.
+        boolean endScalar = endValue instanceof IntegerValue || endValue instanceof ObjectValue;
+        ErrorOps.typeMismatch(state, endScalar ? startValue.type() : endValue.type(), world,
+            MooValue.Type.INTEGER, MooValue.Type.OBJECT);
         return;
       }
       frame.loops.put(instructionIndex, cursor);
