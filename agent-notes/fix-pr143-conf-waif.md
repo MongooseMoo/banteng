@@ -42,9 +42,31 @@ Started. Reading failures.
   collapsed É and é while its lookup tree (ValueSemantics.compareStrings, ASCII) kept both: length() said 2.
   StringValue.equals/hashCode now fold ASCII bytes only, matching ValueSemantics.
 
+- boot_keeps_tasks cause: LoginFlow.finishLogin called requireConnection on a connection that
+  boot_player had already removed -> IllegalArgumentException "unknown connection #-3" on the worker
+  thread, so the whole attempt (writes and the user_disconnected spawn) was dropped. Toast tasks.cc
+  do_login_task (913-965) only associates a returned player while tq->connected; otherwise it just
+  cleans up. finishLogin now returns the task output when the session is gone.
+  (executeLoginAuthentication after a true do_blank_command has the same requireConnection on a
+  booted connection; not reached by these tests, left as is.)
+- WAIF design chosen (Toast-faithful, smallest change):
+  * Name identity = Java String identity of the defining WorldProperty.name. MooCompiler dedupes string
+    literals per program (like add_literal); StringValue.of(String) keeps that String so text()
+    returns the literal's instance; add_property stores it unchanged.
+  * WorldWaif slots already are "the waif's propdef list + values"; they are now reconciled lazily
+    (WorldTxn.syncWaif) only on the Toast access points: property read/write (incl. .class/.owner),
+    value_bytes, checkpoint write. Merge follows waif.cc:485-536 with == on names.
+  * A waif whose class object is gone is invalidated on access: class becomes #-1 (WaifValue's class
+    is now mutable, as Toast mutates w->_class in place, visible to toliteral/verb calls), slots dropped.
+
 ## Surprises
 - Banteng PUSH_STRING (MooVm.java:249) builds a fresh StringValue per execution, so literal identity
   is not observable today.
 
+- boot_keeps_tasks (3 tests): reproduced by hand. A do_login_command that calls boot_player(player)
+  and returns without suspending loses every world write of the task ("start") and user_disconnected
+  never runs; the same verb with suspend(0) after boot works. Investigating the commit path in
+  runtime (ConnectionIo.applyBootPlayerTargets, MooRuntime.publishVmState).
+
 ## Next step
-Read failure list and test YAMLs.
+Find why the boot+return attempt is discarded; then the waif lazy-propdefs redesign.

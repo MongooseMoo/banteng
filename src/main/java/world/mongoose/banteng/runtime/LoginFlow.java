@@ -151,7 +151,12 @@ final class LoginFlow {
 
   RuntimeStep finishLogin(AttemptContext context,
       long connectionId, long maximumObjectIdBeforeLogin, VmState state) {
-    ConnectionState connection = runtime.requireConnection(context, connectionId);
+    // Toast tasks.cc do_login_task: a returned player is associated only while the connection is
+    // still connected; boot_player() inside do_login_command leaves nothing to log in.
+    ConnectionState connection = context.sessions.get(connectionId);
+    if (connection == null) {
+      return RuntimeStep.returned(state.effects().output());
+    }
     if (context.connections.connectionPlayer(connectionId).orElse(connectionId) >= 0) {
       return RuntimeStep.returned(state.effects().output());
     }
