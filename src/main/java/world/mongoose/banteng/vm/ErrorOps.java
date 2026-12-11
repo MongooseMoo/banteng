@@ -260,7 +260,9 @@ final class ErrorOps {
     return new ListValue(
         List.of(
             evalFrame ? new ObjectValue(-1) : tracebackReference(frame.receiver),
-            evalFrame ? StringValue.of("") : frame.localOrDefault(8, StringValue.of("")),
+            // Toast make_stack_list (execute.cc:478) reports the activation's verb as called,
+            // ":name" for a waif verb, not the `verb` variable.
+            evalFrame ? StringValue.of("") : StringValue.of(frame.calledVerb),
             evalFrame ? new ObjectValue(-1) : new ObjectValue(frame.programmer),
             evalFrame ? new ObjectValue(-1) : tracebackReference(frame.verbLocation),
             new ObjectValue(frame.player),

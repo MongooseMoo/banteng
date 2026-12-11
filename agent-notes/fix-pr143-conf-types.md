@@ -20,7 +20,20 @@ matching ToastStunt exactly. Not included: push, PR.
 - LayoutCompiler variable registration order now follows Toast parser.y: for/while/fork/except
   variables registered after expressions and body (parser.y:154-231, :348); optional scatter
   target after its default (:777). This is also the slot order (find_id = find_or_add_name).
-- Remaining: traceback, toint/tofloat.
+- toint/tofloat: new builtin/family/CNumberScan (glibc strtoimax/strtod in C locale) used by
+  parse_number/parse_object/parse_float ports in ConversionBuiltins (numbers.cc:63/:82/:98).
+  (Num)double cast follows x86-64 cvttsd2si (NaN/out of range -> Long.MIN_VALUE).
+- Traceback: "(this == x)" only when vloc equals this (execute.cc:170 print_error_backtrace).
+- Local run after first commit: opcode, arith, bitwise, splice, varnf, types all pass;
+  error_traceback typed_receiver_waif still failed (verb shown as tb_raise, Toast shows
+  :tb_raise since RUN_ACTIV.verbname = db_verb_names of the ":tb_raise" verb, execute.cc:738).
+  Fixed: ErrorOps.tracebackFrame now reports frame.calledVerb (Toast make_stack_list
+  execute.cc:478 uses stack[i].verb, ":tb_raise" for waifs) instead of the `verb` local, which
+  the waif call strips of its colon and a verb may reassign. callers() already used calledVerb.
+- Local Windows runs, all 7 target files pass. language/ and basic/: every failure is in the
+  PR's CI list except basic/string crypt_hashes_string (Windows has no libc crypt: host/Crypt.java
+  returns "*0"). Other dirs: new-vs-CI failures are only Windows host builtins (crypt, fileio,
+  memory_usage, spellcheck, ctime); none mention Type mismatch / traceback / VARNF.
 
 ## Decisions and why
 - Shared mechanism: Banteng already has `ErrorOps.typeMismatch` (vm/ErrorOps.java), a port of Toast
