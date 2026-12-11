@@ -102,3 +102,7 @@ pipes on Windows). Committed on fix/pr143-conf-waif. Full-suite regression run a
 
 ## Next step
 Done for this task. CI on Linux will confirm; nothing pushed (not in scope).
+Final local check after the last commit: waif.yaml 50 passed, waif_class_lifetime.yaml 15 passed,
+boot_keeps_tasks.yaml 11 passed, map_authority.yaml 10 passed, collection_assignment_observations.yaml
+6 passed, anonymous.yaml 2 passed, recycle.yaml 11 passed (rest skipped: anonymous feature / named pipes).
+Report sent to main.
