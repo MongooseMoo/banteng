@@ -94,7 +94,7 @@ public final class BinaryBuiltins {
         if (length - position > 0) {
             int first = Byte.toUnsignedInt(in[position]);
             buffer.write(chars[first >> 2]);
-            if (length - position == 2) {
+            if (position + 1 < length) {
                 int second = Byte.toUnsignedInt(in[position + 1]);
                 buffer.write(chars[((first & 0x03) << 4) | (second >> 4)]);
                 buffer.write(chars[(second & 0x0f) << 2]);

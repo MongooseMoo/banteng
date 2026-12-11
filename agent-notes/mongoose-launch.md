@@ -238,3 +238,22 @@ test Toast can run is selected and a missing builtin fails.
 - Q (2026-11-29): "MERGE THE WORK RIGHT NOW". Opened banteng PR #143
   (perf/mongoose-runtime) and moo-conformance-tests PR #316
   (fix/windows-server-tree-kill). Next: CI green, then merge both.
+- #143 first CI: PosixExecTest env test depended on env(1) output (now reads
+  /proc/self/environ); checkpoint_io_failure_callback_context (newly run
+  because exec exists) failed because Banteng's temporary was
+  <checkpoint>.<pid>.tmp. Now Toast's dump_database naming
+  (<checkpoint>.#<generation>#, previous generation removed, opened like
+  fopen "w") and "Trying to dump database" / "Renaming temporary dump file"
+  messages. Pushed. #316 failures were apt fetch "Connection failed" before
+  any test; failed jobs re-run.
+- 2026-12-10, Q: "Determine what needs doing to make 143 safe to merge, then
+  do that." Required checks (ruleset: Workflow static analysis, Static
+  analysis & tests, CodeQL job, Dependency review, MOO conformance suite)
+  were green at the PR head; branch was 0 behind master. The failing check was
+  code scanning: 5 new CodeQL alerts in PR lines (master has 66 open, none
+  dismissed). Fixed in code: unnamed patterns for the unread `ignored`
+  bindings (AstBuiltins FirstIndex/LastIndex, HostBuiltins ExecError);
+  encode_base64 tail guard written as `position + 1 < length` (same
+  condition, bound visible to range analysis); WorldWaif reads its slots
+  through an instanceof-checked helper instead of casting the List. Local:
+  192 covering tests, only the Windows crypt/memory_usage failures.

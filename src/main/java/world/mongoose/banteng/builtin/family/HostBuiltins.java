@@ -210,7 +210,7 @@ public final class HostBuiltins {
                     new IntegerValue(255),
                     StringValue.of(""),
                     StringValue.of(("execve: " + failed.reason() + "\n").getBytes(StringValue.charset())).encodeBinary())));
-            case PosixExec.ExecError ignored -> BuiltinResult.error(ErrorValue.E_EXEC);
+            case PosixExec.ExecError _ -> BuiltinResult.error(ErrorValue.E_EXEC);
         };
     }
 

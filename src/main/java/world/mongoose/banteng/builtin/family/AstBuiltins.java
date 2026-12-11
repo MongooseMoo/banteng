@@ -281,8 +281,8 @@ public final class AstBuiltins {
                         .put("consequent", expression(ternary.trueExpression()))
                         .put("alternate", expression(ternary.falseExpression()))
                         .build();
-                case Ast.FirstIndex ignored -> node("first").build();
-                case Ast.LastIndex ignored -> node("last").build();
+                case Ast.FirstIndex _ -> node("first").build();
+                case Ast.LastIndex _ -> node("last").build();
                 case Ast.IndexAccess index -> node("index")
                         .put("base", expression(index.collection()))
                         .put("index", expression(index.index()))
