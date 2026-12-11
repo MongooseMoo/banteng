@@ -277,3 +277,8 @@ test Toast can run is selected and a missing builtin fails.
   WAIF lifetime/restart (~20), strings/regex/JSON/misc (~20). Failure lines:
   session scratchpad fail-summaries.txt. Work split to four worktree agents
   branched from the PR head; I merge their branches here.
+  Branches fix/pr143-conf-{fileio,types,waif,misc} in
+  ../banteng-pr143-<group>; suite read-only at ../moo-suite-2000742.
+  First check (15 min): all four progressing (types, waif, misc committed;
+  misc JSON 4/4 done). waif's first commit touched range-set type errors,
+  which types owns; told waif to drop that part and types to cover it.
