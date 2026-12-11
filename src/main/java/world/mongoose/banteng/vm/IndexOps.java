@@ -10,7 +10,6 @@ import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.builtin.ValueLimits;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.ValueSemantics;
-import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
@@ -316,24 +315,10 @@ final class IndexOps {
     MooValue start = frame.operandStack.pop();
     MooValue collection = frame.operandStack.pop();
     MooValue updatedCollection;
-    // Toast execute.cc EOP_RANGESET: the value must have the base's type, then map bounds must not
-    // be lists or maps, then list and string bounds must be integers.
-    boolean rangeable = collection instanceof StringValue || collection instanceof ListValue
-        || collection instanceof MapValue;
-    if (!rangeable || collection.type() != value.type()) {
-      if (collection.type() != value.type()) {
-        ErrorOps.typeMismatch(state, value.type(), world, collection.type());
-      } else {
-        ErrorOps.typeMismatch(state, collection.type(), world,
-            MooValue.Type.LIST, MooValue.Type.MAP, MooValue.Type.STRING);
-      }
-      return;
-    }
     if ((collection instanceof StringValue && value instanceof StringValue)
         || (collection instanceof ListValue && value instanceof ListValue)) {
       if (!(start instanceof IntegerValue first) || !(end instanceof IntegerValue last)) {
-        ErrorOps.typeMismatch(state,
-            end instanceof IntegerValue ? start.type() : end.type(), world, MooValue.Type.INTEGER);
+        ErrorOps.raise(state, ErrorValue.E_TYPE, world);
         return;
       }
       int length = collection instanceof StringValue string ? string.length() : ((ListValue) collection).size();
@@ -370,15 +355,11 @@ final class IndexOps {
         updatedCollection = new ListValue(replaced);
       }
     } else if (collection instanceof MapValue map && value instanceof MapValue replacement) {
-      if (start instanceof ListValue || start instanceof MapValue
-          || end instanceof ListValue || end instanceof MapValue) {
-        // to_from_type = to.is_collection() ? to.type : from.type; is_collection() counts ANON.
-        boolean endCollection = end instanceof ListValue || end instanceof MapValue
-            || end instanceof AnonymousObjectValue;
-        ErrorOps.typeMismatch(state, endCollection ? end.type() : start.type(), world,
-            MooValue.Type.STRING, MooValue.Type.INTEGER, MooValue.Type.OBJECT,
-            MooValue.Type.ERROR, MooValue.Type.FLOAT, MooValue.Type.ANONYMOUS,
-            MooValue.Type.WAIF, MooValue.Type.BOOLEAN);
+      if (start instanceof ListValue
+          || start instanceof MapValue
+          || end instanceof ListValue
+          || end instanceof MapValue) {
+        ErrorOps.raise(state, ErrorValue.E_TYPE, world);
         return;
       }
       List<Map.Entry<MooValue, MooValue>> entries = map.orderedEntries();
