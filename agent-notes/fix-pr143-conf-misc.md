@@ -33,5 +33,12 @@ Make Banteng pass the 19 misc conformance tests added to moo-conformance-tests o
 ## Surprises
 - 2026-12-10 18:47: entries vanished from the shared Gradle cache (C:/Users/Q/scoop/persist/gradle/.gradle/caches/modules-2/files-2.1, e.g. net.ltgt.errorprone plugin marker pom), likely Gradle's own unused-entry cleanup (configuration-cache hits never touch plugin files). Java cannot open outbound sockets on this machine ("Permission denied: getsockopt" from a bare java.net.Socket, sandbox disabled), while PowerShell can fetch the same URL (HTTP 200). Workaround: fetch missing artifacts with PowerShell into a scratch maven-layout repo and add it with a Gradle --init-script (no repo files changed).
 
+## Checks run (2026-12-10, Windows)
+- All 19 target tests pass: json.yaml 151, json_decoded_names_and_strings 5, match_char_class_percent 12, match_percent_escapes 23, match_rmatch 21, math 215, parse_remove_ansi 21, pcre_anchor_and_capture_semantics 7, verbs 78, eval_syntax_and_literals 8, toliteral_newline_string 6, seconds_left_whole_seconds 5 (whole files, 0 failed).
+- Neighbouring files pass: verb_matching, command/parser, command_parsing, verb_cache, verb_* builtins, verb_dispatch/command_parser toast oracle audits, yin_semantics, task_limits_at_run, tick_accounting, floatstr*, parse_ansi/remove_ansi generated, math_displayed_digits, arithmetic, every language/parser_*.yaml, moocode_parsing, traceback_line_numbering, try_except, control_flow, looping, eval*, set_verb_code*, verb_code* (2795), divergence_input_lifecycle_decompile.
+- language/*.yaml failures still present (arith/bitwise/opcode type mismatch, splice_type_mismatch, varnf_variable_spelling, error_traceback typed receivers, collection_assignment_observations list range, map_authority non-ASCII keys, waif.yaml) are all in the recorded new-suite failure list (pr-fails.txt; g-types / g-waif splits), owned by the other fixers. None went from pass to fail.
+- server/toastcore_interactive_lifecycle.yaml cannot run here: its toastcore.db fixture is missing from the suite checkout.
+- Unit tests (full :test): failures are OperationsCommandTest x2 (launch command hard-codes JAVA_HOME=/opt/java/25, Linux only), BuiltinCatalogTest crypt and memory_usage (Windows host), and GracefulShutdownTest once under full-suite load (passes when rerun alone). MooCompilerTest, MooRuntimeTest, parser tests pass.
+
 ## Next step
-Read failures list.
+None for this branch: hand back to team-lead. seconds_left quantization is verified only on Windows; Linux CI will show whether the 4 ms tick rounding matches.
