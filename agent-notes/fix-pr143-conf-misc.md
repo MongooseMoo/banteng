@@ -8,6 +8,8 @@ Make Banteng pass the 19 misc conformance tests added to moo-conformance-tests o
 - Match patterns: 4 tests fixed and committed (ToastRegexService.java now a regexpr.c port). All match_*.yaml, rmatch_call_shapes, generated match/rmatch, substitute*, flag_args_accept_bool pass; ToastRegexServiceTest passes.
 - PCRE: 4 tests fixed (PcreService.java). All pcre*.yaml, generated pcre_*.yaml, sqlite.yaml, sqlite_toast_parity.yaml pass.
 - BuiltinCatalogTest.matchAndRmatchPreserveToastRegexDialectResultsAndErrors expected match("abab", "%([ab]+%)%1") to match; Toast (WSL oracle) answers {}. Assertion corrected to Toast's answer.
+- Math: floatstr precision read as a C int (numbers.cc:839-855: `int prec = ...v.num`, cap __DECIMAL_DIG__ 21, negative -> E_INVARG) in MathBuiltins.java; float % is fmod(fmod(n, d) + d, d) (numbers.cc:306) in ArithmeticOps.java. Integer % keeps Math.floorMod: Toast's (n % d + d) % d gives 9223372036854775806 for 9223372036854775806 % 9223372036854775807 (oracle), i.e. no wraparound.
+- parse_ansi: second [null] pass (list.cc bf_parse_ansi: stream_add_strsub then ANSI_TAG_TO_CODE("[null]")) in StringBuiltins.java.
 - Build: run gradlew with JAVA_HOME=C:\users\q\scoop\apps\openjdk17\17.0.2-8 from PowerShell; the machine's firewall lockdown allows outbound only for that java.exe, and the Gradle cache needed re-downloads. The toolchain still compiles with Java 25.
 
 ## Decisions and why

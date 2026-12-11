@@ -23,8 +23,17 @@ public final class TaskBudget {
     return remainingTicks;
   }
 
+  /**
+   * Toast's seconds_left() is getitimer(ITIMER_VIRTUAL)'s whole seconds (timers.cc
+   * timer_wakeup_interval). Linux charges that timer user time one scheduler tick at a time
+   * (CONFIG_TICK_CPU_ACCOUNTING, CONFIG_HZ=250 on the reference kernel), so CPU used since the
+   * slice began counts only in whole 4 ms ticks: a fresh slice reports the full limit.
+   */
+  private static final long ACCOUNTING_TICK_NANOS = TimeUnit.MILLISECONDS.toNanos(4);
+
   long remainingSeconds() {
-    long elapsedNanos = segmentElapsedCpuNanos(currentThreadCpuNanos());
+    long measuredNanos = segmentElapsedCpuNanos(currentThreadCpuNanos());
+    long elapsedNanos = measuredNanos - measuredNanos % ACCOUNTING_TICK_NANOS;
     long remainingNanos =
         Math.max(0L, remainingCpuNanos - Math.min(remainingCpuNanos, elapsedNanos));
     return TimeUnit.NANOSECONDS.toSeconds(remainingNanos);

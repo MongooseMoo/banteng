@@ -313,11 +313,13 @@ public final class MathBuiltins {
 
     private static BuiltinResult floatstr(List<MooValue> arguments) {
         double value = ((FloatValue) arguments.get(0)).value();
-        long requestedPrecision = ((IntegerValue) arguments.get(1)).value();
+        // Toast numbers.cc bf_floatstr reads the precision into a C int, then caps it at
+        // __DECIMAL_DIG__ (21) and rejects a negative one.
+        int requestedPrecision = (int) ((IntegerValue) arguments.get(1)).value();
         if (requestedPrecision < 0) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
-        int precision = (int) Math.min(requestedPrecision, 21);
+        int precision = Math.min(requestedPrecision, 21);
         boolean scientific = arguments.size() == 3 && arguments.get(2).isTruthy();
         StringBuilder pattern = new StringBuilder("0");
         if (precision > 0) {

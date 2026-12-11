@@ -401,56 +401,42 @@ public final class WorldTxn implements AutoCloseable {
   }
 
   /**
-   * Matches a lowercased name against each space-separated pattern in place, without
-   * allocating, as Toast's verbcasecmp does. A pattern's first '*' ends its required prefix;
-   * "*" alone matches anything; "ab*" matches any name starting with "ab"; "ab*cd" matches
-   * names that start with "ab" and are a prefix of "abcd".
+   * Toast utils.cc verbcasecmp, in place over the verb's names: every '*' in a name is an
+   * abbreviation point (the name matches once the word ends after one), and a '*' ending a
+   * name accepts any suffix.
    */
-  private static boolean matchesVerbName(WorldVerb verb, String requestedName) {
+  private static boolean matchesVerbName(WorldVerb verb, String word) {
     StringValue names = verb.namesValue();
     int length = names.length();
-    int start = 0;
-    while (start < length) {
-      while (start < length && names.byteAt(start) == ' ') start++;
-      int end = start;
-      while (end < length && names.byteAt(end) != ' ') end++;
-      if (end > start && matchesVerbPattern(names, start, end, requestedName)) return true;
-      start = end;
+    int words = word.length();
+    int v = 0;
+    while (v < length) {
+      int w = 0;
+      boolean starSeen = false;
+      boolean starAtEnd = false;
+      while (true) {
+        while (v < length && names.byteAt(v) == '*') {
+          v++;
+          starSeen = true;
+          starAtEnd = v >= length || names.byteAt(v) == ' ';
+        }
+        if (v >= length
+            || names.byteAt(v) == ' '
+            || w >= words
+            || lowerLatin1(names.byteAt(v)) != word.charAt(w)) {
+          break;
+        }
+        w++;
+        v++;
+      }
+      boolean nameEnded = v >= length || names.byteAt(v) == ' ';
+      if (w >= words ? starSeen || nameEnded : starAtEnd) {
+        return true;
+      }
+      while (v < length && names.byteAt(v) != ' ') v++;
+      while (v < length && names.byteAt(v) == ' ') v++;
     }
     return false;
-  }
-
-  private static boolean matchesVerbPattern(
-      StringValue names, int start, int end, String requestedName) {
-    int wildcard = -1;
-    for (int index = start; index < end; index++) {
-      if (names.byteAt(index) == '*') {
-        wildcard = index;
-        break;
-      }
-    }
-    int requested = requestedName.length();
-    if (wildcard < 0) {
-      return requested == end - start && patternPrefixMatches(names, start, requestedName, requested);
-    }
-    int prefix = wildcard - start;
-    if (end - start == 1) return true;
-    if (requested < prefix || !patternPrefixMatches(names, start, requestedName, prefix)) return false;
-    if (wildcard == end - 1) return true;
-    // The name must also be a prefix of the pattern with its first '*' removed.
-    if (requested > end - start - 1) return false;
-    for (int index = prefix; index < requested; index++) {
-      if (lowerLatin1(names.byteAt(start + index + 1)) != requestedName.charAt(index)) return false;
-    }
-    return true;
-  }
-
-  private static boolean patternPrefixMatches(
-      StringValue names, int start, String requestedName, int count) {
-    for (int index = 0; index < count; index++) {
-      if (lowerLatin1(names.byteAt(start + index)) != requestedName.charAt(index)) return false;
-    }
-    return true;
   }
 
   /** The Locale.ROOT lowercase of one Latin-1 character, as String.toLowerCase gives it. */
