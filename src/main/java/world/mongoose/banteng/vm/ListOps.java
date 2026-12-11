@@ -33,8 +33,10 @@ final class ListOps {
       frame.instructionPointer++;
       return;
     }
-    if (!(frame.operandStack.pop() instanceof ListValue list)) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+    MooValue base = frame.operandStack.pop();
+    if (!(base instanceof ListValue list)) {
+      // Toast execute.cc OP_LIST_ADD_TAIL.
+      ErrorOps.typeMismatch(state, base.type(), world, MooValue.Type.LIST);
       return;
     }
     pushCheckedList(frame, state, world, list.append(value));
@@ -44,7 +46,8 @@ final class ListOps {
     MooValue extension = frame.operandStack.pop();
     if (!(extension instanceof ListValue appended)) {
       if (!first) frame.operandStack.pop();
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      // Toast execute.cc OP_CHECK_LIST_FOR_SPLICE.
+      ErrorOps.typeMismatch(state, extension.type(), world, MooValue.Type.LIST);
       return;
     }
     if (first) {
@@ -52,8 +55,10 @@ final class ListOps {
       frame.instructionPointer++;
       return;
     }
-    if (!(frame.operandStack.pop() instanceof ListValue list)) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+    MooValue base = frame.operandStack.pop();
+    if (!(base instanceof ListValue list)) {
+      // Toast execute.cc OP_LIST_APPEND.
+      ErrorOps.typeMismatch(state, base.type(), world, MooValue.Type.LIST);
       return;
     }
     pushCheckedList(frame, state, world, list.concatenate(appended));
@@ -99,7 +104,8 @@ final class ListOps {
       try {
         replaced = map.replace(key, value);
       } catch (IllegalArgumentException error) {
-        ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+        // Toast execute.cc OP_MAP_INSERT.
+        ErrorOps.mapKeyMismatch(state, key.type(), world);
         return;
       }
       bytes += entryBytes(key, value, world);

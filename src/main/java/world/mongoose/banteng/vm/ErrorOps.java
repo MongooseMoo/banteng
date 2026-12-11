@@ -49,6 +49,21 @@ final class ErrorOps {
   }
 
   /**
+   * Raises Toast's E_TYPE for a list or map used where a map key is wanted, listing every key
+   * type Toast accepts (execute.cc OP_MAP_INSERT, OP_PUSH_REF, OP_RANGE_REF, EOP_RANGESET).
+   */
+  static void mapKeyMismatch(VmState state, MooValue.Type actual, WorldTxn world) {
+    typeMismatch(state, actual, world,
+        MooValue.Type.STRING, MooValue.Type.INTEGER, MooValue.Type.OBJECT, MooValue.Type.ERROR,
+        MooValue.Type.FLOAT, MooValue.Type.ANONYMOUS, MooValue.Type.WAIF, MooValue.Type.BOOLEAN);
+  }
+
+  /** Toast's map-key rule: lists and maps are not keys; anonymous objects are. */
+  static boolean unhashable(MooValue value) {
+    return value instanceof ListValue || value instanceof MooValue.MapValue;
+  }
+
+  /**
    * Raises Toast's E_PROPNF/E_VERBNF with message "E: obj.name" or "E: obj:name()" and value
    * {obj, name} (execute.cc PUSH_X_NOT_FOUND). A receiver whose object slot reads as #-1, which
    * in Toast's Var union includes integer -1, gets the short "E: name" form.
@@ -245,7 +260,9 @@ final class ErrorOps {
     return new ListValue(
         List.of(
             evalFrame ? new ObjectValue(-1) : tracebackReference(frame.receiver),
-            evalFrame ? StringValue.of("") : frame.localOrDefault(8, StringValue.of("")),
+            // Toast make_stack_list (execute.cc:478) reports the activation's verb as called,
+            // ":name" for a waif verb, not the `verb` variable.
+            evalFrame ? StringValue.of("") : StringValue.of(frame.calledVerb),
             evalFrame ? new ObjectValue(-1) : new ObjectValue(frame.programmer),
             evalFrame ? new ObjectValue(-1) : tracebackReference(frame.verbLocation),
             new ObjectValue(frame.player),
