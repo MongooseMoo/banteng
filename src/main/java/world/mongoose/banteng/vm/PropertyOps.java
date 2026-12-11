@@ -32,20 +32,32 @@ final class PropertyOps {
     frame.instructionPointer++;
   }
 
+  /**
+   * Toast execute.cc OP_GET_PROP, OP_PUSH_GET_PROP and OP_PUT_PROP: the name is blamed when it is
+   * not a string, else the receiver, and the expected type is object when the blamed value is a
+   * string and string otherwise (so {@code 1.foo} reports "expected string; got integer").
+   */
+  private static void propertyTypeMismatch(
+      VmState state, MooValue name, MooValue receiver, WorldTxn world) {
+    MooValue.Type incorrect = name instanceof StringValue ? receiver.type() : name.type();
+    ErrorOps.typeMismatch(state, incorrect, world,
+        incorrect == MooValue.Type.STRING ? MooValue.Type.OBJECT : MooValue.Type.STRING);
+  }
+
   static void getProperty(Frame frame, VmState state, WorldTxn world) {
     MooValue name = frame.operandStack.pop();
     MooValue receiver = frame.operandStack.pop();
     if (!(name instanceof StringValue propertyName)) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      propertyTypeMismatch(state, name, receiver, world);
       return;
     }
     String nameText = propertyName.text();
     if (receiver instanceof WaifValue waif) {
+      // Toast waif.cc waif_get_prop: update the WAIF, answer the built-in names, then require a
+      // valid class.
+      world.syncWaif(waif);
       if (nameText.equalsIgnoreCase("class")) {
-        frame.operandStack.push(
-            world.object(waif.classObject().value()).isPresent()
-                ? waif.classObject()
-                : new ObjectValue(-1));
+        frame.operandStack.push(waif.classObject());
         frame.instructionPointer++;
         return;
       }
@@ -57,6 +69,10 @@ final class PropertyOps {
       if (nameText.equalsIgnoreCase("wizard") || nameText.equalsIgnoreCase("programmer")) {
         frame.operandStack.push(new IntegerValue(0));
         frame.instructionPointer++;
+        return;
+      }
+      if (world.object(waif.classObject().value()).isEmpty()) {
+        ErrorOps.raise(state, ErrorValue.E_INVIND, world);
         return;
       }
       WorldProperty property = world.waifProperty(waif, nameText).orElse(null);
@@ -110,7 +126,12 @@ final class PropertyOps {
       return;
     }
     if (!(receiver instanceof ObjectValue object)) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      propertyTypeMismatch(state, name, receiver, world);
+      return;
+    }
+    if (world.object(object.value()).isEmpty()) {
+      // Toast execute.cc OP_GET_PROP: an invalid object gives E_INVIND before any lookup.
+      ErrorOps.raise(state, ErrorValue.E_INVIND, world);
       return;
     }
     WorldProperty property = world.property(object.value(), nameText).orElse(null);
@@ -135,7 +156,7 @@ final class PropertyOps {
     MooValue name = frame.operandStack.pop();
     MooValue receiver = frame.operandStack.pop();
     if (!(name instanceof StringValue propertyName)) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      propertyTypeMismatch(state, name, receiver, world);
       return;
     }
     String nameText = propertyName.text();
@@ -160,7 +181,7 @@ final class PropertyOps {
       return;
     }
     if (!(receiver instanceof ObjectValue object)) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      propertyTypeMismatch(state, name, receiver, world);
       return;
     }
     WorldResult<MooValue> result =

@@ -56,6 +56,11 @@ import org.junit.jupiter.api.Test;
 final class BuiltinCatalogTest {
   private static final Set<String> REACHABLE_NAMES =
       Set.of(
+          "slice",
+          "substitute",
+          "encode_base64",
+          "decode_base64",
+          "validate_string_lines",
           "abs",
           "getenv",
           "respond_to",
@@ -74,6 +79,10 @@ final class BuiltinCatalogTest {
           "add_verb",
           "all_members",
           "ancestors",
+          "descendants",
+          "occupants",
+          "players",
+          "renumber",
           "asin",
           "asinh",
           "atan",
@@ -114,6 +123,7 @@ final class BuiltinCatalogTest {
           "encode_binary",
           "equal",
           "eval",
+          "exec",
           "exp",
           "explode",
           "file_chmod",
@@ -207,6 +217,7 @@ final class BuiltinCatalogTest {
           "reseed_random",
           "raise",
           "read",
+          "read_http",
           "recreate",
           "recycle",
           "recycled_objects",
@@ -279,10 +290,15 @@ final class BuiltinCatalogTest {
           "curl",
           "verbs",
           "waif_stats",
+          "waif_owner_count",
           "verb_args",
           "verb_cache_stats",
           "verb_code",
           "verb_info",
+          "parse_ast",
+          "verb_ast",
+          "validate_ast",
+          "unparse_ast",
           "yin");
 
 
@@ -1118,8 +1134,10 @@ final class BuiltinCatalogTest {
                   transaction,
                   2)
               ));
+      // Toast answers {}: regexpr.c turns the [ab]+ loop into an update jump because the
+      // fastmap after it (a backreference) is empty, so the loop cannot give characters back.
       assertEquals(
-          Optional.of(matchResult("abab", 1, 4, 1, 2)),
+          Optional.of(new ListValue(List.of())),
           value(invoke(
                   catalog,
                   match,
@@ -3190,6 +3208,107 @@ final class BuiltinCatalogTest {
   }
 
   @Test
+  void astBuiltinsHaveTheForkCallShapes() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    // Barn function_info: parse_ast {4}, verb_ast {-1, -1}, validate_ast {-1}, unparse_ast {4, -1, -1}.
+    assertEquals(
+        List.of(new CallShape(List.of(Set.of(ArgType.LIST)), List.of(), Optional.empty())),
+        catalog.spec("parse_ast").orElseThrow().callShapes());
+    assertEquals(
+        List.of(new CallShape(List.of(Set.of(ArgType.ANY), Set.of(ArgType.ANY)), List.of(), Optional.empty())),
+        catalog.spec("verb_ast").orElseThrow().callShapes());
+    assertEquals(
+        List.of(new CallShape(List.of(Set.of(ArgType.ANY)), List.of(), Optional.empty())),
+        catalog.spec("validate_ast").orElseThrow().callShapes());
+    assertEquals(
+        List.of(new CallShape(
+            List.of(Set.of(ArgType.LIST)), List.of(Set.of(ArgType.ANY), Set.of(ArgType.ANY)), Optional.empty())),
+        catalog.spec("unparse_ast").orElseThrow().callShapes());
+    try (WorldTxn transaction = new WorldTxn(List.of(), List.of()).begin()) {
+      ListValue empty = new ListValue(List.of());
+      for (List<Object> call : List.<List<Object>>of(
+          List.of("parse_ast", List.of()), List.of("parse_ast", List.of(empty, empty)),
+          List.of("validate_ast", List.of()), List.of("validate_ast", List.of(empty, empty)),
+          List.of("unparse_ast", List.of()),
+          List.of("unparse_ast", List.of(empty, new IntegerValue(0), new IntegerValue(0), new IntegerValue(0))))) {
+        @SuppressWarnings("unchecked")
+        List<MooValue> arguments = (List<MooValue>) call.get(1);
+        assertEquals(
+            Optional.of(ErrorValue.E_ARGS),
+            error(invoke(catalog, catalog.spec((String) call.getFirst()).orElseThrow(), arguments, transaction, 2)),
+            call.toString());
+      }
+    }
+  }
+
+  @Test
+  void verbAstIsTheTreeOfAVerbWithVerbCodesChecks() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec verbAst = catalog.spec("verb_ast").orElseThrow();
+    BuiltinSpec parseAst = catalog.spec("parse_ast").orElseThrow();
+    BuiltinSpec verbCode = catalog.spec("verb_code").orElseThrow();
+    BuiltinSpec unparseAst = catalog.spec("unparse_ast").orElseThrow();
+    WorldObject wizard =
+        new WorldObject(1, "Wizard", ObjectFlags.FLAG_WIZARD, 1, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldObject programmer =
+        new WorldObject(2, "Programmer", 0, 2, -1, -1, List.of(), List.of(), List.of(), List.of());
+    // The source set_verb_code stores for Barn's verb_ast.yaml tree_of_a_verb program.
+    String source = "if (a)\nx = `y[1] ! E_RANGE => 0';\nelseif (b)\nreturn {1, @c};\nendif\n"
+        + "fork t (0)\n$foo:bar(x);\nendfork";
+    WorldObject target =
+        new WorldObject(
+            3, "Target", 0, 2, -1, -1, List.of(), List.of(),
+            List.of(
+                new WorldVerb("test", 2, new VerbPerms(4 | 8), ArgSpec.THIS, -1, ArgSpec.THIS, source),
+                new WorldVerb("readable", 2, new VerbPerms(1 | 4 | 8), ArgSpec.THIS, -1, ArgSpec.THIS, ""),
+                new WorldVerb("hidden", 1, new VerbPerms(4 | 8), ArgSpec.THIS, -1, ArgSpec.THIS, "return 1;")),
+            List.of());
+    try (WorldTxn transaction = new WorldTxn(List.of(), List.of(wizard, programmer, target)).begin()) {
+      MooValue tree = value(invoke(catalog, verbAst, List.of(new ObjectValue(3), string("test")), transaction, 2))
+          .orElseThrow();
+      assertEquals(
+          "{[\"arms\" -> {[\"body\" -> {[\"expr\" -> [\"target\" -> [\"name\" -> \"x\", \"type\" -> \"variable\"], \"type\" -> \"assign\", \"value\" -> [\"codes\" -> {[\"type\" -> \"literal\", \"value\" -> E_RANGE]}, \"default\" -> [\"type\" -> \"literal\", \"value\" -> 0], \"expr\" -> [\"base\" -> [\"name\" -> \"y\", \"type\" -> \"variable\"], \"index\" -> [\"type\" -> \"literal\", \"value\" -> 1], \"type\" -> \"index\"], \"type\" -> \"catch\"]], \"type\" -> \"expr\"]}, \"condition\" -> [\"name\" -> \"a\", \"type\" -> \"variable\"]], [\"body\" -> {[\"type\" -> \"return\", \"value\" -> [\"items\" -> {[\"type\" -> \"literal\", \"value\" -> 1], [\"expr\" -> [\"name\" -> \"c\", \"type\" -> \"variable\"], \"type\" -> \"splice\"]}, \"type\" -> \"list\"]]}, \"condition\" -> [\"name\" -> \"b\", \"type\" -> \"variable\"]]}, \"type\" -> \"if\"], [\"body\" -> {[\"expr\" -> [\"args\" -> {[\"name\" -> \"x\", \"type\" -> \"variable\"]}, \"object\" -> [\"object\" -> [\"type\" -> \"literal\", \"value\" -> #0], \"property\" -> [\"type\" -> \"literal\", \"value\" -> \"foo\"], \"type\" -> \"prop\"], \"type\" -> \"verb_call\", \"verb\" -> [\"type\" -> \"literal\", \"value\" -> \"bar\"]], \"type\" -> \"expr\"]}, \"delay\" -> [\"type\" -> \"literal\", \"value\" -> 0], \"type\" -> \"fork\", \"var\" -> \"t\"]}",
+          tree.toLiteral());
+      MooValue code = value(invoke(catalog, verbCode, List.of(new ObjectValue(3), string("test")), transaction, 2))
+          .orElseThrow();
+      assertEquals(Optional.of(tree), value(invoke(catalog, parseAst, List.of(code), transaction, 2)));
+      assertEquals(Optional.of(code), value(invoke(catalog, unparseAst, List.of(tree), transaction, 2)));
+      assertEquals(
+          Optional.of(tree),
+          value(invoke(catalog, verbAst, List.of(new ObjectValue(3), new IntegerValue(1)), transaction, 2)));
+      assertEquals(
+          Optional.of(new ListValue(List.of())),
+          value(invoke(catalog, verbAst, List.of(new ObjectValue(3), string("readable")), transaction, 2)));
+
+      List<List<MooValue>> wrong = List.of(
+          List.of(new IntegerValue(1), string("test")),
+          List.of(new ObjectValue(3), new ListValue(List.of())),
+          List.of(new ObjectValue(-1), string("test")),
+          List.of(new ObjectValue(3), string("missing")),
+          List.of(new ObjectValue(3), new IntegerValue(5)),
+          List.of(new ObjectValue(3)),
+          List.of(new ObjectValue(3), string("test"), new IntegerValue(1)));
+      List<Optional<ErrorValue>> errors = new ArrayList<>();
+      for (List<MooValue> arguments : wrong) {
+        errors.add(error(invoke(catalog, verbAst, arguments, transaction, 2)));
+      }
+      assertEquals(
+          List.of(ErrorValue.E_TYPE, ErrorValue.E_TYPE, ErrorValue.E_INVARG, ErrorValue.E_VERBNF,
+                  ErrorValue.E_VERBNF, ErrorValue.E_ARGS, ErrorValue.E_ARGS)
+              .stream().map(Optional::of).toList(),
+          errors);
+
+      assertEquals(
+          Optional.of(ErrorValue.E_PERM),
+          error(invoke(catalog, verbAst, List.of(new ObjectValue(3), string("hidden")), transaction, 2)));
+      assertEquals(
+          "{[\"type\" -> \"return\", \"value\" -> [\"type\" -> \"literal\", \"value\" -> 1]]}",
+          value(invoke(catalog, verbAst, List.of(new ObjectValue(3), string("hidden")), transaction, 1))
+              .orElseThrow().toLiteral());
+    }
+  }
+
+  @Test
   void recycleAuthorizesOneObjectForTheExistingVmOutcome() {
     BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
     BuiltinSpec spec = catalog.spec("recycle").orElseThrow();
@@ -5131,6 +5250,296 @@ final class BuiltinCatalogTest {
   }
 
   @Test
+  void waifOwnerCountCountsOwnWaifsAndRequiresWizardForOthers() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec spec = catalog.spec("waif_owner_count").orElseThrow();
+    assertEquals(
+        List.of(new CallShape(List.of(Set.of(ArgType.OBJECT)), List.of(), Optional.empty())),
+        spec.callShapes());
+    WorldObject wizard =
+        new WorldObject(
+            1, "Wizard", ObjectFlags.FLAG_WIZARD, 1, -1, -1, List.of(), List.of(), List.of(),
+            List.of());
+    WorldObject programmer =
+        new WorldObject(2, "Programmer", 0, 2, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldObject waifClass =
+        new WorldObject(7, "Waif class", 0, 2, -1, -1, List.of(), List.of(), List.of(), List.of());
+    try (WorldTxn transaction =
+        new WorldTxn(List.of(), List.of(wizard, programmer, waifClass)).begin()) {
+      transaction.createWaif(7, 2);
+      transaction.createWaif(7, 2);
+      transaction.createWaif(7, 1);
+      assertEquals(
+          Optional.of(new IntegerValue(2)),
+          value(invoke(catalog, spec, List.of(new ObjectValue(2)), transaction, 2)));
+      assertEquals(
+          Optional.of(ErrorValue.E_PERM),
+          error(invoke(catalog, spec, List.of(new ObjectValue(1)), transaction, 2)));
+      assertEquals(
+          Optional.of(new IntegerValue(2)),
+          value(invoke(catalog, spec, List.of(new ObjectValue(2)), transaction, 1)));
+      assertEquals(
+          Optional.of(new IntegerValue(1)),
+          value(invoke(catalog, spec, List.of(new ObjectValue(1)), transaction, 1)));
+      assertEquals(
+          Optional.of(new IntegerValue(0)),
+          value(invoke(catalog, spec, List.of(new ObjectValue(99)), transaction, 1)));
+    }
+  }
+
+  @Test
+  void descendantsWalksChildrenDepthFirstVisitingEachObjectOnce() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec spec = catalog.spec("descendants").orElseThrow();
+    assertEquals(
+        List.of(new CallShape(
+            List.of(Set.of(ArgType.ANY)), List.of(Set.of(ArgType.ANY)), Optional.empty())),
+        spec.callShapes());
+    WorldObject programmer =
+        new WorldObject(1, "programmer", 0, 1, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldObject root =
+        new WorldObject(
+            2, "root", 0, 1, -1, List.of(), List.of(), List.of(3L, 4L), List.of(), List.of());
+    WorldObject left =
+        new WorldObject(
+            3, "left", 0, 1, -1, List.of(2L), List.of(), List.of(5L), List.of(), List.of());
+    WorldObject right =
+        new WorldObject(
+            4, "right", 0, 1, -1, List.of(2L), List.of(), List.of(5L), List.of(), List.of());
+    WorldObject diamond =
+        new WorldObject(
+            5, "diamond", 0, 1, -1, List.of(3L, 4L), List.of(), List.of(), List.of(), List.of());
+    try (WorldTxn transaction =
+        new WorldTxn(List.of(), List.of(programmer, root, left, right, diamond)).begin()) {
+      assertEquals(
+          Optional.of(objects(3, 5, 4)),
+          value(invoke(catalog, spec, List.of(new ObjectValue(2)), transaction, 1)));
+      assertEquals(
+          Optional.of(objects(2, 3, 5, 4)),
+          value(invoke(
+              catalog, spec, List.of(new ObjectValue(2), new IntegerValue(1)), transaction, 1)));
+      assertEquals(
+          Optional.of(objects()),
+          value(invoke(catalog, spec, List.of(new ObjectValue(5)), transaction, 1)));
+      assertEquals(
+          Optional.of(objects(5)),
+          value(invoke(
+              catalog, spec, List.of(new ObjectValue(5), new IntegerValue(1)), transaction, 1)));
+      assertEquals(
+          Optional.of(ErrorValue.E_TYPE),
+          error(invoke(catalog, spec, List.of(new IntegerValue(2)), transaction, 1)));
+      assertEquals(
+          Optional.of(ErrorValue.E_INVARG),
+          error(invoke(catalog, spec, List.of(new ObjectValue(99)), transaction, 1)));
+      AnonymousObjectValue anonymous = transaction.createAnonymousObject(List.of(2L), 1);
+      assertEquals(
+          Optional.of(objects(3, 5, 4)),
+          value(invoke(catalog, spec, List.of(new ObjectValue(2)), transaction, 1)));
+      assertEquals(
+          Optional.of(new ListValue(List.of(anonymous))),
+          value(invoke(
+              catalog, spec, List.of(anonymous, new IntegerValue(1)), transaction, 1)));
+    }
+  }
+
+  @Test
+  void occupantsFiltersByParentPlayerFlagAndInverseMatch() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec spec = catalog.spec("occupants").orElseThrow();
+    assertEquals(
+        List.of(new CallShape(
+            List.of(Set.of(ArgType.LIST)),
+            List.of(Set.of(ArgType.ANY), Set.of(ArgType.FLAG), Set.of(ArgType.FLAG)),
+            Optional.empty())),
+        spec.callShapes());
+    WorldObject programmer =
+        new WorldObject(1, "programmer", 0, 1, -1, -1, List.of(), List.of(), List.of(), List.of());
+    WorldObject parent =
+        new WorldObject(
+            2, "parent", 0, 1, -1, List.of(), List.of(), List.of(3L, 4L), List.of(), List.of());
+    WorldObject playerChild =
+        new WorldObject(
+            3, "player child", ObjectFlags.FLAG_USER, 1, -1, List.of(2L), List.of(), List.of(),
+            List.of(), List.of());
+    WorldObject plainChild =
+        new WorldObject(
+            4, "plain child", 0, 1, -1, List.of(2L), List.of(), List.of(), List.of(), List.of());
+    WorldObject otherPlayer =
+        new WorldObject(
+            5, "other player", ObjectFlags.FLAG_USER, 1, -1, List.of(), List.of(), List.of(),
+            List.of(), List.of());
+    try (WorldTxn transaction =
+        new WorldTxn(
+            List.of(3L, 5L),
+            List.of(programmer, parent, playerChild, plainChild, otherPlayer)).begin()) {
+      ListValue candidates = objects(3, 4, 5);
+      assertEquals(
+          Optional.of(objects(3, 5)),
+          value(invoke(catalog, spec, List.of(candidates), transaction, 1)));
+      assertEquals(
+          Optional.of(objects(3, 4)),
+          value(invoke(catalog, spec, List.of(candidates, new ObjectValue(2)), transaction, 1)));
+      assertEquals(
+          Optional.of(objects(3)),
+          value(invoke(
+              catalog,
+              spec,
+              List.of(candidates, new ObjectValue(2), new IntegerValue(1)),
+              transaction,
+              1)));
+      assertEquals(
+          Optional.of(objects(5)),
+          value(invoke(
+              catalog,
+              spec,
+              List.of(candidates, new ObjectValue(2), new IntegerValue(0), new IntegerValue(1)),
+              transaction,
+              1)));
+      assertEquals(
+          Optional.of(objects(5)),
+          value(invoke(
+              catalog,
+              spec,
+              List.of(candidates, objects(2), new IntegerValue(1), new IntegerValue(1)),
+              transaction,
+              1)));
+      assertEquals(
+          Optional.of(ErrorValue.E_TYPE),
+          error(invoke(
+              catalog, spec, List.of(objects(99), new IntegerValue(1)), transaction, 1)));
+      assertEquals(
+          Optional.of(ErrorValue.E_INVARG),
+          error(invoke(
+              catalog, spec, List.of(objects(3, 99), new ObjectValue(2)), transaction, 1)));
+      assertEquals(
+          Optional.of(ErrorValue.E_INVARG),
+          error(invoke(
+              catalog,
+              spec,
+              List.of(new ListValue(List.of(new IntegerValue(3))), new ObjectValue(2)),
+              transaction,
+              1)));
+    }
+  }
+
+  @Test
+  void playersReturnsThePlayerListInPersistedOrder() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec spec = catalog.spec("players").orElseThrow();
+    assertEquals(
+        List.of(new CallShape(List.of(), List.of(), Optional.empty())), spec.callShapes());
+    WorldObject first =
+        new WorldObject(
+            3, "first", ObjectFlags.FLAG_USER, 3, -1, -1, List.of(), List.of(), List.of(),
+            List.of());
+    WorldObject second =
+        new WorldObject(
+            5, "second", ObjectFlags.FLAG_USER, 5, -1, -1, List.of(), List.of(), List.of(),
+            List.of());
+    try (WorldTxn transaction = new WorldTxn(List.of(5L, 3L), List.of(first, second)).begin()) {
+      assertEquals(
+          Optional.of(objects(5, 3)), value(invoke(catalog, spec, List.of(), transaction, 3)));
+    }
+  }
+
+  @Test
+  void renumberMovesObjectToLowestFreeNumberAndRewritesReferences() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec spec = catalog.spec("renumber").orElseThrow();
+    assertEquals(
+        List.of(new CallShape(List.of(Set.of(ArgType.OBJECT)), List.of(), Optional.empty())),
+        spec.callShapes());
+    WorldObject room =
+        new WorldObject(0, "room", 0, 1, -1, List.of(), List.of(4L), List.of(), List.of(),
+            List.of());
+    WorldObject wizard =
+        new WorldObject(
+            1, "wizard", ObjectFlags.FLAG_WIZARD | ObjectFlags.FLAG_USER, 1, -1, List.of(),
+            List.of(), List.of(), List.of(), List.of());
+    // #2 is free; #3 is owned by #2, so Toast resets its owner to #-1.
+    WorldObject parent =
+        new WorldObject(
+            3, "parent", ObjectFlags.FLAG_FERTILE, 2, -1, List.of(), List.of(), List.of(4L),
+            List.of(), List.of());
+    WorldObject target =
+        new WorldObject(
+            4,
+            "target",
+            ObjectFlags.FLAG_USER,
+            4,
+            0,
+            List.of(3L),
+            List.of(5L),
+            List.of(6L),
+            List.of(new WorldVerb(
+                "probe", 4, new VerbPerms(4), ArgSpec.NONE, -1, ArgSpec.NONE, "return 1;")),
+            List.of(new WorldProperty(
+                "marker", new IntegerValue(1), 4, new PropertyPerms(0), false, true)));
+    WorldObject content =
+        new WorldObject(5, "content", 0, 4, 4, List.of(), List.of(), List.of(), List.of(),
+            List.of());
+    WorldObject child =
+        new WorldObject(
+            6, "child", 0, 1, -1, List.of(4L), List.of(), List.of(), List.of(), List.of());
+    WorldObject programmer =
+        new WorldObject(7, "programmer", ObjectFlags.FLAG_PROGRAMMER, 7, -1, List.of(),
+            List.of(), List.of(), List.of(), List.of());
+    WorldTxn root =
+        new WorldTxn(
+            List.of(1L, 4L),
+            List.of(room, wizard, parent, target, content, child, programmer));
+    AnonymousObjectValue anonymous;
+    try (WorldTxn setup = root.begin()) {
+      anonymous = setup.createAnonymousObject(List.of(4L), 4);
+      assertTrue(setup.commit().isCommitted());
+    }
+    try (WorldTxn transaction = root.begin()) {
+      assertEquals(
+          Optional.of(ErrorValue.E_INVARG),
+          error(invoke(catalog, spec, List.of(new ObjectValue(99)), transaction, 7)));
+      assertEquals(
+          Optional.of(ErrorValue.E_PERM),
+          error(invoke(catalog, spec, List.of(new ObjectValue(4)), transaction, 7)));
+      assertEquals(
+          Optional.of(new ObjectValue(2)),
+          value(invoke(catalog, spec, List.of(new ObjectValue(4)), transaction, 1)));
+      assertTrue(transaction.object(4).isEmpty());
+      WorldObject moved = transaction.object(2).orElseThrow();
+      assertEquals(2, moved.id());
+      assertEquals(2, moved.owner());
+      assertEquals(0, moved.location());
+      assertEquals(List.of(3L), moved.parents());
+      assertEquals(List.of(5L), moved.contents());
+      assertEquals(List.of(6L), moved.children());
+      assertEquals(2, moved.verbs().getFirst().owner());
+      assertEquals(2, moved.properties().getFirst().owner());
+      assertEquals(List.of(2L), transaction.object(0).orElseThrow().contents());
+      assertEquals(List.of(2L), transaction.object(3).orElseThrow().children());
+      assertEquals(-1, transaction.object(3).orElseThrow().owner());
+      assertEquals(2, transaction.object(5).orElseThrow().location());
+      assertEquals(2, transaction.object(5).orElseThrow().owner());
+      assertEquals(List.of(2L), transaction.object(6).orElseThrow().parents());
+      assertEquals(List.of(1L, 2L), transaction.players());
+      assertEquals(List.of(2L), transaction.anonymousObject(anonymous).orElseThrow().parents());
+      assertEquals(2, transaction.anonymousObject(anonymous).orElseThrow().owner());
+      // No free number below #2 remains, so renumbering again keeps the number.
+      assertEquals(
+          Optional.of(new ObjectValue(2)),
+          value(invoke(catalog, spec, List.of(new ObjectValue(2)), transaction, 1)));
+      assertTrue(transaction.commit().isCommitted());
+    }
+    assertEquals(List.of(1L, 2L), root.snapshot().players());
+  }
+
+  private static ListValue objects(long... ids) {
+    List<MooValue> values = new ArrayList<>();
+    for (long id : ids) {
+      values.add(new ObjectValue(id));
+    }
+    return new ListValue(values);
+  }
+
+  @Test
   void nextRecycledObjectScansInclusivelyBelowToastLastObjectBoundary() {
     BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
     BuiltinSpec spec = catalog.spec("next_recycled_object").orElseThrow();
@@ -5165,7 +5574,7 @@ final class BuiltinCatalogTest {
               )
               .orElseThrow());
       assertEquals(
-          new IntegerValue(0),
+          new ObjectValue(5),
           value(invoke(catalog, spec, List.of(new ObjectValue(5)), transaction, 2)
               )
               .orElseThrow());
@@ -5634,6 +6043,112 @@ final class BuiltinCatalogTest {
             value(invoke(catalog, catalog.spec("usage").orElseThrow(),
                 List.of(), transaction, 1)).orElseThrow());
       }
+    }
+  }
+
+  @Test
+  void sliceExtractsCallerColumnsStringsAndMapFields() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec spec = catalog.spec("slice").orElseThrow();
+    try (WorldTxn transaction = world().begin()) {
+      ListValue rows = new ListValue(List.of(
+          new ListValue(List.of(new ObjectValue(1), string("verb"))), string("ab")));
+      assertEquals(Optional.of(new ListValue(List.of(new ObjectValue(1), string("a")))),
+          value(invoke(catalog, spec, List.of(rows), transaction, 1)));
+      assertEquals(Optional.of(new ListValue(List.of(
+          new ListValue(List.of(string("verb"), new ObjectValue(1))),
+          new ListValue(List.of(string("b"), string("a")))))),
+          value(invoke(catalog, spec, List.of(rows,
+              new ListValue(List.of(new IntegerValue(2), new IntegerValue(1)))), transaction, 1)));
+      ListValue maps = new ListValue(List.of(new MapValue(Map.of(string("KEY"), new IntegerValue(9))),
+          new MapValue(Map.of())));
+      assertEquals(Optional.of(new ListValue(List.of(new IntegerValue(9)))),
+          value(invoke(catalog, spec, List.of(maps, string("key")), transaction, 1)));
+      assertEquals(Optional.of(new ListValue(List.of(new IntegerValue(9), ErrorValue.E_NONE))),
+          value(invoke(catalog, spec, List.of(maps, string("key"), ErrorValue.E_NONE), transaction, 1)));
+      assertEquals(Optional.of(ErrorValue.E_RANGE),
+          error(invoke(catalog, spec, List.of(rows, new IntegerValue(0)), transaction, 1)));
+      assertEquals(Optional.of(ErrorValue.E_RANGE),
+          error(invoke(catalog, spec, List.of(rows, new IntegerValue(3)), transaction, 1)));
+      assertEquals(Optional.of(ErrorValue.E_INVARG),
+          error(invoke(catalog, spec, List.of(rows, string("key")), transaction, 1)));
+    }
+  }
+
+  @Test
+  void substituteExpandsMatchDataAndRejectsMalformedSubs() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec spec = catalog.spec("substitute").orElseThrow();
+    try (WorldTxn transaction = world().begin()) {
+      ListValue match = matchResult("hello world", 1, 11, 1, 5, 7, 11);
+      assertString("world hello [hello world] 100% []",
+          invoke(catalog, spec, List.of(string("%2 %1 [%0] 100%% [%3]"), match), transaction, 1));
+      assertEquals(Optional.of(ErrorValue.E_INVARG),
+          error(invoke(catalog, spec, List.of(string("%a"), match), transaction, 1)));
+      assertEquals(Optional.of(ErrorValue.E_INVARG),
+          error(invoke(catalog, spec, List.of(string("x%"), match), transaction, 1)));
+      assertEquals(Optional.of(ErrorValue.E_INVARG),
+          error(invoke(catalog, spec, List.of(string("x"), new ListValue(List.of())), transaction, 1)));
+      assertEquals(Optional.of(ErrorValue.E_INVARG),
+          error(invoke(catalog, spec, List.of(string("%1"), matchResult("abc", 1, 9)), transaction, 1)));
+      assertEquals(Optional.of(ErrorValue.E_INVARG),
+          error(invoke(catalog, spec, List.of(string("%1"), matchResult("abc", 1, 3, 2, 0)), transaction, 1)));
+    }
+  }
+
+  @Test
+  void base64MatchesToastAlphabetsPaddingAndErrors() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec encode = catalog.spec("encode_base64").orElseThrow();
+    BuiltinSpec decode = catalog.spec("decode_base64").orElseThrow();
+    IntegerValue safe = new IntegerValue(1);
+    try (WorldTxn transaction = world().begin()) {
+      assertString("YQ==", invoke(catalog, encode, List.of(string("a")), transaction, 1));
+      assertString("YQ", invoke(catalog, encode, List.of(string("a"), safe), transaction, 1));
+      assertString("+w==", invoke(catalog, encode, List.of(string("~FB")), transaction, 1));
+      assertString("-w", invoke(catalog, encode, List.of(string("~FB"), safe), transaction, 1));
+      assertEquals(
+          Optional.of(new ListValue(List.of(
+              string("Invalid binary string"), string("~00~#!~00"), new ListValue(List.of())))),
+          errorDetails(invoke(catalog, encode, List.of(string("~00~#!~00")), transaction, 1)));
+
+      assertString("a", invoke(catalog, decode, List.of(string("YQ==")), transaction, 1));
+      assertString("~FF", invoke(catalog, decode, List.of(string("/w==")), transaction, 1));
+      assertString("~FF", invoke(catalog, decode, List.of(string("_w"), safe), transaction, 1));
+      assertString("test", invoke(catalog, decode, List.of(string("dGVzdA"), safe), transaction, 1));
+      assertString("abc", invoke(catalog, decode, List.of(string("YWJjZ"), safe), transaction, 1));
+      assertString("abce", invoke(catalog, decode, List.of(string("YWJjZ="), safe), transaction, 1));
+      for (String[] failure : List.of(
+          new String[] {"@@@@", "Invalid character in encoded data"},
+          new String[] {"dGV=zdA=", "Pad character in encoded data"},
+          new String[] {"dGVzd===", "Too many pad characters"},
+          new String[] {"dGVzdA", "Invalid length"})) {
+        assertEquals(
+            Optional.of(new ListValue(List.of(
+                string(failure[1]), string(failure[0]), new ListValue(List.of())))),
+            errorDetails(invoke(catalog, decode, List.of(string(failure[0])), transaction, 1)));
+      }
+    }
+  }
+
+  @Test
+  void validateStringLinesRejectsNonStringsAndLineBreaksInRowOrder() {
+    BuiltinCatalog catalog = new BuiltinCatalog(BuiltinHosts.builder().build());
+    BuiltinSpec spec = catalog.spec("validate_string_lines").orElseThrow();
+    try (WorldTxn transaction = world().begin()) {
+      assertEquals(Optional.of(new IntegerValue(1)),
+          value(invoke(catalog, spec, List.of(new ListValue(List.of())), transaction, 1)));
+      assertEquals(Optional.of(new IntegerValue(1)),
+          value(invoke(catalog, spec, List.of(new ListValue(List.of(string("a"), string("")))),
+              transaction, 1)));
+      assertEquals(Optional.of(ErrorValue.E_INVARG),
+          error(invoke(catalog, spec, List.of(new ListValue(List.of(string("a\rb"), new IntegerValue(1)))),
+              transaction, 1)));
+      assertEquals(Optional.of(ErrorValue.E_INVARG),
+          error(invoke(catalog, spec, List.of(new ListValue(List.of(string("a\nb")))), transaction, 1)));
+      assertEquals(Optional.of(ErrorValue.E_TYPE),
+          error(invoke(catalog, spec, List.of(new ListValue(List.of(new IntegerValue(1), string("a\nb")))),
+              transaction, 1)));
     }
   }
 

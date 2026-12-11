@@ -2,7 +2,9 @@ package world.mongoose.banteng.world;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import org.jspecify.annotations.Nullable;
@@ -12,7 +14,7 @@ final class VerbCache {
   static final int TABLE_SIZE = 7_507;
   private static final int HISTOGRAM_MAX_DEPTH = 16;
 
-  private Entry @Nullable [] table;
+  private @Nullable Entry @Nullable [] table;
   private long hits;
   private long negativeHits;
   private long misses;
@@ -52,6 +54,100 @@ final class VerbCache {
     }
     generation++;
     table = new Entry[TABLE_SIZE];
+  }
+
+  /** Drops the entries keyed by removed anonymous objects; no other entry reads them. */
+  void forget(Set<AnonymousObjectValue> removed) {
+    if (table == null || removed.isEmpty()) {
+      return;
+    }
+    for (int bucket = 0; bucket < table.length; bucket++) {
+      @Nullable Entry chain = null;
+      boolean changed = false;
+      List<Entry> kept = new ArrayList<>();
+      for (Entry entry = table[bucket]; entry != null; entry = entry.next) {
+        if (entry.receiver instanceof AnonymousObjectValue anonymous && removed.contains(anonymous)) {
+          changed = true;
+        } else {
+          kept.add(entry);
+        }
+      }
+      if (changed) {
+        for (int index = kept.size() - 1; index >= 0; index--) {
+          Entry entry = kept.get(index);
+          chain = new Entry(entry.hash, entry.receiver, entry.verbName, entry.resolution, chain);
+        }
+        table[bucket] = chain;
+      }
+    }
+  }
+
+  /**
+   * Follows renumbered objects. Toast keys entries by the Object pointer, which
+   * db_renumber_object keeps, so renumbering neither clears nor misses the cache; here the keys
+   * and recorded reads move from each old number to its new number.
+   */
+  void renumber(Map<Long, Long> renumbered) {
+    if (table == null || renumbered.isEmpty()) {
+      return;
+    }
+    List<Entry> moved = new ArrayList<>();
+    for (int bucket = 0; bucket < table.length; bucket++) {
+      List<Entry> kept = new ArrayList<>();
+      boolean changed = false;
+      for (Entry entry = table[bucket]; entry != null; entry = entry.next) {
+        if (refersTo(entry, renumbered)) {
+          moved.add(entry);
+          changed = true;
+        } else {
+          kept.add(entry);
+        }
+      }
+      if (changed) {
+        @Nullable Entry chain = null;
+        for (int index = kept.size() - 1; index >= 0; index--) {
+          Entry entry = kept.get(index);
+          chain = new Entry(entry.hash, entry.receiver, entry.verbName, entry.resolution, chain);
+        }
+        table[bucket] = chain;
+      }
+    }
+    for (Entry entry : moved) {
+      Object receiver = renumberedIdentity(entry.receiver, renumbered);
+      int hash = stringHash(entry.verbName) ^ ~receiverHash(receiver);
+      int bucket = Integer.remainderUnsigned(hash, table.length);
+      Resolution resolution = entry.resolution;
+      List<Long> reads = new ArrayList<>(resolution.permanentReads().size());
+      for (long read : resolution.permanentReads()) {
+        reads.add(renumbered.getOrDefault(read, read));
+      }
+      Object location = resolution.location();
+      table[bucket] =
+          new Entry(
+              hash,
+              receiver,
+              entry.verbName,
+              new Resolution(
+                  location == null ? null : renumberedIdentity(location, renumbered),
+                  resolution.verbIndex(),
+                  reads,
+                  resolution.anonymousReads()),
+              table[bucket]);
+    }
+  }
+
+  private static boolean refersTo(Entry entry, Map<Long, Long> renumbered) {
+    if (entry.receiver instanceof Long receiver && renumbered.containsKey(receiver)) {
+      return true;
+    }
+    if (entry.resolution.location() instanceof Long location && renumbered.containsKey(location)) {
+      return true;
+    }
+    return entry.resolution.permanentReads().stream().anyMatch(renumbered::containsKey);
+  }
+
+  private static Object renumberedIdentity(Object identity, Map<Long, Long> renumbered) {
+    return identity instanceof Long objectId ? renumbered.getOrDefault(objectId, objectId) : identity;
   }
 
   WorldTxn.VerbCacheStats stats() {
@@ -113,10 +209,14 @@ final class VerbCache {
     private final Object receiver;
     private final String verbName;
     private final Resolution resolution;
-    private final Entry next;
+    private final @Nullable Entry next;
 
     private Entry(
-        int hash, Object receiver, String verbName, Resolution resolution, Entry next) {
+        int hash,
+        Object receiver,
+        String verbName,
+        Resolution resolution,
+        @Nullable Entry next) {
       this.hash = hash;
       this.receiver = receiver;
       this.verbName = verbName;

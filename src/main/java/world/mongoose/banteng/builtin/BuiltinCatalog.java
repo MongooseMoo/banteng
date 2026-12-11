@@ -15,6 +15,7 @@ import java.util.Set;
 import world.mongoose.banteng.builtin.family.ConversionBuiltins;
 import world.mongoose.banteng.builtin.family.ConnectionBuiltins;
 
+import world.mongoose.banteng.builtin.family.AstBuiltins;
 import world.mongoose.banteng.builtin.family.BinaryBuiltins;
 import world.mongoose.banteng.builtin.family.HostBuiltins;
 import world.mongoose.banteng.builtin.family.CryptoBuiltins;
@@ -117,6 +118,7 @@ public final class BuiltinCatalog {
     VerbBuiltins.registerDisassemble(entries);
     HostBuiltins.registerTransferAndText(entries);
     BinaryBuiltins.registerEncodeAndChr(entries);
+    BinaryBuiltins.registerBase64(entries);
     PropertyBuiltins.register(entries);
     VerbBuiltins.registerDefinitionEdits(entries);
     ObjectBuiltins.registerLifecycleAndTopology(entries);
@@ -134,12 +136,14 @@ public final class BuiltinCatalog {
     ConversionBuiltins.registerTypeOf(entries);
     ServerBuiltins.registerVersionAndFunctions(entries, this);
     fileIo.register(entries);
+    HostBuiltins.registerExec(entries);
     RegexBuiltins.registerPcre(entries);
     sqlite.register(entries);
     ServerBuiltins.registerDiagnostics(entries, this, hosts.serverLog());
     ObjectBuiltins.registerResetMaximum(entries);
     TaskBuiltins.registerGroup5(entries, this);
     ServerBuiltins.registerShutdownAndDatabase(entries);
+    AstBuiltins.register(entries, this);
     return List.copyOf(entries);
   }
 

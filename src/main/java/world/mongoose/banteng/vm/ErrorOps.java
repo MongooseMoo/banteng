@@ -38,14 +38,29 @@ final class ErrorOps {
       if (index > 0) {
         message.append(index == expected.length - 1 ? " or " : ", ");
       }
-      message.append(typeName(expected[index]));
+      message.append(expected[index].toastName());
       codes.add(new IntegerValue(expected[index].runtimeCode()));
     }
-    message.append("; got ").append(typeName(actual)).append(')');
+    message.append("; got ").append(actual.toastName()).append(')');
     raise(state, ErrorValue.E_TYPE,
         new ListValue(List.of(StringValue.of(message.toString()),
             new ListValue(List.of(new ListValue(codes), new IntegerValue(actual.code()))))),
         world);
+  }
+
+  /**
+   * Raises Toast's E_TYPE for a list or map used where a map key is wanted, listing every key
+   * type Toast accepts (execute.cc OP_MAP_INSERT, OP_PUSH_REF, OP_RANGE_REF, EOP_RANGESET).
+   */
+  static void mapKeyMismatch(VmState state, MooValue.Type actual, WorldTxn world) {
+    typeMismatch(state, actual, world,
+        MooValue.Type.STRING, MooValue.Type.INTEGER, MooValue.Type.OBJECT, MooValue.Type.ERROR,
+        MooValue.Type.FLOAT, MooValue.Type.ANONYMOUS, MooValue.Type.WAIF, MooValue.Type.BOOLEAN);
+  }
+
+  /** Toast's map-key rule: lists and maps are not keys; anonymous objects are. */
+  static boolean unhashable(MooValue value) {
+    return value instanceof ListValue || value instanceof MooValue.MapValue;
   }
 
   /**
@@ -74,14 +89,6 @@ final class ErrorOps {
         world, advanceInstruction);
   }
 
-  /** Toast's parse_type names (unparse.cc). */
-  private static String typeName(MooValue.Type type) {
-    return switch (type) {
-      case ANONYMOUS -> "anonymous object";
-      case BOOLEAN -> "bool";
-      default -> type.name().toLowerCase(java.util.Locale.ROOT);
-    };
-  }
 
   static boolean propagateWorldFailure(WorldResult<?> result, VmState state, WorldTxn world) {
     if (result instanceof WorldResult.Failed<?> failed) {
@@ -253,7 +260,9 @@ final class ErrorOps {
     return new ListValue(
         List.of(
             evalFrame ? new ObjectValue(-1) : tracebackReference(frame.receiver),
-            evalFrame ? StringValue.of("") : frame.localOrDefault(8, StringValue.of("")),
+            // Toast make_stack_list (execute.cc:478) reports the activation's verb as called,
+            // ":name" for a waif verb, not the `verb` variable.
+            evalFrame ? StringValue.of("") : StringValue.of(frame.calledVerb),
             evalFrame ? new ObjectValue(-1) : new ObjectValue(frame.programmer),
             evalFrame ? new ObjectValue(-1) : tracebackReference(frame.verbLocation),
             new ObjectValue(frame.player),

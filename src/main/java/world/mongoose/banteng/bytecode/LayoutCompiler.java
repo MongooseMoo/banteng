@@ -438,9 +438,11 @@ public final class LayoutCompiler {
     collectSymbols(program.statements());
   }
 
-  record Variables(List<String> names, List<String> spellings) {}
+  /** A program's v17 variable table: lower-case names and their recorded spellings. */
+  public record Variables(List<String> names, List<String> spellings) {}
 
-  static Variables variables(Ast.Program program) {
+  /** Returns the program's variable table, builtin variables first, in Toast's slot order. */
+  public static Variables variables(Ast.Program program) {
     LayoutCompiler layout = new LayoutCompiler(program);
     return new Variables(List.copyOf(layout.symbols.keySet()), List.copyOf(layout.symbolSpellings));
   }
@@ -554,18 +556,20 @@ public final class LayoutCompiler {
       collectSymbols(conditional.elseBody());
       return;
     }
+    // Toast parser.y registers a statement's loop, fork and except variable in the rule's
+    // final action, after its expressions and body (find_id calls at :154-:231 and :348).
     if (statement instanceof Ast.While loop) {
-      loop.loopVariable().ifPresent(this::register);
       collectExpressionSymbols(loop.condition());
       collectSymbols(loop.body());
+      loop.loopVariable().ifPresent(this::register);
       return;
     }
     if (statement instanceof Ast.For loop) {
-      register(loop.variable());
-      loop.indexVariable().ifPresent(this::register);
       collectExpressionSymbols(loop.iterable());
       loop.rangeEnd().ifPresent(this::collectExpressionSymbols);
       collectSymbols(loop.body());
+      register(loop.variable());
+      loop.indexVariable().ifPresent(this::register);
       return;
     }
     if (statement instanceof Ast.Break broken) {
@@ -577,17 +581,17 @@ public final class LayoutCompiler {
       return;
     }
     if (statement instanceof Ast.Fork fork) {
-      fork.taskIdVariable().ifPresent(this::register);
       collectExpressionSymbols(fork.delay());
       collectSymbols(fork.body());
+      fork.taskIdVariable().ifPresent(this::register);
       return;
     }
     if (statement instanceof Ast.Try guarded) {
       collectSymbols(guarded.body());
       for (Ast.ExceptClause clause : guarded.exceptClauses()) {
-        clause.variable().ifPresent(this::register);
         collectErrorSymbols(clause.errors());
         collectSymbols(clause.body());
+        clause.variable().ifPresent(this::register);
       }
       guarded.finallyClause().ifPresent(clause -> collectSymbols(clause.body()));
       return;
@@ -622,8 +626,7 @@ public final class LayoutCompiler {
       return;
     }
     if (expression instanceof Ast.ScatterElement scatter) {
-      register(scatter.name());
-      scatter.defaultValue().ifPresent(this::collectExpressionSymbols);
+      collectScatterElementSymbols(scatter);
       return;
     }
     if (expression instanceof Ast.Call call) {
@@ -707,11 +710,14 @@ public final class LayoutCompiler {
       return;
     }
     if (target instanceof Ast.ScatterTarget scatter) {
-      for (Ast.ScatterElement element : scatter.elements()) {
-        register(element.name());
-        element.defaultValue().ifPresent(this::collectExpressionSymbols);
-      }
+      scatter.elements().forEach(this::collectScatterElementSymbols);
     }
+  }
+
+  /** Toast parser.y scatter_item: an optional target is registered after its default (:777). */
+  private void collectScatterElementSymbols(Ast.ScatterElement element) {
+    element.defaultValue().ifPresent(this::collectExpressionSymbols);
+    register(element.name());
   }
 
   private void emitStatements(

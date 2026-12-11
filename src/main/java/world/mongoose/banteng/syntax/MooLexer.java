@@ -254,13 +254,14 @@ final class MooLexer {
       }
       decoded.append(advance());
     }
+    // Toast parser.y yylex: at a newline or EOF it reports "Missing quote" and still returns
+    // the string token, so the parser goes on to the next token.
     if (kind == TokenKind.STRING) {
       if (atEnd()) {
-        throw error(tokenLine, tokenColumn, "unterminated string literal");
+        kind = TokenKind.UNCLOSED_STRING;
+      } else {
+        advance();
       }
-      advance();
-    } else if (atEnd()) {
-      throw error(tokenLine, tokenColumn, "unterminated string literal");
     }
     return new Token(
         kind,

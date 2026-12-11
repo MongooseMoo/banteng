@@ -182,7 +182,10 @@ final class DbScanner implements Closeable {
       name.append(input.text(input.position, end));
       if (end < input.limit) {
         input.position = end + 1;
-        return name.toString();
+        // Toast db_file.cc reads the database with string interning on (str_intern, db_io.cc:146):
+        // equal names, and the literals of programs compiled at load, share one string, which WAIF
+        // propdefs compare by identity.
+        return name.toString().intern();
       }
       if (!input.fill()) throw malformed("unexpected end of file while reading property name");
     }

@@ -21,6 +21,10 @@ public final class TaskSegmentEvent extends Event {
   @Label("Publication Ticket")
   public long ticket;
 
+  @Label("Resumed Verbs")
+  @Description("Outermost and innermost frame verbs of a resumed VM segment; empty for other entries")
+  public String verbs = "";
+
   @Name("queueDelay")
   @Label("Queue Delay")
   @Timespan

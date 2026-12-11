@@ -1,5 +1,9 @@
 package world.mongoose.banteng.builtin.family;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -54,6 +58,10 @@ public final class ObjectBuiltins {
         registrar.builtin("parent", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> parent(call.arguments(), call.world()));
         registrar.builtin("parents", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> parents(call.arguments(), call.world()));
         registrar.builtin("ancestors", List.of(new CallShape(List.of(ANY), List.of(ANY), Optional.empty()))).implementation(call -> ancestors(call.arguments(), call.world()));
+        registrar.builtin("descendants", List.of(new CallShape(List.of(ANY), List.of(ANY), Optional.empty()))).implementation(call -> descendants(call.arguments(), call.world()));
+        registrar.builtin("players", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).implementation(call -> BuiltinResult.value(objectList(call.world().players())));
+        registrar.builtin("occupants", List.of(new CallShape(List.of(Set.of(ArgType.LIST)), List.of(ANY, Set.of(ArgType.FLAG), Set.of(ArgType.FLAG)), Optional.empty()))).implementation(call -> occupants(call.arguments(), call.world()));
+        registrar.builtin("renumber", List.of(new CallShape(List.of(OBJECT), List.of(), Optional.empty()))).implementation(call -> renumber(call.arguments(), call.world(), call.programmer()));
         registrar.builtin("isa", List.of(new CallShape(List.of(ANY, ANY), List.of(Set.of(ArgType.FLAG)), Optional.empty()))).implementation(call -> isa(call.arguments(), call.world()));
         registrar.builtin("children", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> children(call.arguments(), call.world()));
         registrar.builtin("chparent", List.of(new CallShape(List.of(ANY, OBJECT), List.of(), Optional.empty()))).implementation(call -> changeParents(call.arguments(), call.world(), call.programmer()));
@@ -86,6 +94,7 @@ public final class ObjectBuiltins {
             return BuiltinResult.value(call.world().createWaif(classObject.value(), call.programmer()));
         });
         registrar.builtin("waif_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).implementation(call -> waifStats(call.world()));
+        registrar.builtin("waif_owner_count", List.of(new CallShape(List.of(OBJECT), List.of(), Optional.empty()))).implementation(call -> waifOwnerCount(call.arguments(), call.world(), call.programmer()));
     }
 
     public static void registerResetMaximum(List<BuiltinSpec> entries) {
@@ -272,7 +281,130 @@ public final class ObjectBuiltins {
             }
             return BuiltinResult.value(new ListValue(result));
         }
+        if (value instanceof WaifValue) {
+            // Toast objects.cc bf_ancestors: a waif passes is_object() and fails is_valid().
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
         return BuiltinResult.error(ErrorValue.E_TYPE);
+    }
+
+    /** Toast objects.cc bf_descendants and db_objects.cc DEFUNC(descendants, children). */
+    private static BuiltinResult descendants(List<MooValue> arguments, WorldTxn world) {
+        MooValue value = arguments.getFirst();
+        boolean full = arguments.size() > 1 && arguments.get(1).isTruthy();
+        if (value instanceof AnonymousObjectValue anonymous) {
+            if (world.anonymousObject(anonymous).isEmpty()) {
+                return BuiltinResult.error(ErrorValue.E_INVARG);
+            }
+            return BuiltinResult.value(new ListValue(full ? List.of(anonymous) : List.of()));
+        }
+        if (value instanceof WaifValue) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        if (!(value instanceof ObjectValue object)) {
+            return BuiltinResult.error(ErrorValue.E_TYPE);
+        }
+        WorldObject root = world.object(object.value()).orElse(null);
+        if (root == null) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        List<MooValue> result = new ArrayList<>();
+        if (full) {
+            result.add(object);
+        }
+        // Depth-first preorder over children lists, each object once.
+        Set<Long> visited = new HashSet<>();
+        Deque<Iterator<Long>> stack = new ArrayDeque<>();
+        stack.push(root.children().iterator());
+        while (!stack.isEmpty()) {
+            Iterator<Long> children = stack.peek();
+            if (!children.hasNext()) {
+                stack.pop();
+                continue;
+            }
+            long childId = children.next();
+            WorldObject child = world.object(childId).orElse(null);
+            if (child != null && visited.add(childId)) {
+                result.add(new ObjectValue(childId));
+                stack.push(child.children().iterator());
+            }
+        }
+        return BuiltinResult.value(new ListValue(result));
+    }
+
+    /** Toast objects.cc occupants_callback and bf_occupants. */
+    private static BuiltinResult occupants(List<MooValue> arguments, WorldTxn world) {
+        int count = arguments.size();
+        List<MooValue> contents = ((ListValue) arguments.get(0)).elements();
+        boolean checkParent = count != 1;
+        boolean checkPlayerFlag = count == 1 || (count > 2 && arguments.get(2).isTruthy());
+        boolean inverseMatch = count > 3 && arguments.get(3).isTruthy();
+        List<Long> parents = new ArrayList<>();
+        if (checkParent) {
+            MooValue parent = arguments.get(1);
+            if (parent instanceof ObjectValue single) {
+                parents.add(single.value());
+            } else if (parent instanceof ListValue list
+                    && list.elements().stream().allMatch(ObjectValue.class::isInstance)) {
+                list.elements().forEach(element -> parents.add(((ObjectValue) element).value()));
+            } else {
+                return BuiltinResult.error(ErrorValue.E_TYPE);
+            }
+        }
+        List<WorldObject> objects = new ArrayList<>(contents.size());
+        for (MooValue element : contents) {
+            WorldObject candidate = element instanceof ObjectValue object
+                    ? world.object(object.value()).orElse(null)
+                    : null;
+            if (candidate == null) {
+                return BuiltinResult.error(ErrorValue.E_INVARG);
+            }
+            objects.add(candidate);
+        }
+        List<MooValue> result = new ArrayList<>();
+        for (WorldObject candidate : objects) {
+            boolean parentMatches = true;
+            if (checkParent) {
+                List<Long> ancestry = world.ancestry(candidate.id());
+                boolean isa = parents.stream().anyMatch(ancestry::contains);
+                parentMatches = inverseMatch ? !isa : isa;
+            }
+            boolean playerMatches =
+                    !checkPlayerFlag || (candidate.flags() & ObjectFlags.FLAG_USER) != 0;
+            if (parentMatches && playerMatches) {
+                result.add(new ObjectValue(candidate.id()));
+            }
+        }
+        return BuiltinResult.value(new ListValue(result));
+    }
+
+    /** Toast server.cc bf_renumber: E_INVARG for an invalid object, then E_PERM for a non-wizard. */
+    private static BuiltinResult renumber(
+            List<MooValue> arguments, WorldTxn world, long programmer) {
+        long objectId = ((ObjectValue) arguments.getFirst()).value();
+        if (world.object(objectId).isEmpty()) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        if (!world.isWizard(programmer)) {
+            return BuiltinResult.error(ErrorValue.E_PERM);
+        }
+        return BuiltinResult.value(new ObjectValue(world.renumberObject(objectId)));
+    }
+
+    /**
+     * Barn builtins/objects_hierarchy.go builtinWaifOwnerCount: the number of live WAIFs owned by
+     * the object number; asking about another object number needs a wizard.
+     */
+    private static BuiltinResult waifOwnerCount(
+            List<MooValue> arguments, WorldTxn world, long programmer) {
+        long owner = ((ObjectValue) arguments.getFirst()).value();
+        if (owner != programmer && !world.isWizard(programmer)) {
+            return BuiltinResult.error(ErrorValue.E_PERM);
+        }
+        long count = world.snapshot().waifs().keySet().stream()
+                .filter(waif -> waif.owner().value() == owner)
+                .count();
+        return BuiltinResult.value(new IntegerValue(count));
     }
 
     private static BuiltinResult isa(List<MooValue> arguments, WorldTxn world) {
@@ -349,12 +481,17 @@ public final class ObjectBuiltins {
     private static BuiltinResult changeParents(
             List<MooValue> arguments, WorldTxn world, long programmer) {
         MooValue target = arguments.getFirst();
-        if (!(target instanceof ObjectValue) && !(target instanceof AnonymousObjectValue)) {
+        if (!(target instanceof ObjectValue) && !(target instanceof AnonymousObjectValue)
+                && !(target instanceof WaifValue)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
         ParentArgument parents = parentArgument(arguments.get(1), world);
         if (parents.error().isPresent()) {
             return BuiltinResult.error(parents.error().orElseThrow());
+        }
+        if (target instanceof WaifValue) {
+            // Toast objects.cc bf_chparent_chparents: types first, then is_valid(obj) fails.
+            return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         long owner;
         boolean recursive = false;
@@ -486,7 +623,7 @@ public final class ObjectBuiltins {
         if (start < 0 || start > maximum) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
-        for (long objectId = start; objectId < maximum; objectId++) {
+        for (long objectId = start; objectId <= maximum; objectId++) {
             if (world.object(objectId).isEmpty()) {
                 return BuiltinResult.value(new ObjectValue(objectId));
             }
@@ -625,6 +762,10 @@ public final class ObjectBuiltins {
                 return BuiltinResult.error(ErrorValue.E_PERM);
             }
             return new BuiltinResult.Recycle(object.value());
+        }
+        if (receiver instanceof WaifValue) {
+            // Toast objects.cc bf_recycle: a waif passes is_object() and fails is_valid().
+            return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         return BuiltinResult.error(ErrorValue.E_TYPE);
     }

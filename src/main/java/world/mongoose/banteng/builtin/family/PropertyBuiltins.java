@@ -21,6 +21,7 @@ import static world.mongoose.banteng.world.Access.resolveOwnershipPreamble;
 import world.mongoose.banteng.world.Access;
 import world.mongoose.banteng.world.ObjectFlags;
 import world.mongoose.banteng.world.PropertyPerms;
+import world.mongoose.banteng.world.WorldAnonymousObject;
 import world.mongoose.banteng.world.WorldObject;
 import world.mongoose.banteng.world.WorldProperty;
 import world.mongoose.banteng.world.WorldResult;
@@ -153,19 +154,34 @@ public final class PropertyBuiltins {
         if (arguments.getFirst() instanceof WaifValue) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
-        if (!(arguments.getFirst() instanceof ObjectValue object)) {
+        long owner;
+        int flags;
+        List<WorldProperty> properties;
+        if (arguments.getFirst() instanceof ObjectValue object) {
+            WorldObject target = world.object(object.value()).orElse(null);
+            if (target == null) {
+                return BuiltinResult.error(ErrorValue.E_INVARG);
+            }
+            owner = target.owner();
+            flags = target.flags();
+            properties = target.properties();
+        } else if (arguments.getFirst() instanceof AnonymousObjectValue anonymous) {
+            WorldAnonymousObject target = world.anonymousObject(anonymous).orElse(null);
+            if (target == null) {
+                return BuiltinResult.error(ErrorValue.E_INVARG);
+            }
+            owner = target.owner();
+            flags = target.flags();
+            properties = target.properties();
+        } else {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
-        WorldObject target = world.object(object.value()).orElse(null);
-        if (target == null) {
-            return BuiltinResult.error(ErrorValue.E_INVARG);
-        }
         boolean wizard = world.isWizard(programmer);
-        if (target.owner() != programmer && !wizard && !ObjectFlags.isReadable(target.flags())) {
+        if (owner != programmer && !wizard && !ObjectFlags.isReadable(flags)) {
             return BuiltinResult.error(ErrorValue.E_PERM);
         }
         List<MooValue> names =
-                target.properties().stream()
+                properties.stream()
                         .filter(WorldProperty::defined)
                         .map(WorldProperty::name)
                         .map(StringValue::of)

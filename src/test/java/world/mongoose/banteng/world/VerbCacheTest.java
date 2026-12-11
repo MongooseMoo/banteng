@@ -106,6 +106,30 @@ final class VerbCacheTest {
         root.verbCacheStats());
   }
 
+  @Test
+  void renumberKeepsCachedEntriesUnderTheNewObjectNumber() {
+    // Toast keys verb cache entries by Object pointer, which db_renumber_object keeps.
+    WorldTxn root = world();
+    try (WorldTxn transaction = root.begin()) {
+      assertTrue(transaction.verb(2, "look").isPresent());
+    }
+    try (WorldTxn transaction = root.begin()) {
+      assertEquals(0, transaction.renumberObject(1));
+      assertTrue(transaction.commit().isCommitted());
+    }
+    assertEquals(
+        new WorldTxn.VerbCacheStats(0, 0, 1, 0, histogram(7_506, 1)),
+        root.verbCacheStats());
+    try (WorldTxn transaction = root.begin()) {
+      assertTrue(transaction.verb(2, "look").isPresent());
+      assertTrue(transaction.verb(0, "look").isPresent());
+      assertFalse(transaction.verb(1, "look").isPresent());
+    }
+    assertEquals(
+        new WorldTxn.VerbCacheStats(2, 0, 1, 0, histogram(7_506, 1)),
+        root.verbCacheStats());
+  }
+
   private static WorldTxn world() {
     WorldVerb look = new WorldVerb(
         "look",

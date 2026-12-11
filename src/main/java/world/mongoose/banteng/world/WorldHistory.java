@@ -20,6 +20,9 @@ final class WorldHistory {
   @GuardedBy("this") private final NavigableMap<Long, World> revisions = new TreeMap<>();
   @GuardedBy("this") private final Map<Long, Integer> activeTransactions = new HashMap<>();
   @GuardedBy("this") private final VerbCache verbCache = new VerbCache();
+  // Revision of the last commit that changed callable-verb resolution; every revision from it
+  // on resolves verbs as the current one does, so the shared cache serves transactions based there.
+  @GuardedBy("this") private long verbLookupRevision;
   @GuardedBy("this") private World current;
 
   WorldHistory(List<Long> players, List<WorldObject> objects) {
@@ -106,9 +109,9 @@ final class WorldHistory {
   @SuppressWarnings("ReferenceEquality")
   synchronized VerbCache.Resolution findCallableVerb(
       WorldTxn transaction, Object receiver, String verbName) {
-    if (transaction.baseWorld() != current
-        || transaction.hasPendingWaifEdits()
-        || transaction.workingWorld() != transaction.baseWorld()) {
+    // WAIF edits never matter here: a WAIF has no verbs or parents of its own.
+    if (transaction.baseWorld().revision().value() < verbLookupRevision
+        || transaction.callableVerbLookupChanged()) {
       return transaction.findCallableVerbUncached(receiver, verbName);
     }
     return transaction.findCallableVerbCached(receiver, verbName, verbCache);
@@ -170,6 +173,13 @@ final class WorldHistory {
     }
     if (affectsCallableVerbLookup(transaction, current)) {
       verbCache.invalidate();
+      verbLookupRevision = replacement.revision().value();
+    } else {
+      verbCache.forget(removedAnonymousObjects(transaction, current));
+      verbCache.renumber(transaction.renumberedObjects());
+      if (!transaction.renumberedObjects().isEmpty()) {
+        verbLookupRevision = replacement.revision().value();
+      }
     }
     current = replacement;
     revisions.put(replacement.revision().value(), replacement);
@@ -358,18 +368,23 @@ final class WorldHistory {
     return false;
   }
 
+  /**
+   * Compares each written record with its published successor; a renumbered object is compared
+   * with its record at the new number, and old numbers in parent lists are read as the new ones.
+   */
   private static boolean affectsCallableVerbLookup(WorldTxn transaction, World current) {
     World working = transaction.workingWorld();
+    Map<Long, Long> renumbered = transaction.renumberedObjects();
     for (long objectId : transaction.recordWrites()) {
       WorldObject before = current.objects().get(objectId);
-      WorldObject after = working.objects().get(objectId);
+      WorldObject after = working.objects().get(renumbered.getOrDefault(objectId, objectId));
       if (before != null && after == null) {
         return true;
       }
       if (before == null || after == null) {
         continue;
       }
-      if (!before.parents().equals(after.parents())
+      if (!renumberedIds(before.parents(), renumbered).equals(after.parents())
           || callableVerbFieldsChanged(before.verbs(), after.verbs())) {
         return true;
       }
@@ -377,18 +392,35 @@ final class WorldHistory {
     for (AnonymousObjectValue identity : transaction.anonymousWrites()) {
       WorldAnonymousObject before = current.anonymousObjects().get(identity);
       WorldAnonymousObject after = working.anonymousObjects().get(identity);
-      if (before != null && after == null) {
-        return true;
-      }
+      // A removed anonymous object only drops its own entries (removedAnonymousObjects).
       if (before == null || after == null) {
         continue;
       }
-      if (!before.parents().equals(after.parents())
+      if (!renumberedIds(before.parents(), renumbered).equals(after.parents())
           || callableVerbFieldsChanged(before.verbs(), after.verbs())) {
         return true;
       }
     }
     return false;
+  }
+
+  private static Set<AnonymousObjectValue> removedAnonymousObjects(
+      WorldTxn transaction, World current) {
+    Set<AnonymousObjectValue> removed = new HashSet<>();
+    for (AnonymousObjectValue identity : transaction.anonymousWrites()) {
+      if (current.anonymousObjects().containsKey(identity)
+          && !transaction.workingWorld().anonymousObjects().containsKey(identity)) {
+        removed.add(identity);
+      }
+    }
+    return removed;
+  }
+
+  private static List<Long> renumberedIds(List<Long> ids, Map<Long, Long> renumbered) {
+    if (renumbered.isEmpty()) {
+      return ids;
+    }
+    return ids.stream().map(id -> renumbered.getOrDefault(id, id)).toList();
   }
 
   private static boolean callableVerbFieldsChanged(

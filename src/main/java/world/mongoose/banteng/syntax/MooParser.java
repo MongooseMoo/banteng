@@ -39,7 +39,9 @@ public final class MooParser {
   }
 
   private MooParser(String source, UnaryOperator<Ast.Call> builtinCall) {
-    lexer = new MooLexer(source);
+    // Toast's parser reads programs a line at a time and its getch yields '\n' after every line,
+    // the last included, so end of input comes after one more newline (code.cc, parser.y).
+    lexer = new MooLexer(source + "\n");
     this.builtinCall = builtinCall;
     current = lexer.next();
   }
@@ -65,7 +67,24 @@ public final class MooParser {
     }
   }
 
+  /**
+   * Returns whether {@code value} lexes as exactly one identifier: identifier characters that are
+   * not a keyword or an error name in any letter case (Toast ok_identifier).
+   */
+  public static boolean isIdentifier(String value) {
+    if (value.isEmpty() || !MooLexer.isIdentifierStart(value.charAt(0))) {
+      return false;
+    }
+    for (int index = 1; index < value.length(); index++) {
+      if (!MooLexer.isIdentifierPart(value.charAt(index))) {
+        return false;
+      }
+    }
+    return new MooLexer(value).next().kind() == TokenKind.IDENTIFIER;
+  }
+
   private Ast.Program parseProgram() {
+    reportUnclosedString();
     List<Ast.Statement> statements = parseStatementsUntil(TokenKind.EOF);
     expect(TokenKind.EOF, "end of source");
     return new Ast.Program(statements);
@@ -75,6 +94,7 @@ public final class MooParser {
     List<Ast.Statement> statements = new ArrayList<>();
     List<ParseDiagnostic> diagnostics = new ArrayList<>();
     recoveringDiagnostics = diagnostics;
+    reportUnclosedString();
     while (current.kind() != TokenKind.EOF) {
       if (current.kind() == TokenKind.SEMICOLON) {
         advance();
@@ -510,9 +530,6 @@ public final class MooParser {
         }
       }
       case STRING, UNCLOSED_STRING -> {
-        if (token.kind() == TokenKind.UNCLOSED_STRING) {
-          reportRecoverable(token, "unterminated string literal");
-        }
         advance();
         yield new Ast.StringLiteral(
             token.lexeme(),
@@ -774,7 +791,9 @@ public final class MooParser {
   }
 
   private Ast.Call parseCall(Ast.Expression receiver, Token firstToken) {
-    if (!(receiver instanceof Ast.Identifier identifier)) {
+    // Toast parser.y: a call is tID '(' arglist ')', so "(length)(x)" is a syntax error.
+    if (!(receiver instanceof Ast.Identifier identifier)
+        || firstToken.kind() != TokenKind.IDENTIFIER) {
       throw error("only named functions can be called");
     }
     advance();
@@ -1011,6 +1030,17 @@ public final class MooParser {
   private void advance() {
     previousEndOffset = current.endOffset();
     current = lexer.next();
+    reportUnclosedString();
+  }
+
+  /**
+   * Toast's lexer reports "Missing quote" when it reads the token, before the grammar sees it,
+   * so an unclosed string the parser then rejects still has its diagnostic (parser.y yylex).
+   */
+  private void reportUnclosedString() {
+    if (current.kind() == TokenKind.UNCLOSED_STRING) {
+      reportRecoverable(current, "unterminated string literal");
+    }
   }
 
   private ParseException error(String message) {

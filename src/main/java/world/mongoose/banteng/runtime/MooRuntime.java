@@ -150,6 +150,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         .queuedTasks(taskRegistry::queuedTasks)
         .killTask(taskRegistry::killTask)
         .read(call -> connectionIo.read(context, call))
+        .readHttp(call -> connectionIo.readHttp(context, call))
         .threadPool(scheduler::threadPool)
         .threads(taskRegistry::threads)
         .connectionOptions(
@@ -718,7 +719,11 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       return RuntimeStep.returned(List.of("That verb appears to have disappeared ..."));
     }
     String source = connection.programmingSource.toString();
-    MooCompiler.CompilationResult compilation = new MooCompiler().compileResult(source);
+    // The parser supplies the newline after the last line, as Toast's list getch does.
+    MooCompiler.CompilationResult compilation =
+        new MooCompiler()
+            .compileResult(
+                source.endsWith("\n") ? source.substring(0, source.length() - 1) : source);
     List<String> output =
         compilation.diagnostics().stream()
             .map(MooCompiler.Diagnostic::display)
@@ -1384,7 +1389,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
             storedName = stored.names();
           }
         }
-        label = location.toLiteral() + ":" + storedName + " (this == " + receiver.toLiteral() + ")";
+        // Toast execute.cc print_error_backtrace: "(this == ...)" only when the receiver is
+        // the verb location itself.
+        label = location.toLiteral() + ":" + storedName
+            + (location.equals(receiver) ? " (this == " + receiver.toLiteral() + ")" : "");
       }
       if (index == 0) {
         lines.add(label + ", line " + line + ":  " + description);
@@ -1613,6 +1621,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       readRegistrations = List.copyOf(context.readRegistrations);
       context.readRegistrations.clear();
       connectionIo.registerReads(readRegistrations, publishedConnections.keySet());
+      connectionIo.failReadsWithoutConnection(publishedConnections.keySet());
       publishedEffects = List.copyOf(context.effects);
       context.effects.clear();
     }
@@ -2236,7 +2245,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   }
 
   record ReadRegistration(
-      long connectionId, CompletableFuture<BuiltinResult> completion) {}
+      long connectionId, CompletableFuture<BuiltinResult> completion, Optional<HttpRead> http) {}
 
   enum RuntimeEffectKind {
     REOPEN_LOG,

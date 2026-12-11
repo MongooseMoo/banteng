@@ -41,7 +41,10 @@ final class ConnectionIo {
   private final PublicationScheduler scheduler;
   private final Optional<ConnectionBuiltins.ListenerControl> listenerControl;
   @GuardedBy("runtime")
-  private final Map<Long, CompletableFuture<BuiltinResult>> pendingReads = new LinkedHashMap<>();
+  private final Map<Long, PendingRead> pendingReads = new LinkedHashMap<>();
+
+  /** A task blocked in read() or, with {@code http} present, in read_http(). */
+  private record PendingRead(CompletableFuture<BuiltinResult> completion, Optional<HttpRead> http) {}
 
   ConnectionIo(MooRuntime runtime, PublicationScheduler scheduler, Optional<ConnectionBuiltins.ListenerControl> listenerControl) {
     this.runtime = runtime;
@@ -63,32 +66,76 @@ final class ConnectionIo {
     } else {
       target = ((ObjectValue) call.arguments().getFirst()).value();
     }
-    long connectionId = target;
-    ConnectionState connection = context.sessions.get(connectionId);
-    if (connection == null) {
-      for (Map.Entry<Long, ConnectionState> entry : context.sessions.entrySet()) {
-        if (context.connections.connectionPlayer(entry.getKey()).orElse(Long.MIN_VALUE)
-            == target) {
-          connectionId = entry.getKey();
-          connection = entry.getValue();
-          break;
-        }
-      }
-    }
-    if (connection == null) {
+    Map.Entry<Long, ConnectionState> selected = readConnection(context, target);
+    if (selected == null) {
       return BuiltinResult.error(ErrorValue.E_INVARG);
     }
+    long connectionId = selected.getKey();
+    ConnectionState connection = selected.getValue();
     if (!connection.pendingInput.isEmpty()) {
       return BuiltinResult.value(StringValue.of(connection.pendingInput.removeFirst()));
     }
     if (call.arguments().size() == 2 && call.arguments().get(1).isTruthy()) {
       return BuiltinResult.value(new IntegerValue(0));
     }
+    return awaitInput(context, target, connectionId, Optional.empty());
+  }
+
+  /**
+   * read_http(mode [, connection]) after Toast's argument and permission checks
+   * (execute.cc:3636-3673): parses queued input lines one at a time as tasks.cc run_ready_tasks
+   * does, then waits on the connection like read() (tasks.cc make_http_task).
+   */
+  BuiltinResult readHttp(AttemptContext context, BuiltinCall call) {
+    boolean request = ((StringValue) call.arguments().getFirst()).text().equalsIgnoreCase("request");
+    if (call.arguments().size() == 1 && !scheduler.isLastInputTask(call.taskId())) {
+      return BuiltinResult.error(ErrorValue.E_PERM);
+    }
+    long target;
+    if (call.arguments().size() == 1) {
+      OptionalLong inputPlayer = scheduler.lastInputPlayer(call.taskId());
+      if (inputPlayer.isEmpty()) {
+        return BuiltinResult.error(ErrorValue.E_PERM);
+      }
+      target = inputPlayer.orElseThrow();
+    } else {
+      target = ((ObjectValue) call.arguments().get(1)).value();
+    }
+    Map.Entry<Long, ConnectionState> selected = readConnection(context, target);
+    if (selected == null) {
+      return BuiltinResult.error(ErrorValue.E_INVARG);
+    }
+    HttpRead http = new HttpRead(request);
+    ConnectionState connection = selected.getValue();
+    while (!connection.pendingInput.isEmpty()) {
+      Optional<MooValue> parsed = http.feed(StringValue.of(connection.pendingInput.removeFirst()));
+      if (parsed.isPresent()) {
+        return BuiltinResult.value(parsed.orElseThrow());
+      }
+    }
+    return awaitInput(context, target, selected.getKey(), Optional.of(http));
+  }
+
+  private BuiltinResult awaitInput(
+      AttemptContext context, long target, long connectionId, Optional<HttpRead> http) {
     CompletableFuture<BuiltinResult> completion = new CompletableFuture<>();
-    context.readRegistrations.add(new ReadRegistration(connectionId, completion));
-    long registeredConnectionId = connectionId;
+    context.readRegistrations.add(new ReadRegistration(connectionId, completion, http));
     return BuiltinResult.hostWork(
-        new ReadWait(target, () -> awaitRead(registeredConnectionId, completion)));
+        new ReadWait(target, () -> awaitRead(connectionId, completion)));
+  }
+
+  private static Map.@org.jspecify.annotations.Nullable Entry<Long, ConnectionState> readConnection(
+      AttemptContext context, long target) {
+    ConnectionState direct = context.sessions.get(target);
+    if (direct != null) {
+      return Map.entry(target, direct);
+    }
+    for (Map.Entry<Long, ConnectionState> entry : context.sessions.entrySet()) {
+      if (context.connections.connectionPlayer(entry.getKey()).orElse(Long.MIN_VALUE) == target) {
+        return entry;
+      }
+    }
+    return null;
   }
 
   /**
@@ -102,13 +149,17 @@ final class ConnectionIo {
     }
   }
 
+  @SuppressWarnings("ReferenceEquality") // the registration is identified by its own future
   BuiltinResult awaitRead(
       long connectionId, CompletableFuture<BuiltinResult> completion) throws Exception {
     try {
       return completion.get();
     } finally {
       synchronized (runtime) {
-        pendingReads.remove(connectionId, completion);
+        PendingRead pending = pendingReads.get(connectionId);
+        if (pending != null && pending.completion() == completion) {
+          pendingReads.remove(connectionId);
+        }
       }
     }
   }
@@ -121,12 +172,40 @@ final class ConnectionIo {
 
   boolean deliverPendingRead(long connectionId, String line) {
     synchronized (runtime) {
-      CompletableFuture<BuiltinResult> completion = pendingReads.remove(connectionId);
-      if (completion == null) {
+      PendingRead pending = pendingReads.get(connectionId);
+      if (pending == null) {
         return false;
       }
-      completion.complete(BuiltinResult.value(StringValue.of(line)));
+      if (pending.http().isPresent()) {
+        // tasks.cc run_ready_tasks: each input line is consumed by the parser; the reader
+        // resumes only when the parse finishes.
+        Optional<MooValue> parsed = pending.http().orElseThrow().feed(StringValue.of(line));
+        if (parsed.isPresent()) {
+          pendingReads.remove(connectionId);
+          pending.completion().complete(BuiltinResult.value(parsed.orElseThrow()));
+        }
+        return true;
+      }
+      pendingReads.remove(connectionId);
+      pending.completion().complete(BuiltinResult.value(StringValue.of(line)));
       return true;
+    }
+  }
+
+  /**
+   * Resumes readers whose connection has closed with E_INVARG, as Toast's run_ready_tasks does
+   * for a reading queue that is out of input (tasks.cc:1656-1670).
+   */
+  void failReadsWithoutConnection(Set<Long> publishedConnections) {
+    synchronized (runtime) {
+      var pending = pendingReads.entrySet().iterator();
+      while (pending.hasNext()) {
+        Map.Entry<Long, PendingRead> entry = pending.next();
+        if (!publishedConnections.contains(entry.getKey())) {
+          pending.remove();
+          entry.getValue().completion().complete(BuiltinResult.error(ErrorValue.E_INVARG));
+        }
+      }
     }
   }
 
@@ -588,7 +667,8 @@ final class ConnectionIo {
         if (!publishedConnections.contains(registration.connectionId())) {
           registration.completion().complete(BuiltinResult.error(ErrorValue.E_INVARG));
         } else if (pendingReads.putIfAbsent(
-                registration.connectionId(), registration.completion())
+                registration.connectionId(),
+                new PendingRead(registration.completion(), registration.http()))
             != null) {
           registration.completion().complete(BuiltinResult.error(ErrorValue.E_INVARG));
         }

@@ -1,6 +1,8 @@
 package world.mongoose.banteng.persistence;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -29,14 +31,16 @@ final class AtomicCheckpointFailureTest {
                   source.toString(), target.toString(), "injected proof");
             });
 
-    assertThrows(
-        AtomicMoveNotSupportedException.class,
+    IOException failure = assertThrows(
+        IOException.class,
         () ->
             failing.writeAtomic(
                 checkpoint,
                 new WorldTxn(List.of(), List.of()).snapshot(),
                 List.of(),
                 List.of()));
+    assertInstanceOf(AtomicMoveNotSupportedException.class, failure.getCause());
+    assertTrue(String.valueOf(failure.getMessage()).startsWith("Renaming temporary dump file: "));
 
     assertArrayEquals(lastGood, Files.readAllBytes(checkpoint));
     try (var entries = Files.list(directory)) {

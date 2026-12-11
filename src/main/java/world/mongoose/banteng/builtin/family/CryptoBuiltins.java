@@ -24,6 +24,7 @@ import world.mongoose.banteng.builtin.ArgType;
 import world.mongoose.banteng.builtin.BuiltinPermissionRule;
 import world.mongoose.banteng.builtin.BuiltinRegistrar;
 import world.mongoose.banteng.builtin.BuiltinResult;
+import world.mongoose.banteng.builtin.ValueLimits;
 import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
 import world.mongoose.banteng.host.Crypt;
@@ -50,9 +51,9 @@ public final class CryptoBuiltins {
         registrar.builtin("salt", List.of(new CallShape(List.of(STRING, STRING), List.of(), Optional.empty()))).implementation(call -> salt(call.arguments()));
         for (String input : List.of("string", "binary", "value")) {
             registrar.builtin(input + "_hash", List.of(new CallShape(List.of(input.equals("value") ? ANY : STRING),
-                    List.of(STRING, ANY), Optional.empty()))).implementation(call -> hash(input, call.arguments()));
+                    List.of(STRING, ANY), Optional.empty()))).implementation(call -> hash(input, call.arguments(), call.world()));
             registrar.builtin(input + "_hmac", List.of(new CallShape(List.of(input.equals("value") ? ANY : STRING, STRING),
-                    List.of(STRING, ANY), Optional.empty()))).implementation(call -> hmac(input, call.arguments()));
+                    List.of(STRING, ANY), Optional.empty()))).implementation(call -> hmac(input, call.arguments(), call.world()));
         }
         registrar.builtin("argon2", List.of(
                 new CallShape(
@@ -357,7 +358,18 @@ public final class CryptoBuiltins {
         };
     }
 
-    private static BuiltinResult hash(String input, List<MooValue> arguments) {
+    /**
+     * Toast crypto.cc bf_value_hash/bf_value_hmac unparse the value into a TRY_STREAM stream before
+     * checking the algorithm or key, so a literal past max_string_concat is refused first.
+     */
+    private static Optional<BuiltinResult> valueLiteralLimit(
+            String input, Optional<byte[]> message, WorldTxn world) {
+        return input.equals("value")
+                ? ValueLimits.stringLengthError(message.orElseThrow().length, world)
+                : Optional.empty();
+    }
+
+    private static BuiltinResult hash(String input, List<MooValue> arguments, WorldTxn world) {
         String algorithm = arguments.size() > 1
                 ? ((StringValue) arguments.get(1)).text().toLowerCase(Locale.ROOT) : "sha256";
         Digest digest = switch (algorithm) {
@@ -371,6 +383,10 @@ public final class CryptoBuiltins {
             default -> null;
         };
         Optional<byte[]> message = hashInput(input, arguments.getFirst());
+        Optional<BuiltinResult> limit = valueLiteralLimit(input, message, world);
+        if (limit.isPresent()) {
+            return limit.orElseThrow();
+        }
         if (digest == null || message.isEmpty()) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
@@ -381,7 +397,7 @@ public final class CryptoBuiltins {
         return digestResult(result, arguments.size() > 2 && arguments.get(2).isTruthy());
     }
 
-    private static BuiltinResult hmac(String input, List<MooValue> arguments) {
+    private static BuiltinResult hmac(String input, List<MooValue> arguments, WorldTxn world) {
         String algorithm = arguments.size() > 2
                 ? ((StringValue) arguments.get(2)).text().toLowerCase(Locale.ROOT) : "sha256";
         HMac mac = switch (algorithm) {
@@ -389,8 +405,12 @@ public final class CryptoBuiltins {
             case "sha256" -> new HMac(new SHA256Digest());
             default -> null;
         };
-        Optional<byte[]> key = ((StringValue) arguments.get(1)).binaryBytes();
         Optional<byte[]> message = hashInput(input, arguments.getFirst());
+        Optional<BuiltinResult> limit = valueLiteralLimit(input, message, world);
+        if (limit.isPresent()) {
+            return limit.orElseThrow();
+        }
+        Optional<byte[]> key = ((StringValue) arguments.get(1)).binaryBytes();
         if (mac == null || key.isEmpty() || message.isEmpty()) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }

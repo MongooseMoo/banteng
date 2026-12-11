@@ -13,6 +13,7 @@ import static world.mongoose.banteng.persistence.DbScanner.requireExact;
 import static world.mongoose.banteng.persistence.DbScanner.requiredLine;
 
 import world.mongoose.banteng.world.DurableTask;
+import world.mongoose.banteng.world.WaifPropdefs;
 import world.mongoose.banteng.world.ActiveConnection;
 import world.mongoose.banteng.world.Checkpoint;
 import world.mongoose.banteng.world.QueuedEnvironment;
@@ -98,6 +99,12 @@ public final class LambdaMooV17Codec implements DbCodec {
     void promote(Path source, Path target) throws IOException;
   }
 
+  private long dumpGeneration;
+
+  private static Path temporaryCheckpoint(Path target, long generation) {
+    return target.resolveSibling(target.getFileName() + ".#" + generation + "#");
+  }
+
   /** Writes a byte-stable v17 checkpoint through an atomic same-directory replacement. */
   @Override
   public void writeAtomic(
@@ -114,10 +121,14 @@ public final class LambdaMooV17Codec implements DbCodec {
     Path target = checkpoint.toAbsolutePath().normalize();
     Path directory = Objects.requireNonNull(target.getParent(), "checkpoint parent directory");
     Files.createDirectories(directory);
-    Path temporary =
-        target.resolveSibling(
-            target.getFileName() + "." + ProcessHandle.current().pid() + ".tmp");
-    Files.deleteIfExists(temporary);
+    // Toast db_file.cc dump_database: remove the previous generation's temporary, then write
+    // <checkpoint>.#<generation># opened as fopen(name, "w") does, following any link there.
+    long generation;
+    synchronized (this) {
+      Files.deleteIfExists(temporaryCheckpoint(target, dumpGeneration));
+      generation = ++dumpGeneration;
+    }
+    Path temporary = temporaryCheckpoint(target, generation);
     boolean supportsPosix = Files.getFileStore(directory).supportsFileAttributeView("posix");
     FileAttribute<?>[] attributes =
         supportsPosix
@@ -139,7 +150,8 @@ public final class LambdaMooV17Codec implements DbCodec {
       try (FileChannel channel =
               FileChannel.open(
                   temporary,
-                  Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE),
+                  Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                      StandardOpenOption.TRUNCATE_EXISTING),
                   attributes);
           BufferedWriter output =
               new BufferedWriter(
@@ -148,8 +160,14 @@ public final class LambdaMooV17Codec implements DbCodec {
         write(output, world, tasks, activeConnections);
         output.flush();
         channel.force(true);
+      } catch (IOException error) {
+        throw new IOException("Trying to dump database: " + error.getMessage(), error);
       }
-      promoter.promote(temporary, target);
+      try {
+        promoter.promote(temporary, target);
+      } catch (IOException error) {
+        throw new IOException("Renaming temporary dump file: " + error.getMessage(), error);
+      }
       promoted = true;
       if (supportsPosix) {
         try (FileChannel directoryChannel = FileChannel.open(directory, StandardOpenOption.READ)) {
@@ -761,19 +779,25 @@ public final class LambdaMooV17Codec implements DbCodec {
           int index = context.waifIds.size();
           context.waifIds.put(waif, index);
           line(output, "c " + index);
-          line(output, waif.classObject().value());
-          line(output, waif.owner().value());
+          // Toast waif.cc write_waif runs update_waif_propdefs first: the slots written are the
+          // class's current propdefs, and a WAIF whose class is gone is written as invalid.
+          long classId = waif.classObject().value();
           WorldWaif body = context.world.waifs().get(waif);
-          line(output, body == null ? 0 : body.properties().size());
-          if (body != null) {
-            for (int propertyIndex = 0;
-                propertyIndex < body.properties().size();
-                propertyIndex++) {
-              WorldProperty property = body.properties().get(propertyIndex);
-              if (!property.clear()) {
-                line(output, propertyIndex);
-                writeValue(output, property.value(), context);
-              }
+          List<WorldProperty> slots = List.of();
+          if (!context.world.objects().containsKey(classId)) {
+            classId = -1;
+          } else if (body != null) {
+            slots = WaifPropdefs.reconcile(
+                body.properties(), WaifPropdefs.of(classId, context.world.objects()::get));
+          }
+          line(output, classId);
+          line(output, waif.owner().value());
+          line(output, slots.size());
+          for (int propertyIndex = 0; propertyIndex < slots.size(); propertyIndex++) {
+            WorldProperty property = slots.get(propertyIndex);
+            if (!property.clear()) {
+              line(output, propertyIndex);
+              writeValue(output, property.value(), context);
             }
           }
           line(output, -1);
@@ -989,6 +1013,7 @@ public final class LambdaMooV17Codec implements DbCodec {
     }
     Map<WaifValue, WorldWaif> restored = new LinkedHashMap<>();
     Map<Long, List<WorldProperty>> classLayouts = new HashMap<>();
+    // Toast waif.cc waif_after_loading: each WAIF takes its class's freshly generated propdefs.
     for (WaifValue waif : context.waifs.values()) {
       RawWaif raw = context.waifBodies.get(waif);
       if (raw == null) {
@@ -999,8 +1024,8 @@ public final class LambdaMooV17Codec implements DbCodec {
         restored.put(waif, new WorldWaif(List.of()));
         continue;
       }
-      List<WorldProperty> classProperties = classLayouts.computeIfAbsent(waifClass.id(), ignored ->
-          waifClass.properties().stream().filter(property -> property.name().startsWith(":")).toList());
+      List<WorldProperty> classProperties = classLayouts.computeIfAbsent(waifClass.id(), classId ->
+          WaifPropdefs.of(classId, objectsById::get));
       if (raw.propertyCount() != classProperties.size()) {
         throw malformed(
             "WAIF property count "

@@ -1,9 +1,12 @@
 package world.mongoose.banteng.world;
 
+import org.jspecify.annotations.Nullable;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -15,7 +18,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
-import java.util.StringTokenizer;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import world.mongoose.banteng.bytecode.MooCompiler;
@@ -40,11 +42,18 @@ public final class WorldTxn implements AutoCloseable {
   private final Set<WaifValue> waifWrites = new LinkedHashSet<>();
   private final Map<WaifValue, Optional<WorldWaif>> pendingWaifEdits = new LinkedHashMap<>();
   private final Set<ScanPredicate> scanPredicates = new LinkedHashSet<>();
+  private final Map<Long, Long> renumberedObjects = new LinkedHashMap<>();
   private final List<MooValue> stagedEffects = new ArrayList<>();
   private World working;
   private boolean playersWritten;
+  // Set by any write that can change callable-verb resolution: parents, verb lists, or the
+  // set of objects. Property values and locations leave it clear, so the shared cache still applies.
+  private boolean callableVerbLookupChanged;
   private boolean pendingFinalizationWritten;
   private boolean completed;
+  // WAIF propdef lists by class, valid while working.objects() is this map instance.
+  private @Nullable Map<Long, WorldObject> waifPropdefsObjects;
+  private final Map<Long, List<WorldProperty>> waifPropdefsByClass = new HashMap<>();
 
   /** Creates the committed world owner from immutable snapshots of the supplied records. */
   public WorldTxn(List<Long> players, List<WorldObject> objects) {
@@ -88,6 +97,11 @@ public final class WorldTxn implements AutoCloseable {
   /** Returns an immutable committed snapshot on the root or local snapshot on a transaction. */
   public WorldSnapshot snapshot() {
     return transaction ? workingWorld().snapshot() : history.snapshot();
+  }
+
+  /** Returns the committed revision this transaction started from. */
+  public WorldSnapshot baseSnapshot() {
+    return transaction ? base.snapshot() : history.snapshot();
   }
 
   /** Retains one committed revision until a checkpoint writer closes the returned lease. */
@@ -193,9 +207,9 @@ public final class WorldTxn implements AutoCloseable {
     if (removed.isEmpty()) {
       return WorldResult.failed(ErrorValue.E_INVARG);
     }
+    // Through WorldRecords, so the collectible graph keeps its change chain.
     Map<AnonymousObjectValue, WorldAnonymousObject> anonymousObjects =
-        new LinkedHashMap<>(working.anonymousObjects());
-    anonymousObjects.keySet().removeAll(removed);
+        WorldRecords.updated(working.anonymousObjects(), removed, Map.of());
     World next =
         new World(
             base.revision(),
@@ -205,6 +219,7 @@ public final class WorldTxn implements AutoCloseable {
             anonymousObjects,
             working.waifs(),
             working.pendingFinalization());
+    // Removal leaves other lookups intact: parents are permanent, identities are never reused.
     anonymousWrites.addAll(removed);
     working = next;
     return WorldResult.ok(true);
@@ -377,41 +392,60 @@ public final class WorldTxn implements AutoCloseable {
   private record LocatedVerb(Object location, WorldVerb verb) {}
 
   /** Finds a descriptor in the object's own verbs, in definition order. */
+  @SuppressWarnings("ReferenceEquality") // the descriptor's own names value matches by identity
   public static int definedVerbIndex(List<WorldVerb> verbs, StringValue descriptor) {
     String requestedName = descriptor.text().toLowerCase(Locale.ROOT);
-    IdentityHashMap<StringValue, Boolean> reference = new IdentityHashMap<>(1);
-    reference.put(descriptor, Boolean.TRUE);
     for (int index = 0; index < verbs.size(); index++) {
       WorldVerb verb = verbs.get(index);
-      if (reference.containsKey(verb.namesValue()) || matchesVerbName(verb, requestedName)) {
+      if (verb.namesValue() == descriptor || matchesVerbName(verb, requestedName)) {
         return index;
       }
     }
     return -1;
   }
 
-  private static boolean matchesVerbName(WorldVerb verb, String requestedName) {
-    StringTokenizer names = new StringTokenizer(verb.names(), " ");
-    while (names.hasMoreTokens()) {
-      String pattern = names.nextToken().toLowerCase(Locale.ROOT);
-      int wildcard = pattern.indexOf('*');
-      boolean matches;
-      if (wildcard < 0) {
-        matches = pattern.equals(requestedName);
-      } else if (pattern.equals("*")) {
-        matches = true;
-      } else if (wildcard == pattern.length() - 1) {
-        matches = requestedName.startsWith(pattern.substring(0, wildcard));
-      } else {
-        String requiredPrefix = pattern.substring(0, wildcard);
-        String fullName = requiredPrefix + pattern.substring(wildcard + 1);
-        matches = requestedName.startsWith(requiredPrefix) && fullName.startsWith(requestedName);
+  /**
+   * Toast utils.cc verbcasecmp, in place over the verb's names: every '*' in a name is an
+   * abbreviation point (the name matches once the word ends after one), and a '*' ending a
+   * name accepts any suffix.
+   */
+  private static boolean matchesVerbName(WorldVerb verb, String word) {
+    StringValue names = verb.namesValue();
+    int length = names.length();
+    int words = word.length();
+    int v = 0;
+    while (v < length) {
+      int w = 0;
+      boolean starSeen = false;
+      boolean starAtEnd = false;
+      while (true) {
+        while (v < length && names.byteAt(v) == '*') {
+          v++;
+          starSeen = true;
+          starAtEnd = v >= length || names.byteAt(v) == ' ';
+        }
+        if (v >= length
+            || names.byteAt(v) == ' '
+            || w >= words
+            || lowerLatin1(names.byteAt(v)) != word.charAt(w)) {
+          break;
+        }
+        w++;
+        v++;
       }
-      if (matches) {
+      boolean nameEnded = v >= length || names.byteAt(v) == ' ';
+      if (w >= words ? starSeen || nameEnded : starAtEnd) {
         return true;
       }
+      while (v < length && names.byteAt(v) != ' ') v++;
+      while (v < length && names.byteAt(v) == ' ') v++;
     }
     return false;
+  }
+
+  /** The Locale.ROOT lowercase of one Latin-1 character, as String.toLowerCase gives it. */
+  private static char lowerLatin1(int code) {
+    return Character.toLowerCase((char) code);
   }
 
   /** Returns one immutable snapshot of the shared callable-verb cache counters. */
@@ -423,9 +457,14 @@ public final class WorldTxn implements AutoCloseable {
       Object receiver, String verbName, VerbCache cache) {
     String requestedName = verbName.toLowerCase(Locale.ROOT);
     Deque<Object> pending = new ArrayDeque<>();
+    // Toast db_verbs.cc db_find_callable_verb expands each ancestor once (its `seen` set).
+    Set<Object> visited = new HashSet<>();
     pending.addFirst(receiver);
     while (!pending.isEmpty()) {
       Object candidate = pending.removeFirst();
+      if (!visited.add(candidate)) {
+        continue;
+      }
       Optional<List<WorldVerb>> candidateVerbs = receiverVerbs(candidate);
       if (candidateVerbs.isEmpty()) {
         continue;
@@ -456,9 +495,13 @@ public final class WorldTxn implements AutoCloseable {
     List<Long> permanent = new ArrayList<>();
     List<AnonymousObjectValue> anonymous = new ArrayList<>();
     Deque<Object> pending = new ArrayDeque<>();
+    Set<Object> visited = new HashSet<>();
     pending.addFirst(receiver);
     while (!pending.isEmpty()) {
       Object candidate = pending.removeFirst();
+      if (!visited.add(candidate)) {
+        continue;
+      }
       if (candidate instanceof Long objectId) {
         permanent.add(objectId);
       } else if (candidate instanceof AnonymousObjectValue identity) {
@@ -530,6 +573,15 @@ public final class WorldTxn implements AutoCloseable {
 
   private Optional<WorldProperty> propertyFor(Object identity, String propertyName) {
     Objects.requireNonNull(propertyName, "propertyName");
+    return propertyFor(identity, propertyName, new HashSet<>());
+  }
+
+  /** Depth-first over parents, expanding each ancestor once as Toast's lookups do. */
+  private Optional<WorldProperty> propertyFor(
+      Object identity, String propertyName, Set<Object> visited) {
+    if (!visited.add(identity)) {
+      return Optional.empty();
+    }
     PropertyHolder holder = propertyHolder(identity).orElse(null);
     if (holder == null) {
       return Optional.empty();
@@ -539,7 +591,7 @@ public final class WorldTxn implements AutoCloseable {
       return local;
     }
     for (long parentId : holder.parents()) {
-      Optional<WorldProperty> inherited = propertyFor(parentId, propertyName);
+      Optional<WorldProperty> inherited = propertyFor(parentId, propertyName, visited);
       if (inherited.isPresent()) {
         return inherited;
       }
@@ -874,6 +926,195 @@ public final class WorldTxn implements AutoCloseable {
     return maximum;
   }
 
+  /**
+   * Toast db_objects.cc db_renumber_object: moves a live permanent object to the lowest free
+   * object number below it, rewrites the references Toast rewrites, and returns the resulting
+   * number (the old number when no lower slot is free).
+   */
+  public long renumberObject(long oldId) {
+    WorldObject target =
+        object(oldId).orElseThrow(() -> new IllegalArgumentException("missing object #" + oldId));
+    scanPredicates.add(ScanPredicate.OBJECT_IDS);
+    long newId = -1;
+    for (long candidate = 0; candidate < oldId; candidate++) {
+      if (!working.objects().containsKey(candidate)) {
+        newId = candidate;
+        break;
+      }
+    }
+    if (newId < 0) {
+      return oldId;
+    }
+    Map<Long, WorldObject> objects = new LinkedHashMap<>(working.objects());
+    objects.remove(oldId);
+    objects.put(
+        newId,
+        new WorldObject(
+            newId,
+            target.name(),
+            target.flags(),
+            target.owner(),
+            target.location(),
+            target.lastMove(),
+            target.parents(),
+            target.contents(),
+            target.children(),
+            target.verbs(),
+            target.properties()));
+    for (long parentId : target.parents()) {
+      WorldObject parent = objects.get(parentId);
+      if (parent != null) {
+        objects.put(parentId, copyChildren(parent, renumbered(parent.children(), oldId, newId)));
+      }
+    }
+    for (long childId : target.children()) {
+      WorldObject child = objects.get(childId);
+      if (child != null) {
+        objects.put(childId, copyParents(child, renumbered(child.parents(), oldId, newId)));
+      }
+    }
+    if (target.location() != -1) {
+      WorldObject location = objects.get(target.location());
+      if (location != null) {
+        objects.put(
+            location.id(), copyContents(location, renumbered(location.contents(), oldId, newId)));
+      }
+    }
+    for (long contentId : target.contents()) {
+      WorldObject content = objects.get(contentId);
+      if (content != null) {
+        objects.put(
+            contentId,
+            copyObject(content, content.flags(), content.owner(), newId, content.properties()));
+      }
+    }
+    List<Long> players = new ArrayList<>(working.players());
+    if ((target.flags() & ObjectFlags.FLAG_USER) != 0) {
+      int index = players.indexOf(oldId);
+      if (index >= 0) {
+        players.set(index, newId);
+      }
+    }
+    for (WorldObject object : List.copyOf(objects.values())) {
+      recordReads.add(object.id());
+      long owner = renumberedOwner(object.owner(), oldId, newId);
+      List<WorldVerb> verbs = renumberedVerbOwners(object.verbs(), oldId, newId);
+      List<WorldProperty> properties =
+          renumberedPropertyOwners(object.properties(), oldId, newId);
+      if (owner != object.owner()
+          || !verbs.equals(object.verbs())
+          || !properties.equals(object.properties())) {
+        objects.put(
+            object.id(),
+            new WorldObject(
+                object.id(),
+                object.name(),
+                object.flags(),
+                owner,
+                object.location(),
+                object.lastMove(),
+                object.parents(),
+                object.contents(),
+                object.children(),
+                verbs,
+                properties));
+      }
+    }
+    replaceWorld(players, objects);
+    for (Map.Entry<AnonymousObjectValue, WorldAnonymousObject> entry :
+        List.copyOf(working.anonymousObjects().entrySet())) {
+      anonymousReads.add(entry.getKey());
+      WorldAnonymousObject anonymous = entry.getValue();
+      List<Long> parents = renumbered(anonymous.parents(), oldId, newId);
+      long owner = renumberedOwner(anonymous.owner(), oldId, newId);
+      List<WorldProperty> properties =
+          renumberedPropertyOwners(anonymous.properties(), oldId, newId);
+      if (!parents.equals(anonymous.parents())
+          || owner != anonymous.owner()
+          || !properties.equals(anonymous.properties())) {
+        replaceAnonymousObject(
+            entry.getKey(),
+            new WorldAnonymousObject(
+                anonymous.name(), anonymous.flags(), owner, parents, anonymous.verbs(), properties));
+      }
+    }
+    boolean composed = false;
+    for (Map.Entry<Long, Long> renumbered : renumberedObjects.entrySet()) {
+      if (renumbered.getValue() == oldId) {
+        renumbered.setValue(newId);
+        composed = true;
+      }
+    }
+    if (!composed) {
+      renumberedObjects.put(oldId, newId);
+    }
+    return newId;
+  }
+
+  private static List<Long> renumbered(List<Long> ids, long oldId, long newId) {
+    List<Long> result = new ArrayList<>(ids.size());
+    for (long id : ids) {
+      result.add(id == oldId ? newId : id);
+    }
+    return result;
+  }
+
+  /** Toast: an owner equal to the new number becomes #-1; one equal to the old number moves. */
+  private static long renumberedOwner(long owner, long oldId, long newId) {
+    if (owner == newId) {
+      return -1;
+    }
+    return owner == oldId ? newId : owner;
+  }
+
+  private static List<WorldVerb> renumberedVerbOwners(
+      List<WorldVerb> verbs, long oldId, long newId) {
+    List<WorldVerb> result = new ArrayList<>(verbs.size());
+    boolean changed = false;
+    for (WorldVerb verb : verbs) {
+      long owner = renumberedOwner(verb.owner(), oldId, newId);
+      if (owner == verb.owner()) {
+        result.add(verb);
+      } else {
+        changed = true;
+        result.add(
+            new WorldVerb(
+                verb.namesValue(),
+                owner,
+                verb.perms(),
+                verb.dobj(),
+                verb.preposition(),
+                verb.iobj(),
+                verb.programSource(),
+                verb.program()));
+      }
+    }
+    return changed ? result : verbs;
+  }
+
+  private static List<WorldProperty> renumberedPropertyOwners(
+      List<WorldProperty> properties, long oldId, long newId) {
+    List<WorldProperty> result = new ArrayList<>(properties.size());
+    boolean changed = false;
+    for (WorldProperty property : properties) {
+      long owner = renumberedOwner(property.owner(), oldId, newId);
+      if (owner == property.owner()) {
+        result.add(property);
+      } else {
+        changed = true;
+        result.add(
+            new WorldProperty(
+                property.name(),
+                property.value(),
+                owner,
+                property.perms(),
+                property.clear(),
+                property.defined()));
+      }
+    }
+    return changed ? result : properties;
+  }
+
   /** Allocates an anonymous object without changing the permanent object-number topology. */
   public AnonymousObjectValue createAnonymousObject(long parentId, long ownerId) {
     return createAnonymousObject(parentId == -1 ? List.of() : List.of(parentId), ownerId);
@@ -893,74 +1134,69 @@ public final class WorldTxn implements AutoCloseable {
 
   /** Allocates a WAIF whose ordered slots derive from its class's colon-prefixed properties. */
   public WaifValue createWaif(long classId, long ownerId) {
-    WorldObject waifClass = object(classId).orElseThrow(
-        () -> new IllegalArgumentException("missing WAIF class #" + classId));
+    if (object(classId).isEmpty()) {
+      throw new IllegalArgumentException("missing WAIF class #" + classId);
+    }
     WaifValue identity =
         new WaifValue(new ObjectValue(classId), new ObjectValue(ownerId));
-    replaceWaif(identity, new WorldWaif(waifSlots(waifClass, List.of())));
+    replaceWaif(identity, new WorldWaif(WaifPropdefs.clearSlots(waifPropdefs(classId))));
     return identity;
   }
 
   /** Reports whether a property name is a WAIF property name (Toast WAIF_PROP_PREFIX). */
   private static boolean isWaifPropertyName(String name) {
-    return name.startsWith(":");
+    return WaifPropdefs.isWaifPropertyName(name);
+  }
+
+  /** The class's current WAIF propdefs (Toast waif.cc gen_waif_propdefs). */
+  @SuppressWarnings("ReferenceEquality") // the memo is valid for one objects map instance
+  private List<WorldProperty> waifPropdefs(long classId) {
+    Map<Long, WorldObject> objects = working.objects();
+    if (waifPropdefsObjects != objects) {
+      waifPropdefsByClass.clear();
+      waifPropdefsObjects = objects;
+    }
+    return waifPropdefsByClass.computeIfAbsent(
+        classId, id -> List.copyOf(WaifPropdefs.of(id, objects::get)));
   }
 
   /**
-   * The WAIF slots for a class's current WAIF (":") properties, in property order. A slot keeps
-   * the value of the previous slot with the same name and is clear otherwise.
+   * Toast waif.cc update_waif_propdefs, run where Toast runs it: WAIF property reads and writes
+   * (including .class and .owner), value_bytes and checkpoint writes. Property and hierarchy
+   * changes do not touch WAIFs; each catches up here. A WAIF whose class object is gone is
+   * invalidated (waif.cc invalidate_waif): its class becomes #-1 and its slots are dropped, so a
+   * class recreated later does not revive it.
    */
-  private static List<WorldProperty> waifSlots(
-      WorldObject waifClass, List<WorldProperty> previous) {
-    List<WorldProperty> slots = new ArrayList<>();
-    for (WorldProperty property : waifClass.properties()) {
-      if (!isWaifPropertyName(property.name())) {
-        continue;
-      }
-      WorldProperty kept = null;
-      for (WorldProperty slot : previous) {
-        if (slot.name().equalsIgnoreCase(property.name())) {
-          kept = slot;
-          break;
-        }
-      }
-      slots.add(
-          new WorldProperty(
-              property.name(),
-              kept == null ? property.value() : kept.value(),
-              property.owner(),
-              property.perms(),
-              kept == null || kept.clear(),
-              false));
+  public void syncWaif(WaifValue identity) {
+    Objects.requireNonNull(identity, "identity");
+    WorldWaif body = waif(identity).orElse(null);
+    if (body == null) {
+      return;
     }
-    return slots;
-  }
-
-  /**
-   * Reconciles the WAIFs of the given classes with their classes' current WAIF properties after a
-   * WAIF property was added or removed. Toast does this lazily (waif.cc update_waif_propdefs, on a
-   * WAIF's next access), matching propdefs by identity: an added property reads as clear, a
-   * removed one is gone, and one removed and added again is clear. Reconciling at each change
-   * gives the same values, because between changes the slot names match the class propdefs
-   * one-to-one.
-   */
-  private void refreshWaifLayouts(Set<Long> classIds) {
-    Map<WaifValue, WorldWaif> refreshed = new LinkedHashMap<>();
-    for (Map.Entry<WaifValue, WorldWaif> entry : workingWorld().waifs().entrySet()) {
-      WorldObject waifClass = working.objects().get(entry.getKey().classObject().value());
-      if (waifClass != null && classIds.contains(waifClass.id())) {
-        WorldWaif body = new WorldWaif(waifSlots(waifClass, entry.getValue().properties()));
-        if (!body.equals(entry.getValue())) {
-          refreshed.put(entry.getKey(), body);
-        }
+    long classId = identity.classObject().value();
+    if (object(classId).isEmpty()) {
+      if (classId != -1) {
+        identity.invalidateClass();
       }
+      if (!body.properties().isEmpty()) {
+        replaceWaif(identity, new WorldWaif(List.of()));
+      }
+      return;
     }
-    replaceWaifs(refreshed);
+    List<WorldProperty> definitions = waifPropdefs(classId);
+    if (WaifPropdefs.sameNames(body.properties(), definitions)) {
+      return;
+    }
+    List<WorldProperty> slots = WaifPropdefs.reconcile(body.properties(), definitions);
+    if (!WaifPropdefs.sameSlots(slots, body.properties())) {
+      replaceWaif(identity, new WorldWaif(slots));
+    }
   }
 
   /** Reads a WAIF override or falls back to the corresponding class property value. */
   public Optional<MooValue> readWaifProperty(WaifValue identity, String propertyName) {
     Objects.requireNonNull(propertyName, "propertyName");
+    syncWaif(identity);
     WorldWaif body = waif(identity).orElse(null);
     if (body == null) {
       return Optional.empty();
@@ -1019,14 +1255,16 @@ public final class WorldTxn implements AutoCloseable {
       WaifValue identity, String propertyName, MooValue value, long programmer) {
     Objects.requireNonNull(identity, "identity");
     Objects.requireNonNull(propertyName, "propertyName");
-    if (waif(identity).isEmpty()) {
-      return WorldResult.failed(ErrorValue.E_INVIND);
-    }
+    // Toast waif.cc waif_put_prop: update, the built-in names, then the class's validity.
+    syncWaif(identity);
     if (propertyName.equalsIgnoreCase("class")
         || propertyName.equalsIgnoreCase("owner")
         || propertyName.equalsIgnoreCase("wizard")
         || propertyName.equalsIgnoreCase("programmer")) {
       return WorldResult.failed(ErrorValue.E_PERM);
+    }
+    if (waif(identity).isEmpty() || object(identity.classObject().value()).isEmpty()) {
+      return WorldResult.failed(ErrorValue.E_INVIND);
     }
     WorldProperty property = waifProperty(identity, propertyName).orElse(null);
     if (property != null
@@ -1500,9 +1738,6 @@ public final class WorldTxn implements AutoCloseable {
         PropertyLayoutEngine.descendantsOf(Set.of(objectId), newObjects);
     replaceWorld(working.players(), newObjects);
     refreshAnonymousPropertyLayouts(oldObjects, newObjects, affectedObjects);
-    if (isWaifPropertyName(name)) {
-      refreshWaifLayouts(affectedObjects);
-    }
     return WorldResult.ok(true);
   }
 
@@ -1536,9 +1771,6 @@ public final class WorldTxn implements AutoCloseable {
         PropertyLayoutEngine.descendantsOf(Set.of(objectId), newObjects);
     replaceWorld(working.players(), newObjects);
     refreshAnonymousPropertyLayouts(oldObjects, newObjects, affectedObjects);
-    if (isWaifPropertyName(name)) {
-      refreshWaifLayouts(affectedObjects);
-    }
     return WorldResult.ok(true);
   }
 
@@ -1635,6 +1867,7 @@ public final class WorldTxn implements AutoCloseable {
         }
       }
     }
+    Map<Long, WorldObject> objectsBefore = working.objects();
     Map<Long, WorldObject> objects = new LinkedHashMap<>(working.objects());
     for (long affectedId : affected) {
       WorldObject affectedObject = Objects.requireNonNull(objects.get(affectedId));
@@ -1664,20 +1897,23 @@ public final class WorldTxn implements AutoCloseable {
       }
     }
     // Toast waif.cc waif_rename_propdef: a rename between two WAIF (":") names renames the
-    // class's WAIF propdef in place, so WAIF values follow it; any other rename adds or removes a
-    // WAIF propdef, and WAIF values reconcile as for add_property and delete_property.
+    // propdef in the class's cached list in place, so a WAIF holding that list (one up to date
+    // with its class) keeps the value; any other WAIF, and any other rename, catches up at its
+    // next access (syncWaif), where the renamed propdef is a new one and its value is lost.
     if (isWaifPropertyName(oldName) && isWaifPropertyName(newName)) {
       Map<WaifValue, WorldWaif> renamed = new LinkedHashMap<>();
       for (Map.Entry<WaifValue, WorldWaif> entry : workingWorld().waifs().entrySet()) {
-        if (affected.contains(entry.getKey().classObject().value())) {
+        long classId = entry.getKey().classObject().value();
+        if (affected.contains(classId)
+            && WaifPropdefs.sameNames(
+                entry.getValue().properties(),
+                WaifPropdefs.of(classId, objectsBefore::get))) {
           renamed.put(
               entry.getKey(),
               new WorldWaif(renamedSlots(entry.getValue().properties(), oldName, newName)));
         }
       }
       replaceWaifs(renamed);
-    } else if (isWaifPropertyName(oldName) || isWaifPropertyName(newName)) {
-      refreshWaifLayouts(affected);
     }
     return true;
   }
@@ -1918,6 +2154,9 @@ public final class WorldTxn implements AutoCloseable {
 
   private void replaceObject(WorldObject replacement) {
     ensureActiveTransaction();
+    if (!sameCallableVerbShape(working.objects().get(replacement.id()), replacement)) {
+      callableVerbLookupChanged = true;
+    }
     Map<Long, WorldObject> objects = WorldRecords.with(working.objects(), replacement.id(), replacement);
     World next = new World(base.revision(), working.players(), objects,
         working.lastUsedObjectId(), working.anonymousObjects(), working.waifs(),
@@ -1972,6 +2211,9 @@ public final class WorldTxn implements AutoCloseable {
   private void replaceAnonymousObject(
       AnonymousObjectValue identity, WorldAnonymousObject replacement) {
     ensureActiveTransaction();
+    if (!sameCallableVerbShape(working.anonymousObjects().get(identity), replacement)) {
+      callableVerbLookupChanged = true;
+    }
     Map<AnonymousObjectValue, WorldAnonymousObject> anonymousObjects =
         WorldRecords.with(working.anonymousObjects(), identity, replacement);
     World next =
@@ -2018,7 +2260,7 @@ public final class WorldTxn implements AutoCloseable {
         new World(
             base.revision(),
             players,
-            objects,
+            WorldRecords.derived(working.objects(), objects),
             lastUsedObjectId,
             working.anonymousObjects(),
             working.waifs(),
@@ -2035,6 +2277,7 @@ public final class WorldTxn implements AutoCloseable {
       }
     }
     playersWritten = !base.players().equals(replacement.players());
+    callableVerbLookupChanged = true;
     working = replacement;
   }
 
@@ -2064,8 +2307,26 @@ public final class WorldTxn implements AutoCloseable {
     return !pendingWaifEdits.isEmpty();
   }
 
+  boolean callableVerbLookupChanged() {
+    return callableVerbLookupChanged;
+  }
+
+  // The same verb list means unchanged; a rebuilt list is treated as changed, conservatively.
+  @SuppressWarnings("ReferenceEquality")
+  private static boolean sameCallableVerbShape(
+      @Nullable PropertyHolder previous, PropertyHolder replacement) {
+    return previous != null
+        && previous.verbs() == replacement.verbs()
+        && previous.parents().equals(replacement.parents());
+  }
+
   Set<Long> recordReads() {
     return Collections.unmodifiableSet(recordReads);
+  }
+
+  /** Old-to-new object numbers moved by renumberObject in this transaction. */
+  Map<Long, Long> renumberedObjects() {
+    return Collections.unmodifiableMap(renumberedObjects);
   }
 
   Set<Long> recordWrites() {
@@ -2159,6 +2420,36 @@ public final class WorldTxn implements AutoCloseable {
     if (completed) {
       throw new IllegalStateException("transaction is already complete");
     }
+  }
+
+  private static WorldObject copyChildren(WorldObject object, List<Long> children) {
+    return new WorldObject(
+        object.id(),
+        object.name(),
+        object.flags(),
+        object.owner(),
+        object.location(),
+        object.lastMove(),
+        object.parents(),
+        object.contents(),
+        children,
+        object.verbs(),
+        object.properties());
+  }
+
+  private static WorldObject copyParents(WorldObject object, List<Long> parents) {
+    return new WorldObject(
+        object.id(),
+        object.name(),
+        object.flags(),
+        object.owner(),
+        object.location(),
+        object.lastMove(),
+        parents,
+        object.contents(),
+        object.children(),
+        object.verbs(),
+        object.properties());
   }
 
   private static WorldObject copyContents(WorldObject object, List<Long> contents) {

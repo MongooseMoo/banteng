@@ -2,10 +2,10 @@ package world.mongoose.banteng.world;
 
 import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.RandomAccess;
-import java.util.TreeMap;
 import org.jspecify.annotations.Nullable;
 
 /** Immutable property slots and their collectible-bearing subset. */
@@ -35,15 +35,57 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
     return collectibleProperties;
   }
 
+  // -2 until computed; -1 when an uncleared slot references a WAIF.
+  private volatile long unclearedBytesWithoutWaifs = -2;
+
+  long unclearedBytesWithoutWaifs() {
+    long bytes = unclearedBytesWithoutWaifs;
+    if (bytes != -2) return bytes;
+    bytes = 0;
+    for (WorldProperty property : properties) {
+      if (property.clear()) continue;
+      if (property.value().containsWaifReferences()) {
+        bytes = -1;
+        break;
+      }
+      bytes += property.value().valueBytesWithoutWaifProperties();
+    }
+    unclearedBytesWithoutWaifs = bytes;
+    return bytes;
+  }
+
   @Nullable WorldProperty findByName(String name) {
     if (properties.isEmpty()) return null;
     Map<String, WorldProperty> index = propertiesByName;
     if (index == null) {
-      index = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
-      for (WorldProperty property : properties) index.putIfAbsent(property.name(), property);
+      index = new HashMap<>();
+      for (WorldProperty property : properties) index.putIfAbsent(folded(property.name()), property);
       propertiesByName = index;
     }
-    return index.get(name);
+    return index.get(folded(name));
+  }
+
+  /** Folds case by String.equalsIgnoreCase's per-character rule; unchanged names are returned as is. */
+  private static String folded(String name) {
+    for (int index = 0; index < name.length(); index++) {
+      char character = name.charAt(index);
+      if (fold(character) != character) {
+        char[] characters = name.toCharArray();
+        for (int rest = index; rest < characters.length; rest++) {
+          characters[rest] = fold(characters[rest]);
+        }
+        return new String(characters);
+      }
+    }
+    return name;
+  }
+
+  private static char fold(char character) {
+    // ASCII gives the same result without the Unicode case tables.
+    if (character < 0x80) {
+      return character >= 'A' && character <= 'Z' ? (char) (character + ('a' - 'A')) : character;
+    }
+    return Character.toLowerCase(Character.toUpperCase(character));
   }
 
   @Override

@@ -44,6 +44,14 @@ final class IndexOps {
           MooValue.Type.LIST, MooValue.Type.MAP, MooValue.Type.WAIF);
       return;
     }
+    if (parentDepth == 1 && collection instanceof ListValue && !(index instanceof IntegerValue)) {
+      ErrorOps.typeMismatch(state, index.type(), world, MooValue.Type.INTEGER);
+      return;
+    }
+    if (parentDepth == 1 && collection instanceof MapValue && ErrorOps.unhashable(index)) {
+      ErrorOps.mapKeyMismatch(state, index.type(), world);
+      return;
+    }
     if (collection instanceof ListValue list && index instanceof IntegerValue integer) {
       MooValue value = list.get(integer.value()).orElse(null);
       if (value == null) {
@@ -129,7 +137,9 @@ final class IndexOps {
     } else if (collection instanceof StringValue string) {
       size = string.length();
     } else {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+      // Toast execute.cc EOP_FIRST and EOP_LAST.
+      ErrorOps.typeMismatch(state, collection.type(), world,
+          MooValue.Type.STRING, MooValue.Type.LIST, MooValue.Type.MAP);
       return;
     }
     frame.operandStack.push(new IntegerValue(last || size == 0 ? size : 1));
@@ -141,6 +151,15 @@ final class IndexOps {
     MooValue end = frame.operandStack.pop();
     MooValue start = frame.operandStack.pop();
     MooValue collection = frame.operandStack.pop();
+    if (!(collection instanceof MapValue || collection instanceof ListValue
+        || collection instanceof StringValue)) {
+      ErrorOps.typeMismatch(state, collection.type(), world,
+          MooValue.Type.LIST, MooValue.Type.MAP, MooValue.Type.STRING);
+      return;
+    }
+    if (rangeBoundsMismatch(state, world, collection, start, end)) {
+      return;
+    }
     if (collection instanceof StringValue string
         && start instanceof IntegerValue first
         && end instanceof IntegerValue last) {
@@ -207,6 +226,30 @@ final class IndexOps {
     frame.instructionPointer++;
   }
 
+  /**
+   * Toast's bound checks for a range read or range assignment on a list, map or string
+   * (execute.cc OP_RANGE_REF and EOP_RANGESET): map bounds must be keys, list and string bounds
+   * integers. Returns whether it raised.
+   */
+  private static boolean rangeBoundsMismatch(
+      VmState state, WorldTxn world, MooValue collection, MooValue start, MooValue end) {
+    if (collection instanceof MapValue) {
+      if (ErrorOps.unhashable(end) || ErrorOps.unhashable(start)) {
+        boolean endCollection = end instanceof ListValue || end instanceof MapValue
+            || end instanceof MooValue.AnonymousObjectValue;
+        ErrorOps.mapKeyMismatch(state, endCollection ? end.type() : start.type(), world);
+        return true;
+      }
+      return false;
+    }
+    if (!(start instanceof IntegerValue) || !(end instanceof IntegerValue)) {
+      ErrorOps.typeMismatch(state,
+          end instanceof IntegerValue ? start.type() : end.type(), world, MooValue.Type.INTEGER);
+      return true;
+    }
+    return false;
+  }
+
   static void setIndex(Frame frame, VmState state, WorldTxn world, boolean parent) {
     IndexContext context = frame.indexCollections.pop();
     MooValue value = frame.operandStack.pop();
@@ -221,8 +264,20 @@ final class IndexOps {
     if (replacement.isEmpty()) {
       return;
     }
-    frame.operandStack.push(replacement.orElseThrow());
-    frame.instructionPointer++;
+    ListOps.pushChecked(frame, state, world, enforceCollectionLimit(replacement.orElseThrow(), world));
+  }
+
+  /**
+   * Toast execute.cc OP_INDEXSET and EOP_RANGESET: a list result is checked against
+   * max_list_value_bytes and a map result against max_map_value_bytes. String results are
+   * checked where they are built.
+   */
+  private static BuiltinResult enforceCollectionLimit(MooValue updated, WorldTxn world) {
+    return switch (updated) {
+      case ListValue list -> ValueLimits.enforceListValueLimit(list, world);
+      case MapValue map -> ValueLimits.enforceMapValueLimit(map, world);
+      default -> BuiltinResult.value(updated);
+    };
   }
 
   private static void dispatchWaifIndexHandler(
@@ -303,6 +358,19 @@ final class IndexOps {
     MooValue start = frame.operandStack.pop();
     MooValue collection = frame.operandStack.pop();
     MooValue updatedCollection;
+    if (!(collection instanceof MapValue || collection instanceof ListValue
+        || collection instanceof StringValue) || collection.type() != value.type()) {
+      if (collection.type() != value.type()) {
+        ErrorOps.typeMismatch(state, value.type(), world, collection.type());
+      } else {
+        ErrorOps.typeMismatch(state, collection.type(), world,
+            MooValue.Type.LIST, MooValue.Type.MAP, MooValue.Type.STRING);
+      }
+      return;
+    }
+    if (rangeBoundsMismatch(state, world, collection, start, end)) {
+      return;
+    }
     if ((collection instanceof StringValue && value instanceof StringValue)
         || (collection instanceof ListValue && value instanceof ListValue)) {
       if (!(start instanceof IntegerValue first) || !(end instanceof IntegerValue last)) {
@@ -374,8 +442,7 @@ final class IndexOps {
       ErrorOps.raise(state, ErrorValue.E_TYPE, world);
       return;
     }
-    frame.operandStack.push(updatedCollection);
-    frame.instructionPointer++;
+    ListOps.pushChecked(frame, state, world, enforceCollectionLimit(updatedCollection, world));
   }
 
 }

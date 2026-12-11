@@ -1,9 +1,17 @@
 package world.mongoose.banteng.runtime;
 
+import java.util.AbstractSet;
+import java.util.LinkedHashMap;
+import java.util.HashSet;
+import java.util.HashMap;
+import java.util.Deque;
+import java.util.ArrayDeque;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +29,7 @@ import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
 import world.mongoose.banteng.world.WorldAnonymousObject;
+import world.mongoose.banteng.world.WorldObject;
 import world.mongoose.banteng.world.WorldProperty;
 import world.mongoose.banteng.world.WorldSnapshot;
 import world.mongoose.banteng.world.WorldWaif;
@@ -32,13 +41,48 @@ import world.mongoose.banteng.runtime.MooRuntime.RuntimeContinuation;
 
 final class FinalizationCollector {
   private final MooRuntime runtime;
-  private volatile @Nullable PermanentReachability permanentReachability;
+  private static final int COMMITTED_REACHABILITY_ENTRIES = 4;
+  private static final int MAX_LAYER_ENTRIES = 4096;
+  // Newest first: reachability of recent committed revisions, which later snapshots extend.
+  private volatile List<PermanentReachability> committedReachability = List.of();
 
+  /**
+   * Anonymous objects and WAIFs reachable from permanent objects at {@code graph}, with how many
+   * permanent or reachable records reference each one ({@code referrers}; absent means none).
+   */
   private record PermanentReachability(
       WorldSnapshot.CollectibleGraph graph,
       Set<AnonymousObjectValue> anonymous,
       Set<WaifValue> waifs,
-      Set<MooValue> traversed) {}
+      Map<MooValue, Integer> referrers) {
+    boolean contains(MooValue value) {
+      return switch (value) {
+        case AnonymousObjectValue identity -> anonymous.contains(identity);
+        case WaifValue identity -> waifs.contains(identity);
+        default -> false;
+      };
+    }
+
+    /** The reachable nodes, where marking can stop: everything they reach is reachable. */
+    Set<MooValue> nodes() {
+      return new AbstractSet<>() {
+        @Override
+        public boolean contains(Object value) {
+          return value instanceof MooValue moo && PermanentReachability.this.contains(moo);
+        }
+
+        @Override
+        public Iterator<MooValue> iterator() {
+          return Stream.<MooValue>concat(anonymous.stream(), waifs.stream()).iterator();
+        }
+
+        @Override
+        public int size() {
+          return anonymous.size() + waifs.size();
+        }
+      };
+    }
+  }
 
   FinalizationCollector(MooRuntime runtime) {
     this.runtime = runtime;
@@ -173,7 +217,8 @@ final class FinalizationCollector {
       scan.taskId = context.taskId;
       scan.begin();
     }
-    PermanentReachability permanent = permanentReachability(snapshot);
+    PermanentReachability permanent =
+        permanentReachability(context.world.baseSnapshot(), snapshot);
     Set<AnonymousObjectValue> unclaimed = new LinkedHashSet<>();
     for (AnonymousObjectValue identity : snapshot.anonymousObjects().keySet()) {
       if (!permanent.anonymous().contains(identity)) unclaimed.add(identity);
@@ -189,7 +234,7 @@ final class FinalizationCollector {
     Set<MooValue> traversed = identitySet();
     Set<WaifValue> visitedWaifs = new LinkedHashSet<>();
     Consumer<MooValue> mark = value ->
-        markReachableAnonymous(value, snapshot, reachable, visitedWaifs, traversed, permanent.traversed());
+        markReachableAnonymous(value, snapshot, reachable, visitedWaifs, traversed, permanent.nodes());
     for (MooValue value : transientRoots) {
       mark.accept(value);
     }
@@ -333,7 +378,7 @@ final class FinalizationCollector {
     }
     context.world.replacePendingFinalization(pending);
     if (scan != null) {
-      scan.traversedValues = permanent.traversed().size() + traversed.size();
+      scan.traversedValues = permanent.nodes().size() + traversed.size();
       scan.reachableAnonymous = permanent.anonymous().size() + reachable.size();
       scan.reachableWaifs = permanent.waifs().size() + visitedWaifs.size();
       scan.worldAnonymous = snapshot.anonymousObjects().size();
@@ -342,19 +387,332 @@ final class FinalizationCollector {
     }
   }
 
-  private PermanentReachability permanentReachability(WorldSnapshot snapshot) {
-    WorldSnapshot.CollectibleGraph graph = snapshot.collectibleGraph();
-    PermanentReachability existing = permanentReachability;
-    if (existing != null && existing.graph().equals(graph)) return existing;
+  /**
+   * Reachability from permanent objects in {@code snapshot}. It extends the committed base's
+   * reachability over the transaction's own edits, and the base's from a cached earlier revision,
+   * tracing every permanent root only when no cached revision can be extended.
+   */
+  private PermanentReachability permanentReachability(WorldSnapshot base, WorldSnapshot snapshot) {
+    PermanentReachability committed = committedReachability(base);
+    if (committed.graph().equals(snapshot.collectibleGraph())) return committed;
+    return extended(committed, snapshot).orElseGet(() -> traced(snapshot));
+  }
+
+  private PermanentReachability committedReachability(WorldSnapshot base) {
+    WorldSnapshot.CollectibleGraph graph = base.collectibleGraph();
+    List<PermanentReachability> cached = committedReachability;
+    for (PermanentReachability entry : cached) {
+      if (entry.graph().equals(graph)) return entry;
+    }
+    PermanentReachability found = null;
+    for (PermanentReachability entry : cached) {
+      found = extended(entry, base).orElse(null);
+      if (found != null) break;
+    }
+    if (found == null) found = traced(base);
+    List<PermanentReachability> next = new ArrayList<>();
+    next.add(found);
+    for (PermanentReachability entry : cached) {
+      if (next.size() < COMMITTED_REACHABILITY_ENTRIES) next.add(entry);
+    }
+    committedReachability = List.copyOf(next);
+    // Nothing older than the oldest cached revision is extended from again.
+    WorldSnapshot.forgetCollectibleHistoryBefore(next.getLast().graph());
+    return found;
+  }
+
+  private static PermanentReachability traced(WorldSnapshot snapshot) {
     Set<AnonymousObjectValue> anonymous = new LinkedHashSet<>();
     Set<WaifValue> waifs = new LinkedHashSet<>();
     Set<MooValue> traversed = identitySet();
     for (MooValue root : snapshot.permanentCollectibleRoots()) {
       markReachableAnonymous(root, snapshot, anonymous, waifs, traversed);
     }
-    PermanentReachability reachable = new PermanentReachability(graph, anonymous, waifs, traversed);
-    permanentReachability = reachable;
-    return reachable;
+    Map<MooValue, Integer> referrers = new HashMap<>();
+    for (WorldObject object : snapshot.objects().values()) {
+      if (object.collectibleProperties().isEmpty()
+          && !object.lastMove().containsCollectibleReferences()) {
+        continue;
+      }
+      for (MooValue value : WorldSnapshot.references(object)) {
+        referrers.merge(value, 1, Integer::sum);
+      }
+    }
+    for (AnonymousObjectValue identity : anonymous) {
+      for (MooValue value : WorldSnapshot.references(snapshot.anonymousObjects().get(identity))) {
+        referrers.merge(value, 1, Integer::sum);
+      }
+    }
+    for (WaifValue identity : waifs) {
+      for (MooValue value : WorldSnapshot.references(snapshot.waifs().get(identity))) {
+        referrers.merge(value, 1, Integer::sum);
+      }
+    }
+    return new PermanentReachability(snapshot.collectibleGraph(), anonymous, waifs, referrers);
+  }
+
+  /** The body {@code node} has in {@code snapshot}, or null when it has none. */
+  private static @Nullable Object body(WorldSnapshot snapshot, MooValue node) {
+    return switch (node) {
+      case AnonymousObjectValue identity -> snapshot.anonymousObjects().get(identity);
+      case WaifValue identity -> snapshot.waifs().get(identity);
+      default -> null;
+    };
+  }
+
+  /**
+   * Extends {@code earlier} to {@code snapshot} over the record edits between them. References a
+   * permanent or reachable record gained mark what they reach. References it lost make their
+   * targets candidates: only the part of the reachable graph the candidates reach can have become
+   * unreachable. In that region a node stays reachable when a permanent or reachable record
+   * outside the region references it (more referrers than in-region referrers) or a reachable
+   * node of the region does; the rest is unreachable. This is trial deletion over the affected
+   * region, as ToastStunt's cycle collector does over its candidate roots (garbage.cc). Empty only
+   * when the edit history between the two graphs is not retained.
+   */
+  private static Optional<PermanentReachability> extended(
+      PermanentReachability earlier, WorldSnapshot snapshot) {
+    Optional<List<WorldSnapshot.CollectibleEdit>> edits =
+        snapshot.collectibleEditsSince(earlier.graph());
+    if (edits.isEmpty()) return Optional.empty();
+    Extension extension = new Extension(earlier, snapshot);
+    List<MooValue> candidates = new ArrayList<>();
+    for (WorldSnapshot.CollectibleEdit edit : edits.orElseThrow()) {
+      // Membership is judged in the earlier graph: a holder first reached during this extension
+      // is counted from its current body when marked, so its own edit must not count it again.
+      if (edit.holder().filter(holder -> !earlier.contains(holder)).isPresent()) continue;
+      for (MooValue value : edit.removed()) {
+        extension.adjust(value, -1);
+        candidates.add(value);
+      }
+      for (MooValue value : edit.added()) {
+        extension.adjust(value, 1);
+      }
+    }
+    for (WorldSnapshot.CollectibleEdit edit : edits.orElseThrow()) {
+      if (edit.holder().filter(holder -> !earlier.contains(holder)).isPresent()) continue;
+      for (MooValue value : edit.added()) extension.mark(value);
+    }
+    extension.collect(candidates);
+    return Optional.of(extension.result());
+  }
+
+  /** The working state of one extension; see {@link #extended}. */
+  private static final class Extension {
+    private final PermanentReachability earlier;
+    private final WorldSnapshot snapshot;
+    private final Set<AnonymousObjectValue> addedAnonymous = new LinkedHashSet<>();
+    private final Set<WaifValue> addedWaifs = new LinkedHashSet<>();
+    private final Set<MooValue> removedNodes = new HashSet<>();
+    private final Map<MooValue, Integer> referrers = new HashMap<>();
+
+    private Extension(PermanentReachability earlier, WorldSnapshot snapshot) {
+      this.earlier = earlier;
+      this.snapshot = snapshot;
+    }
+
+    private boolean reachable(MooValue node) {
+      if (removedNodes.contains(node)) return false;
+      return addedAnonymous.contains(node) || addedWaifs.contains(node) || earlier.contains(node);
+    }
+
+    private int referrers(MooValue node) {
+      Integer count = referrers.get(node);
+      return count != null ? count : earlier.referrers().getOrDefault(node, 0);
+    }
+
+    private void adjust(MooValue node, int delta) {
+      referrers.put(node, referrers(node) + delta);
+    }
+
+    /** Marks {@code node} and what it reaches, counting each newly reachable body's references. */
+    private void mark(MooValue node) {
+      Deque<MooValue> pending = new ArrayDeque<>();
+      pending.add(node);
+      while (!pending.isEmpty()) {
+        MooValue next = pending.removeFirst();
+        if (reachable(next)) continue;
+        if (!removedNodes.remove(next) || !earlier.contains(next)) {
+          switch (next) {
+            case AnonymousObjectValue identity -> addedAnonymous.add(identity);
+            case WaifValue identity -> addedWaifs.add(identity);
+            default -> throw new IllegalArgumentException("not a collectible node: " + next);
+          }
+        }
+        for (MooValue value : WorldSnapshot.references(body(snapshot, next))) {
+          adjust(value, 1);
+          pending.add(value);
+        }
+      }
+    }
+
+    /** Removes the candidates' region that no permanent or reachable referrer outside it holds. */
+    private void collect(List<MooValue> candidates) {
+      Map<MooValue, Set<MooValue>> region = new LinkedHashMap<>();
+      Deque<MooValue> pending = new ArrayDeque<>();
+      for (MooValue candidate : candidates) {
+        if (reachable(candidate)) pending.add(candidate);
+      }
+      while (!pending.isEmpty()) {
+        MooValue node = pending.removeFirst();
+        if (region.containsKey(node)) continue;
+        Set<MooValue> references = WorldSnapshot.references(body(snapshot, node));
+        region.put(node, references);
+        for (MooValue value : references) {
+          if (reachable(value)) pending.add(value);
+        }
+      }
+      if (region.isEmpty()) return;
+      Map<MooValue, Integer> inside = new HashMap<>();
+      for (Set<MooValue> references : region.values()) {
+        for (MooValue value : references) {
+          if (region.containsKey(value)) inside.merge(value, 1, Integer::sum);
+        }
+      }
+      Set<MooValue> live = new HashSet<>();
+      Deque<MooValue> seeds = new ArrayDeque<>();
+      for (MooValue node : region.keySet()) {
+        if (referrers(node) > inside.getOrDefault(node, 0)) seeds.add(node);
+      }
+      while (!seeds.isEmpty()) {
+        MooValue node = seeds.removeFirst();
+        if (!live.add(node)) continue;
+        for (MooValue value : Objects.requireNonNull(region.get(node))) {
+          if (region.containsKey(value)) seeds.add(value);
+        }
+      }
+      for (Map.Entry<MooValue, Set<MooValue>> entry : region.entrySet()) {
+        if (live.contains(entry.getKey())) continue;
+        removedNodes.add(entry.getKey());
+        addedAnonymous.remove(entry.getKey());
+        addedWaifs.remove(entry.getKey());
+        for (MooValue value : entry.getValue()) adjust(value, -1);
+      }
+    }
+
+    private PermanentReachability result() {
+      Set<AnonymousObjectValue> removedAnonymous = new HashSet<>();
+      Set<WaifValue> removedWaifs = new HashSet<>();
+      for (MooValue node : removedNodes) {
+        if (node instanceof AnonymousObjectValue identity && earlier.anonymous().contains(identity)) {
+          removedAnonymous.add(identity);
+        } else if (node instanceof WaifValue identity && earlier.waifs().contains(identity)) {
+          removedWaifs.add(identity);
+        }
+      }
+      return new PermanentReachability(snapshot.collectibleGraph(),
+          LayeredSet.of(earlier.anonymous(), addedAnonymous, removedAnonymous),
+          LayeredSet.of(earlier.waifs(), addedWaifs, removedWaifs),
+          LayeredMap.of(earlier.referrers(), referrers));
+    }
+  }
+
+  /** A read-only base set with a small disjoint addition and a small removal from the base. */
+  private static final class LayeredSet<T> extends AbstractSet<T> {
+    private final Set<T> base;
+    private final Set<T> added;
+    private final Set<T> removed;
+
+    private LayeredSet(Set<T> base, Set<T> added, Set<T> removed) {
+      this.base = base;
+      this.added = added;
+      this.removed = removed;
+    }
+
+    static <T> Set<T> of(Set<T> existing, Set<T> added, Set<T> removed) {
+      if (added.isEmpty() && removed.isEmpty()) return existing;
+      Set<T> base = existing;
+      Set<T> plus = new LinkedHashSet<>();
+      Set<T> minus = new HashSet<>();
+      if (existing instanceof LayeredSet<T> layers) {
+        base = layers.base;
+        plus.addAll(layers.added);
+        minus.addAll(layers.removed);
+      }
+      for (T value : removed) {
+        if (!plus.remove(value)) minus.add(value);
+      }
+      for (T value : added) {
+        if (!minus.remove(value)) plus.add(value);
+      }
+      if (plus.size() + minus.size() <= MAX_LAYER_ENTRIES) {
+        return new LayeredSet<>(base, plus, minus);
+      }
+      Set<T> flat = new LinkedHashSet<>(base);
+      flat.removeAll(minus);
+      flat.addAll(plus);
+      return flat;
+    }
+
+    @Override
+    public boolean contains(Object value) {
+      return added.contains(value) || (base.contains(value) && !removed.contains(value));
+    }
+
+    @Override
+    public Iterator<T> iterator() {
+      return Stream.concat(base.stream().filter(value -> !removed.contains(value)), added.stream())
+          .iterator();
+    }
+
+    @Override
+    public int size() {
+      return base.size() - removed.size() + added.size();
+    }
+  }
+
+  /** A read-only base map whose small overlay replaces counts; a zero count means absent. */
+  private static final class LayeredMap extends AbstractMap<MooValue, Integer> {
+    private final Map<MooValue, Integer> base;
+    private final Map<MooValue, Integer> overlay;
+
+    private LayeredMap(Map<MooValue, Integer> base, Map<MooValue, Integer> overlay) {
+      this.base = base;
+      this.overlay = overlay;
+    }
+
+    static Map<MooValue, Integer> of(
+        Map<MooValue, Integer> existing, Map<MooValue, Integer> changes) {
+      if (changes.isEmpty()) return existing;
+      Map<MooValue, Integer> base = existing;
+      Map<MooValue, Integer> overlay = new HashMap<>();
+      if (existing instanceof LayeredMap layers) {
+        base = layers.base;
+        overlay.putAll(layers.overlay);
+      }
+      overlay.putAll(changes);
+      if (overlay.size() <= MAX_LAYER_ENTRIES) return new LayeredMap(base, overlay);
+      Map<MooValue, Integer> flat = new HashMap<>(base);
+      for (Map.Entry<MooValue, Integer> entry : overlay.entrySet()) {
+        if (entry.getValue() == 0) {
+          flat.remove(entry.getKey());
+        } else {
+          flat.put(entry.getKey(), entry.getValue());
+        }
+      }
+      return flat;
+    }
+
+    @Override
+    public Integer getOrDefault(@Nullable Object key, Integer fallback) {
+      Integer count = overlay.get(key);
+      if (count == null) count = base.get(key);
+      return count == null || count == 0 ? fallback : count;
+    }
+
+    @Override
+    public @Nullable Integer get(@Nullable Object key) {
+      int count = getOrDefault(key, 0);
+      return count == 0 ? null : count;
+    }
+
+    @Override
+    public Set<Map.Entry<MooValue, Integer>> entrySet() {
+      Map<MooValue, Integer> flat = new HashMap<>(base);
+      flat.putAll(overlay);
+      flat.values().removeIf(count -> count == 0);
+      return Collections.unmodifiableMap(flat).entrySet();
+    }
   }
 
   static void collectWaifReferences(
