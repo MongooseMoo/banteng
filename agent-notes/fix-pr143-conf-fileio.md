@@ -6,7 +6,32 @@ builtins/fileio_stdio_buffering.yaml and builtins/fileio_missing_root.yaml (suit
 matching ToastStunt behaviour.
 
 ## State
-Reading done; implementing.
+Done. Files changed: src/main/java/world/mongoose/banteng/builtin/family/FileIoBuiltins.java (rewritten
+builtins and error values), src/main/java/world/mongoose/banteng/builtin/family/StdioFile.java (new: the
+glibc stdio port and errno mapping).
+
+Local Windows run of the three files: 38 of the 43 listed tests pass, plus the rest of each file.
+The 3 that fail locally fail only because of the Windows host, and the code matches Toast/Linux:
+- chmod_errors_name_mode_path_or_chmod: Java has no POSIX permissions on Windows ("Operation not
+  supported"). On Linux, Files.setPosixFilePermissions of a missing path throws NoSuchFileException
+  (checked in WSL with Java 17: probe below), giving "No such file or directory"/"chmod" as Toast does
+  (fileio.cc:1440-1441).
+- blank_name_is_an_ordinary_missing_file: Windows cannot represent a file named " " (InvalidPathException),
+  which Banteng reports as "Invalid pathname". On Linux the path is legal and FileChannel.open throws
+  NoSuchFileException (WSL probe), giving "No such file or directory"/"file_open" (fileio.cc:373-375).
+- mode_type_and_stat_strings (not in the 43; passes on Linux CI): uses file_chmod.
+Also run: every other file-I/O YAML (file_*_call_shapes, file_scan_cursor, fileio, fileio_errors,
+fileio_host_write, fileio_security, fileio_verified, sqlite_security, generated_builtins/file_*):
+all pass locally (232 passed, the 3 above failed, 1 skipped).
+Unit test BuiltinCatalogTest: 116 pass; the 2 failures are crypt and memory_usage, Windows-host tests
+unrelated to file I/O.
+
+Linux NIO probe (WSL, Java 17, scratchpad probe/Probe.java): chmod missing -> NoSuchFileException;
+newDirectoryStream(file) -> NotDirectoryException; FileChannel.open(dir, WRITE) -> FileSystemException
+"Is a directory"; open("file/x") -> "Not a directory"; open(" ") -> NoSuchFileException;
+createDirectory(existing) -> FileAlreadyExistsException; delete(non-empty dir) -> DirectoryNotEmptyException;
+move(dir, non-empty dir, ATOMIC_MOVE) -> "Directory not empty"; unix:* attributes available;
+NUL in a name -> InvalidPathException.
 
 ## Decisions and why
 - Reference source: the oracle profile (profiles/toast/stock-wsl-testdb.json) builds
@@ -61,5 +86,24 @@ Reading done; implementing.
   missing artifacts into a scratch Maven repo and pass an init script (-I) adding it; nothing in the
   repo changes. This affects every agent building Banteng locally.
 
+- file_rename uses ATOMIC_MOVE so it is rename(2): it replaces an existing destination as Toast does;
+  the old Files.move without options refused to.
+- file_stat/file_type follow symbolic links (stat(2), fileio.cc:985) and classify fifo/block/socket
+  from unix:mode; the old code used NOFOLLOW_LINKS.
+- Binary readline/readlines keep the newline as ~0A (in_filter of the whole getline result,
+  fileio.cc:537); the old code stripped \n and \r.
+- file_readlines' permission check moved inside the builtin (registry permission ANY) because
+  fileio.cc:595-600 checks the line range before the caller.
+- Handle numbers are allocated before fopen and released on failure (fileio.cc:371-375), and the quota
+  compares as size_t against (int) file_io_max_files, so a negative option never limits.
+- On Windows only: stat permission bits come from DOS attributes the way the Microsoft C runtime's _stat
+  reports them (user bits copied to group/other); a name Windows cannot represent is "Invalid pathname".
+
+## Not matched (documented, not tested by the suite)
+- Stat of a handle uses the handle's path, not fstat(2): a removed-but-open file gives ENOENT where Toast
+  still reports it.
+- A directory handle's SEEK_END fails EINVAL; Linux lseek on a directory fd depends on the filesystem.
+- file_list sorts names; Toast returns readdir order (filesystem dependent).
+
 ## Next step
-Implement the stdio port and error values in FileIoBuiltins.java.
+None for this task. CI (Linux) is the authority for the two Windows-host tests above.
