@@ -5,6 +5,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.IdentityHashMap;
@@ -50,6 +51,9 @@ public final class WorldTxn implements AutoCloseable {
   private boolean callableVerbLookupChanged;
   private boolean pendingFinalizationWritten;
   private boolean completed;
+  // WAIF propdef lists by class, valid while working.objects() is this map instance.
+  private @Nullable Map<Long, WorldObject> waifPropdefsObjects;
+  private final Map<Long, List<WorldProperty>> waifPropdefsByClass = new HashMap<>();
 
   /** Creates the committed world owner from immutable snapshots of the supplied records. */
   public WorldTxn(List<Long> players, List<WorldObject> objects) {
@@ -1159,8 +1163,15 @@ public final class WorldTxn implements AutoCloseable {
   }
 
   /** The class's current WAIF propdefs (Toast waif.cc gen_waif_propdefs). */
+  @SuppressWarnings("ReferenceEquality") // the memo is valid for one objects map instance
   private List<WorldProperty> waifPropdefs(long classId) {
-    return WaifPropdefs.of(classId, id -> object(id).orElse(null));
+    Map<Long, WorldObject> objects = working.objects();
+    if (waifPropdefsObjects != objects) {
+      waifPropdefsByClass.clear();
+      waifPropdefsObjects = objects;
+    }
+    return waifPropdefsByClass.computeIfAbsent(
+        classId, id -> List.copyOf(WaifPropdefs.of(id, objects::get)));
   }
 
   /**
@@ -1186,8 +1197,11 @@ public final class WorldTxn implements AutoCloseable {
       }
       return;
     }
-    List<WorldProperty> slots =
-        WaifPropdefs.reconcile(body.properties(), waifPropdefs(classId));
+    List<WorldProperty> definitions = waifPropdefs(classId);
+    if (WaifPropdefs.sameNames(body.properties(), definitions)) {
+      return;
+    }
+    List<WorldProperty> slots = WaifPropdefs.reconcile(body.properties(), definitions);
     if (!WaifPropdefs.sameSlots(slots, body.properties())) {
       replaceWaif(identity, new WorldWaif(slots));
     }

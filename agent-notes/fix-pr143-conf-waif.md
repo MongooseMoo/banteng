@@ -81,5 +81,11 @@ pipes on Windows). Committed on fix/pr143-conf-waif. Full-suite regression run a
 - The shared Gradle cache briefly lost net.ltgt.errorprone and this sandbox cannot reach
   plugins.gradle.org; the build worked again once the plugin reappeared in the cache.
 
+- Performance: syncWaif runs on every WAIF property access. WorldTxn memoizes each class's propdef list
+  per working.objects() map instance, and syncWaif returns at once when the WAIF's slot names already are
+  the class's propdefs (Toast's pointer-equal shortcut), so an up-to-date WAIF costs one list compare.
+- Not modelled: suspended-task programs recompiled at load (DurableTaskCodec) do not intern their literals,
+  where Toast's load-time str_intern would; only matters for WAIF propdef identity across a restart.
+
 ## Next step
 Compare the full local conformance run with the CI failure list; run unit tests for changed files.
