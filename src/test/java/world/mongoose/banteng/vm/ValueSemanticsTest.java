@@ -2,6 +2,7 @@ package world.mongoose.banteng.vm;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,7 +42,7 @@ final class ValueSemanticsTest {
 
     StringValue upper = StringValue.of("À".getBytes(StandardCharsets.UTF_8));
     StringValue lower = StringValue.of("à".getBytes(StandardCharsets.UTF_8));
-    assertEquals(upper, lower);
+    assertNotEquals(upper, lower);
     assertFalse(standard.equal(upper, lower, false));
     assertTrue(standard.compare(text("A"), BooleanValue.TRUE, false) > 0);
     assertEquals(1, standard.compare(new FloatValue(Double.NaN), new FloatValue(1), false));

@@ -87,5 +87,18 @@ pipes on Windows). Committed on fix/pr143-conf-waif. Full-suite regression run a
 - Not modelled: suspended-task programs recompiled at load (DurableTaskCodec) do not intern their literals,
   where Toast's load-time str_intern would; only matters for WAIF propdef identity across a restart.
 
+- Regression checks. Full local suite (-m "admission or conformance", Windows): 157 failed; none of the
+  22 targets; 125 are in the CI failure list (scratchpad names.txt); the 32 others are Windows-local:
+  crypt/bcrypt, fileio, memory_usage, spellcheck, ctime clamp, startup_repair_broken2-5 (also fail on the
+  base commit e6e4d98 built locally) and toastcore lifecycle (fixture toastcore.db missing locally).
+- Unit tests (:test, 821): 8 failed after the change. Updated for Toast behaviour:
+  MooValueTest/ValueSemanticsTest asserted Java StringValue.equals folds Unicode (now ASCII, as Toast);
+  WaifCallbackNamesTest called waif:(":probe")() expecting :probe (Toast calls ::probe; now uses
+  waif:("probe")()); MooVmTest waif rename expected a WAIF whose class cache had been dropped by
+  add_property before the rename to keep its value (Toast loses it: #8's cache is null at rename time,
+  db_properties.cc insert_prop_recursively -> insert_prop2:140, waif.cc 147-180), now expects 1.
+  The other 4 (OperationsCommandTest x2, crypt vector, memory_usage) fail identically on the base
+  commit e6e4d98 on this Windows host (checked: same 4 of 120 in those two classes).
+
 ## Next step
-Compare the full local conformance run with the CI failure list; run unit tests for changed files.
+Done for this task. CI on Linux will confirm; nothing pushed (not in scope).
