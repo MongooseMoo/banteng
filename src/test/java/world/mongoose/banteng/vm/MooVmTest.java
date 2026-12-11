@@ -1269,7 +1269,7 @@ final class MooVmTest {
         12 PUSH_STRING 5
         13 LIST_APPEND 0
         14 ITERATE 29 i,j
-        15 LOAD_LOCAL 26
+        15 LOAD_LOCAL 25
         16 PUSH_INTEGER 2
         17 GREATER_THAN
         18 JUMP_IF_FALSE 21
@@ -1277,7 +1277,7 @@ final class MooVmTest {
         20 JUMP 21
         21 PUSH_CLEAR 24
         22 LIST_EXTEND 1
-        23 LOAD_LOCAL 25
+        23 LOAD_LOCAL 26
         24 LIST_APPEND 0
         25 DUP
         26 STORE_LOCAL 24
