@@ -77,7 +77,7 @@ public final class FileIoBuiltins {
     registrar.builtin("file_rename", List.of(new CallShape(List.of(STRING, STRING), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> rename(call.arguments()));
     registrar.builtin("file_chmod", List.of(new CallShape(List.of(STRING, STRING), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> chmod(call.arguments()));
     registrar.builtin("file_size", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> statField(call.arguments(), info -> new IntegerValue(info.size)));
-    registrar.builtin("file_mode", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> statField(call.arguments(), info -> StringValue.of(info.mode)));
+    registrar.builtin("file_mode", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> statField(call.arguments(), info -> StringValue.of(info.mode())));
     registrar.builtin("file_type", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> statField(call.arguments(), info -> StringValue.of(info.type)));
     registrar.builtin("file_last_access", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> statField(call.arguments(), info -> new IntegerValue(info.access)));
     registrar.builtin("file_last_modify", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> statField(call.arguments(), info -> new IntegerValue(info.modify)));
@@ -480,7 +480,7 @@ public final class FileIoBuiltins {
                   List.of(
                       StringValue.of(filename),
                       StringValue.of(info.type),
-                      StringValue.of(info.mode),
+                      StringValue.of(info.mode()),
                       new IntegerValue(info.size))));
         } else {
           values.add(StringValue.of(filename));
@@ -588,7 +588,7 @@ public final class FileIoBuiltins {
 
   /** file_stat (fileio.cc:973) followed by one builtin's view of the stat buffer. */
   private synchronized BuiltinResult statField(
-      List<MooValue> arguments, java.util.function.Function<FileInfo, MooValue> field) {
+      List<MooValue> arguments, StatView field) {
     MooValue spec = arguments.get(0);
     String name;
     Path path;
@@ -614,12 +614,12 @@ public final class FileIoBuiltins {
     }
   }
 
-  private static MooValue statList(FileInfo info) {
+  private static MooValue statList(FileInfo info) throws IOException {
     return new ListValue(
         List.of(
             new IntegerValue(info.size),
             StringValue.of(info.type),
-            StringValue.of(info.mode),
+            StringValue.of(info.mode()),
             StringValue.of(""),
             StringValue.of(""),
             new IntegerValue(info.access),
@@ -652,10 +652,16 @@ public final class FileIoBuiltins {
       BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
       String type =
           attributes.isRegularFile() ? "reg" : attributes.isDirectory() ? "dir" : "unknown";
+      String permissions;
+      try {
+        permissions = modeString(Files.getPosixFilePermissions(path));
+      } catch (UnsupportedOperationException notPosix) {
+        permissions = null;
+      }
       return new FileInfo(
           attributes.size(),
           type,
-          modeString(Files.getPosixFilePermissions(path)),
+          permissions,
           seconds(attributes.lastAccessTime()),
           seconds(attributes.lastModifiedTime()),
           seconds(attributes.lastModifiedTime()));
@@ -673,8 +679,16 @@ public final class FileIoBuiltins {
     }
   }
 
+  /**
+   * file_resolve_path (fileio.cc:318). A name the host cannot represent as a path (on Windows, for
+   * example a trailing space) is treated as an invalid pathname.
+   */
   private @Nullable Path resolve(String name) {
-    return root.resolve(name);
+    try {
+      return root.resolve(name);
+    } catch (java.nio.file.InvalidPathException unrepresentable) {
+      return null;
+    }
   }
 
   /** server_int_option("file_io_max_files", FILE_IO_MAX_FILES) (fileio.cc:135; server.cc:1421). */
@@ -904,7 +918,22 @@ public final class FileIoBuiltins {
     return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("Invalid binary string"), handle);
   }
 
-  private record FileInfo(long size, String type, String mode, long access, long modify, long change) {}
+  /** A stat buffer; the permission bits are null on a host without POSIX permissions. */
+  private record FileInfo(
+      long size, String type, @Nullable String permissions, long access, long modify, long change) {
+    String mode() throws IOException {
+      if (permissions == null) {
+        throw new ErrnoException("Operation not supported");
+      }
+      return permissions;
+    }
+  }
+
+  /** One builtin's view of a stat buffer. */
+  @FunctionalInterface
+  private interface StatView {
+    MooValue apply(FileInfo info) throws IOException;
+  }
 
   /** One file_table entry (fileio.cc:59); the stream is null only while fopen runs. */
   private record Handle(String name, Path path, Mode mode, @Nullable StdioFile file) {
