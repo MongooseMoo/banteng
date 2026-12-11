@@ -262,3 +262,8 @@ test Toast can run is selected and a missing builtin fails.
   next push. Next: CI green and code scanning clear; if GitHub still reports
   BLOCKED with every required check green, read the ruleset's merge_queue
   rule (merge happens through the queue). No line-by-line review done.
+- Run 48687484877 (head with the note commits): code scanning shows no open
+  alerts. "Static analysis & tests" failed before compiling: Gradle got HTTP
+  429 Too Many Requests from repo.maven.apache.org fetching
+  org.openrewrite:rewrite-bom:8.89.0 (transient, not code). Next: rerun the
+  failed job once the run completes, watch to green.
