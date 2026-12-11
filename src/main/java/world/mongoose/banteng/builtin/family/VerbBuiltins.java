@@ -25,6 +25,7 @@ import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
+import world.mongoose.banteng.value.MooValue.WaifValue;
 import static world.mongoose.banteng.world.Access.resolveOwnershipPreamble;
 import world.mongoose.banteng.world.Access;
 import world.mongoose.banteng.world.ArgSpec;
@@ -111,6 +112,9 @@ public final class VerbBuiltins {
             location = world.verbLocation(anonymous, name, true).orElseThrow();
             owner = body.owner();
             flags = body.flags();
+        } else if (target instanceof WaifValue) {
+            // Toast verbs.cc bf_respond_to: a waif passes is_object() and fails is_valid().
+            return BuiltinResult.error(ErrorValue.E_INVARG);
         } else {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
@@ -121,7 +125,8 @@ public final class VerbBuiltins {
 
     private static BuiltinResult disassemble(
             List<MooValue> arguments, WorldTxn world, long programmer) {
-        if (!(arguments.get(0) instanceof ObjectValue object)) {
+        MooValue receiver = arguments.get(0);
+        if (!(receiver instanceof ObjectValue) && !(receiver instanceof WaifValue)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
         MooValue descriptor = arguments.get(1);
@@ -129,6 +134,10 @@ public final class VerbBuiltins {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
         if (descriptor instanceof IntegerValue integer && integer.value() <= 0) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        // Toast disassemble.cc bf_disassemble: is_object(), descriptor, then is_valid().
+        if (!(receiver instanceof ObjectValue object)) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         WorldObject target = world.object(object.value()).orElse(null);
@@ -350,6 +359,9 @@ public final class VerbBuiltins {
             owner = target.owner();
             flags = target.flags();
             verbs = target.verbs();
+        } else if (receiver instanceof WaifValue) {
+            // Toast verbs.cc bf_verbs: a waif passes is_object() and fails is_valid().
+            return BuiltinResult.error(ErrorValue.E_INVARG);
         } else {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
@@ -376,7 +388,8 @@ public final class VerbBuiltins {
     private static BuiltinResult verbInfo(
             List<MooValue> arguments, WorldTxn world, long programmer) {
         MooValue receiver = arguments.get(0);
-        if (!(receiver instanceof ObjectValue) && !(receiver instanceof AnonymousObjectValue)) {
+        if (!(receiver instanceof ObjectValue) && !(receiver instanceof AnonymousObjectValue)
+                && !(receiver instanceof WaifValue)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
         MooValue descriptor = arguments.get(1);
@@ -696,7 +709,8 @@ public final class VerbBuiltins {
             List<MooValue> arguments, WorldTxn world, long programmer,
             Function<WorldVerb, BuiltinResult> reader) {
         MooValue receiver = arguments.get(0);
-        if (!(receiver instanceof ObjectValue) && !(receiver instanceof AnonymousObjectValue)) {
+        if (!(receiver instanceof ObjectValue) && !(receiver instanceof AnonymousObjectValue)
+                && !(receiver instanceof WaifValue)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
         MooValue descriptor = arguments.get(1);

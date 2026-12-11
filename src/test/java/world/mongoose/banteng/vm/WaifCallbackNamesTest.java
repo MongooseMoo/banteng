@@ -52,7 +52,8 @@ final class WaifCallbackNamesTest {
 
   @Test
   void waifLocalNamesAndActivationNamesSurviveDispatchAndResume() {
-    for (String operation : List.of("waif[1]", "(waif[1] = 42)", "waif:probe()", "waif:(\":probe\")()")) {
+    for (String operation : List.of("waif[1]", "(waif[1] = 42)", "waif:probe()", "waif:(\"probe\")()")) {
+      // Toast execute.cc OP_CALL_VERB prepends one ':' to any supplied waif verb name.
       String calledName = operation.contains("probe") ? ":probe"
           : operation.contains("42") ? ":_set_index" : ":_index";
       for (boolean suspend : List.of(false, true)) {

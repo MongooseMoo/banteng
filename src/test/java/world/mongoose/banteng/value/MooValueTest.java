@@ -150,7 +150,7 @@ final class MooValueTest {
   }
 
   @Test
-  void stringsFoldValidUtf8ButOnlyAsciiWithinInvalidByteArrays() {
+  void stringsFoldOnlyAsciiLettersLikeToastStrcasecmp() {
     StringValue upper = StringValue.of("Wizard");
     StringValue lower = StringValue.of("wIZARD");
     StringValue upperUtf8 = StringValue.of("À".getBytes(StandardCharsets.UTF_8));
@@ -160,8 +160,7 @@ final class MooValueTest {
 
     assertEquals(upper, lower);
     assertEquals(upper.hashCode(), lower.hashCode());
-    assertEquals(upperUtf8, lowerUtf8);
-    assertEquals(upperUtf8.hashCode(), lowerUtf8.hashCode());
+    assertNotEquals(upperUtf8, lowerUtf8);
     assertEquals(invalidUpper, invalidLower);
     assertEquals(invalidUpper.hashCode(), invalidLower.hashCode());
     assertNotEquals(

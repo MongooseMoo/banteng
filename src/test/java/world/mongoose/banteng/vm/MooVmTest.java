@@ -5404,7 +5404,9 @@ final class MooVmTest {
         new ListValue(List.of(
             new IntegerValue(5),
             new ListValue(List.of(
-                new IntegerValue(3), new IntegerValue(5), ErrorValue.E_PROPNF, new IntegerValue(6))),
+                // d's class cache was dropped by add_property before the rename, so d still holds
+                // the old ":foo" propdef and its 6 is lost (waif.cc waif_rename_propdef).
+                new IntegerValue(3), new IntegerValue(5), ErrorValue.E_PROPNF, new IntegerValue(1))),
             new ListValue(List.of(ErrorValue.E_PROPNF, ErrorValue.E_PROPNF)),
             new ListValue(List.of(new IntegerValue(1), new IntegerValue(1))),
             ErrorValue.E_PROPNF,

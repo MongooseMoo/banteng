@@ -344,7 +344,8 @@ public final class MooVm {
           lookupName = verbName;
           resolution = world.resolveVerb(anonymous, lookupName, true).orElse(null);
         } else if (receiverValue instanceof WaifValue waif) {
-          lookupName = verbName.startsWith(":") ? verbName : ":" + verbName;
+          // Toast execute.cc OP_CALL_VERB: a waif call always prepends one WAIF_VERB_PREFIX.
+          lookupName = ":" + verbName;
           resolution = world.resolveVerb(waif.classObject().value(), lookupName, true).orElse(null);
         } else {
           Optional<String> prototypeProperty = primitivePrototypeProperty(receiverValue);

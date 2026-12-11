@@ -2,10 +2,7 @@ package world.mongoose.banteng.value;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -293,9 +290,20 @@ public sealed interface MooValue
 
     private static final Charset CHARSET = StandardCharsets.ISO_8859_1;
     private final byte[] bytes;
+    /**
+     * This value's text, kept so that every text() of one value is the same String instance. Toast
+     * shares one string pointer between a value and what stores it (add_property's str_ref), and
+     * WAIF propdefs compare those pointers; Banteng compares these instances.
+     */
+    private volatile @Nullable String text;
 
     private StringValue(byte[] ownedBytes) {
       bytes = ownedBytes;
+    }
+
+    private StringValue(byte[] ownedBytes, String text) {
+      bytes = ownedBytes;
+      this.text = text;
     }
 
     /** Creates a binary string by taking a defensive copy of {@code bytes}. */
@@ -311,7 +319,13 @@ public sealed interface MooValue
 
     /** Encodes {@code text} as one Latin-1 byte per character. */
     public static StringValue of(String text) {
-      return new StringValue(text.getBytes(CHARSET));
+      byte[] encoded = text.getBytes(CHARSET);
+      for (int index = 0; index < text.length(); index++) {
+        if (text.charAt(index) > 0xff) {
+          return new StringValue(encoded);
+        }
+      }
+      return new StringValue(encoded, text);
     }
 
     /** Returns the one encoding used by MOO strings and their external streams. */
@@ -331,7 +345,17 @@ public sealed interface MooValue
 
     /** Decodes the binary string as Latin-1 text without losing any byte values. */
     public String text() {
-      return new String(bytes, CHARSET);
+      String cached = text;
+      if (cached == null) {
+        synchronized (bytes) {
+          cached = text;
+          if (cached == null) {
+            cached = new String(bytes, CHARSET);
+            text = cached;
+          }
+        }
+      }
+      return cached;
     }
 
     /** Returns the byte length of this string. */
@@ -408,14 +432,7 @@ public sealed interface MooValue
       if (!(other instanceof StringValue string)) {
         return false;
       }
-      if (bytes.length == 0 || string.bytes.length == 0) {
-        return bytes.length == string.bytes.length;
-      }
-      Optional<String> decoded = decodeValidUtf8(bytes);
-      Optional<String> otherDecoded = decodeValidUtf8(string.bytes);
-      if (decoded.isPresent() && otherDecoded.isPresent()) {
-        return foldUnicode(decoded.orElseThrow()).equals(foldUnicode(otherDecoded.orElseThrow()));
-      }
+      // Toast utils.cc equality(): strcasecmp folds ASCII letters only.
       if (bytes.length != string.bytes.length) {
         return false;
       }
@@ -429,10 +446,6 @@ public sealed interface MooValue
 
     @Override
     public int hashCode() {
-      Optional<String> decoded = decodeValidUtf8(bytes);
-      if (decoded.isPresent()) {
-        return foldUnicode(decoded.orElseThrow()).hashCode();
-      }
       int hash = 1;
       for (byte value : bytes) {
         hash = 31 * hash + Byte.toUnsignedInt(foldAscii(value));
@@ -445,28 +458,6 @@ public sealed interface MooValue
       return toLiteral();
     }
 
-    private static Optional<String> decodeValidUtf8(byte[] value) {
-      try {
-        return Optional.of(
-            StandardCharsets.UTF_8
-                .newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(value))
-                .toString());
-      } catch (CharacterCodingException error) {
-        return Optional.empty();
-      }
-    }
-
-    private static String foldUnicode(String value) {
-      StringBuilder folded = new StringBuilder(value.length());
-      value
-          .codePoints()
-          .map(codePoint -> Character.toLowerCase(Character.toUpperCase(codePoint)))
-          .forEach(folded::appendCodePoint);
-      return folded.toString();
-    }
 
     private static byte foldAscii(byte value) {
       int unsigned = Byte.toUnsignedInt(value);
@@ -529,10 +520,13 @@ public sealed interface MooValue
     }
   }
 
-  /** A MOO WAIF with identity semantics and immutable class and owner references. */
+  /**
+   * A MOO WAIF with identity semantics and an immutable owner. Its class is #-1 once an access has
+   * seen the class object gone (Toast waif.cc invalidate_waif sets w->_class in place).
+   */
   final class WaifValue implements MooValue {
     private final long keyOrder = ValueSemantics.nextIdentityKeyOrder();
-    private final ObjectValue classObject;
+    private volatile ObjectValue classObject;
     private final ObjectValue owner;
 
     public WaifValue(ObjectValue classObject, ObjectValue owner) {
@@ -547,6 +541,11 @@ public sealed interface MooValue
     /** Returns this WAIF's class object. */
     public ObjectValue classObject() {
       return classObject;
+    }
+
+    /** Marks this WAIF invalid: its class becomes #-1 for every holder of it. */
+    public void invalidateClass() {
+      classObject = new ObjectValue(-1);
     }
 
     /** Returns this WAIF's owner. */
