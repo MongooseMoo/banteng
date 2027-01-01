@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 
 final class MooValueTest {
   @Test
-  void familyIsClosedOverExactlyTheTenAuthorizedValues() {
+  void familyIsClosedOverExactlyTheAuthorizedValues() {
     assertTrue(MooValue.class.isSealed());
     assertEquals(
         Set.of(
@@ -40,10 +40,11 @@ final class MooValueTest {
             WaifValue.class,
             ErrorValue.class,
             ListValue.class,
-            MapValue.class),
+            MapValue.class,
+            MooValue.NoneValue.class),
         Set.of(MooValue.class.getPermittedSubclasses()));
     assertEquals(
-        List.of(0, 1, 2, 3, 4, 9, 10, 12, 13, 14),
+        List.of(0, 1, 2, 3, 4, 6, 9, 10, 12, 13, 14),
         List.of(MooValue.Type.values()).stream().map(MooValue.Type::code).toList());
   }
 

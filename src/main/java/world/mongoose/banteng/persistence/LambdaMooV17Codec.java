@@ -404,7 +404,7 @@ public final class LambdaMooV17Codec implements DbCodec {
         Math.toIntExact(
             objects.stream()
                 .flatMap(object -> object.verbs().stream())
-                .filter(verb -> !verb.programSource().isEmpty())
+                .filter(WorldVerb::programmed)
                 .count());
     for (AnonymousObjectValue identity : context.anonymousOrder) {
       programCount =
@@ -412,30 +412,30 @@ public final class LambdaMooV17Codec implements DbCodec {
               programCount,
               Math.toIntExact(
                   Objects.requireNonNull(world.anonymousObjects().get(identity)).verbs().stream()
-                      .filter(verb -> !verb.programSource().isEmpty())
+                      .filter(WorldVerb::programmed)
                       .count()));
     }
     line(output, programCount);
     for (WorldObject object : objects) {
       for (int verbIndex = 0; verbIndex < object.verbs().size(); verbIndex++) {
-        String source = object.verbs().get(verbIndex).programSource();
-        if (source.isEmpty()) {
+        WorldVerb verb = object.verbs().get(verbIndex);
+        if (!verb.programmed()) {
           continue;
         }
         line(output, "#" + object.id() + ":" + verbIndex);
-        writeProgramSource(output, source, "verb program");
+        writeProgramSource(output, verb.programSource(), "verb program");
       }
     }
     for (AnonymousObjectValue identity : context.anonymousOrder) {
       WorldAnonymousObject object = Objects.requireNonNull(world.anonymousObjects().get(identity));
       long objectId = Objects.requireNonNull(context.anonymousIds.get(identity));
       for (int verbIndex = 0; verbIndex < object.verbs().size(); verbIndex++) {
-        String source = object.verbs().get(verbIndex).programSource();
-        if (source.isEmpty()) {
+        WorldVerb verb = object.verbs().get(verbIndex);
+        if (!verb.programmed()) {
           continue;
         }
         line(output, "#" + objectId + ":" + verbIndex);
-        writeProgramSource(output, source, "verb program");
+        writeProgramSource(output, verb.programSource(), "verb program");
       }
     }
   }
@@ -738,6 +738,7 @@ public final class LambdaMooV17Codec implements DbCodec {
       case MAP -> V17Format.ValueTag.MAP;
       case ANONYMOUS -> V17Format.ValueTag.ANONYMOUS;
       case WAIF -> V17Format.ValueTag.WAIF;
+      case NONE -> V17Format.ValueTag.NONE;
     };
   }
 
@@ -770,6 +771,7 @@ public final class LambdaMooV17Codec implements DbCodec {
         }
       }
       case AnonymousObjectValue anonymous -> line(output, context.anonymousId(anonymous));
+      case MooValue.NoneValue ignored -> {}
       case WaifValue waif -> {
         Integer existing = context.waifIds.get(waif);
         if (existing != null) {
@@ -898,7 +900,7 @@ public final class LambdaMooV17Codec implements DbCodec {
         // Warnings are buffered here and logged in object order by restoreVerb.
         List<String> messages = new ArrayList<>();
         WorldVerb result = new DatabaseVerbCompiler(verbCompiler.knownBuiltin(), messages::add)
-            .compile(slot.objectId(), verb, source);
+            .compile(slot.objectId(), verb, source, WorldVerb.CURRENT_VERSION);
         return new CompiledVerb(result, List.copyOf(messages));
       }));
     }
@@ -910,7 +912,7 @@ public final class LambdaMooV17Codec implements DbCodec {
 
   private WorldVerb restoreVerb(long objectId, RawVerb verb, @Nullable Future<CompiledVerb> compiled)
       throws IOException {
-    if (compiled == null) return verbCompiler.compile(objectId, verb, "");
+    if (compiled == null) return verbCompiler.compile(objectId, verb, null, WorldVerb.CURRENT_VERSION);
     try {
       CompiledVerb result = compiled.get();
       result.log().forEach(verbCompiler.log());

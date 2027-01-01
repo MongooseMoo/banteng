@@ -126,9 +126,9 @@ final class SlotLocalsTest {
     VmState state = new VmState(new TaskOrigin(Map.of("undeclared", new IntegerValue(7)), 0,
         new world.mongoose.banteng.value.MooValue.ObjectValue(-1), "", "", true), new TaskBudget(60000, 5, 50));
     state.ensureRoot(program);
-    state.currentFrame().locals[16] = null;
+    state.currentFrame().locals[16] = world.mongoose.banteng.value.MooValue.NoneValue.NONE;
     VmState restored = VmState.restore(state.snapshot(0));
-    assertNull(restored.currentFrame().locals[16]);
+    assertEquals(world.mongoose.banteng.value.MooValue.NoneValue.NONE, restored.currentFrame().locals[16]);
     assertFalse(restored.currentFrame().namedLocals().containsKey("undeclared"));
   }
 }

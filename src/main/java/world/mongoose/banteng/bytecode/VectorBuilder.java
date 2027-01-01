@@ -255,14 +255,11 @@ final class VectorBuilder {
             default -> 1;
           };
     }
+    int labels = Math.toIntExact(units.stream().filter(unit -> unit == UnitKind.LABEL).count());
     int labelWidth =
         sizeWithoutLabelExpansion <= 256
             ? 1
-            : sizeWithoutLabelExpansion
-                        + units.stream().filter(unit -> unit == UnitKind.LABEL).count()
-                    <= 65_536
-                ? 2
-                : 4;
+            : sizeWithoutLabelExpansion + labels <= 65_536 ? 2 : 4;
     List<Integer> unitOffsets = new ArrayList<>(units.size() + 1);
     unitOffsets.add(0);
     for (int index = 0; index < units.size(); index++) {
@@ -280,6 +277,7 @@ final class VectorBuilder {
         List.copyOf(unitOffsets),
         List.copyOf(calls),
         List.copyOf(handlerGroups),
-        List.copyOf(finallyLabels));
+        List.copyOf(finallyLabels),
+        sizeWithoutLabelExpansion + (labelWidth - 1) * labels);
   }
 }

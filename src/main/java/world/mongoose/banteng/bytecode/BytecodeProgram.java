@@ -9,7 +9,11 @@ import java.util.OptionalLong;
 /** Immutable bytecode for the executable language slice. */
 public record BytecodeProgram(
     List<Instruction> instructions, List<BytecodeProgram> forkVectors, String source,
-    List<String> variableNames) {
+    List<String> variableNames, List<String> variableSpellings) {
+  /**
+   * {@code variableNames} are the lower-case names of the local slots; {@code variableSpellings}
+   * are the same names as the program first wrote them, which is how Toast reports them.
+   */
   public BytecodeProgram {
     instructions =
         instructions.stream()
@@ -28,6 +32,15 @@ public record BytecodeProgram(
     forkVectors = List.copyOf(forkVectors);
     Objects.requireNonNull(source, "source");
     variableNames = List.copyOf(variableNames);
+    variableSpellings = List.copyOf(variableSpellings);
+    if (variableNames.size() != variableSpellings.size()) {
+      throw new IllegalArgumentException("every local slot needs one name and one spelling");
+    }
+  }
+
+  public BytecodeProgram(List<Instruction> instructions, List<BytecodeProgram> forkVectors,
+      String source, List<String> variableNames) {
+    this(instructions, forkVectors, source, variableNames, variableNames);
   }
 
   public BytecodeProgram(List<Instruction> instructions, List<BytecodeProgram> forkVectors, String source) {

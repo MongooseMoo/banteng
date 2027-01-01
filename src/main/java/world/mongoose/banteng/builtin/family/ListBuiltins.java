@@ -304,7 +304,7 @@ public final class ListBuiltins {
 
     private static boolean sortableType(MooValue.Type type) {
         return switch (type) {
-            case INTEGER, OBJECT, ERROR, FLOAT, BOOLEAN, STRING -> true;
+            case INTEGER, OBJECT, ERROR, FLOAT, BOOLEAN, STRING, NONE -> true;
             case LIST, MAP, ANONYMOUS, WAIF -> false;
         };
     }

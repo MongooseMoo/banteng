@@ -18,6 +18,7 @@ import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
 
 import static world.mongoose.banteng.builtin.ValueLimits.valueBytes;
+import world.mongoose.banteng.bytecode.LayoutCompiler;
 import world.mongoose.banteng.host.Libc;
 import world.mongoose.banteng.host.NativeCallException;
 import world.mongoose.banteng.logging.ServerLog;
@@ -299,11 +300,13 @@ public final class ServerBuiltins {
         if (object == null) return BuiltinResult.error(ErrorValue.E_INVIND);
         if (!world.isWizard(programmer)) return BuiltinResult.error(ErrorValue.E_PERM);
 
-        // Logical 64-bit object layout, consistent with value_bytes. Banteng owns
-        // source text rather than Toast's Program allocation for each stored verb.
+        // Toast db_objects.cc db_object_bytes, with its 64-bit structure sizes.
         long bytes = 160L + object.name().length() + 1;
         for (WorldVerb verb : object.verbs()) {
-            bytes += 40L + verb.names().length() + 1 + verb.programSource().length() + 1;
+            bytes += 40L + verb.names().length() + 1;
+            if (verb.programmed()) {
+                bytes += new LayoutCompiler(verb.programSource(), verb.languageVersion()).programBytes();
+            }
         }
         for (WorldProperty property : object.properties()) {
             if (property.defined()) bytes += 16L + property.name().length() + 1;

@@ -117,11 +117,8 @@ final class IndexOps {
     MooValue collection = frame.indexCollections.getFirst().collection();
     if (collection instanceof MapValue map) {
       var keys = map.orderedEntries().stream().map(Map.Entry::getKey).iterator();
-      if (!keys.hasNext()) {
-        ErrorOps.raise(state, ErrorValue.E_RANGE, world);
-        return;
-      }
-      MooValue boundary = keys.next();
+      // Toast execute.cc EOP_FIRST and EOP_LAST push TYPE_NONE for an empty map.
+      MooValue boundary = keys.hasNext() ? keys.next() : MooValue.NoneValue.NONE;
       if (last) {
         while (keys.hasNext()) {
           boundary = keys.next();

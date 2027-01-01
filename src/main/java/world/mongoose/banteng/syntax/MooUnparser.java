@@ -4,7 +4,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.math.BigDecimal;
 import java.util.function.DoubleFunction;
 
@@ -23,25 +22,6 @@ public final class MooUnparser {
   private static final int UNARY_PRECEDENCE = 11;
   private static final int POSTFIX_PRECEDENCE = 12;
   private static final int PRIMARY_PRECEDENCE = 13;
-  private static final Set<String> KEYWORDS =
-      Set.of(
-          "if",
-          "elseif",
-          "else",
-          "endif",
-          "while",
-          "endwhile",
-          "for",
-          "in",
-          "endfor",
-          "fork",
-          "endfork",
-          "try",
-          "except",
-          "finally",
-          "endtry",
-          "return",
-          "any");
 
   private MooUnparser() {}
 
@@ -269,7 +249,8 @@ public final class MooUnparser {
                       .orElse("");
         }
         case Ast.Call call -> {
-          rendered = call.name() + "(" + joinExpressions(call.arguments()) + ")";
+          // Toast prints the name a builtin is registered with, and all of those are lower case.
+          rendered = call.name().toLowerCase(Locale.ROOT) + "(" + joinExpressions(call.arguments()) + ")";
         }
         case Ast.VerbCall verbCall -> {
           Optional<String> name = staticName(verbCall.name());
@@ -300,7 +281,7 @@ public final class MooUnparser {
           rendered =
               systemName.map(value -> "$" + value).orElseGet(
                   () ->
-                      expression(property.object(), POSTFIX_PRECEDENCE)
+                      propertyOwner(property.object())
                           + "."
                           + (name.isEmpty()
                               ? "("
@@ -370,6 +351,12 @@ public final class MooUnparser {
           ? "(" + rendered + ")" : rendered;
     }
 
+    /** Toast unparse.cc EXPR_PROP: the space keeps an integer and the dot from reading as a float. */
+    private String propertyOwner(Ast.Expression object) {
+      return expression(object, POSTFIX_PRECEDENCE)
+          + (object instanceof Ast.IntegerLiteral ? " " : "");
+    }
+
     private String assignmentTarget(Ast.AssignmentTarget target) {
       if (target instanceof Ast.VariableTarget variable) {
         return canonicalVariableName(variable.name());
@@ -380,7 +367,7 @@ public final class MooUnparser {
         if (systemName.isPresent()) {
           return "$" + systemName.orElseThrow();
         }
-        return expression(property.object(), POSTFIX_PRECEDENCE)
+        return propertyOwner(property.object())
             + "."
             + (name.isEmpty()
                 ? "(" + expression(property.property(), ASSIGNMENT_PRECEDENCE) + ")"
@@ -426,7 +413,7 @@ public final class MooUnparser {
   }
 
   private static Optional<String> staticName(Ast.Expression expression) {
-    if (!(expression instanceof Ast.StringLiteral string) || !isIdentifier(string.value())) {
+    if (!(expression instanceof Ast.StringLiteral string) || !MooParser.isIdentifier(string.value())) {
       return Optional.empty();
     }
     return Optional.of(string.value());
@@ -437,21 +424,6 @@ public final class MooUnparser {
       return Optional.empty();
     }
     return staticName(name);
-  }
-
-  private static boolean isIdentifier(String value) {
-    if (value.isEmpty()
-        || !MooLexer.isIdentifierStart(value.charAt(0))
-        || MooLexer.isErrorName(value)
-        || KEYWORDS.contains(value.toLowerCase(Locale.ROOT))) {
-      return false;
-    }
-    for (int index = 1; index < value.length(); index++) {
-      if (!MooLexer.isIdentifierPart(value.charAt(index))) {
-        return false;
-      }
-    }
-    return true;
   }
 
   private static String canonicalVariableName(String name) {

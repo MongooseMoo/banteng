@@ -5,6 +5,7 @@ import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
+import world.mongoose.banteng.value.MooValue.NoneValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
@@ -21,14 +22,14 @@ final class PropertyOps {
 
   static void loadLocal(Frame frame, int slot, boolean clear, VmState state, WorldTxn world) {
     MooValue value = frame.locals[slot];
-    if (value == null) {
+    if (value == NoneValue.NONE) {
       String name = frame.program.instructions().get(frame.instructionPointer).text()
           .orElse(frame.program.variableNames().get(slot));
       ErrorOps.notFound(state, ErrorValue.E_VARNF, new ObjectValue(-1), name, world, true);
       return;
     }
     frame.operandStack.push(value);
-    if (clear) frame.locals[slot] = null;
+    if (clear) frame.locals[slot] = NoneValue.NONE;
     frame.instructionPointer++;
   }
 

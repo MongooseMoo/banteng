@@ -54,7 +54,8 @@ public final class DurableTaskCodec {
         program.forkVectors().stream()
             .map(vector -> shiftSourceLines(vector, offset))
             .toList();
-    return new BytecodeProgram(instructions, forkVectors, program.source(), program.variableNames());
+    return new BytecodeProgram(instructions, forkVectors, program.source(),
+        program.variableNames(), program.variableSpellings());
   }
 
   public static VmSnapshot.Frame importActivation(
@@ -88,9 +89,10 @@ public final class DurableTaskCodec {
         importStructuralStack(structural, activation.operandStack());
     Map<String, MooValue> locals = VmState.constantLocals(selected);
     activation.locals().forEach((name, value) -> {
-      String normalized = name.toLowerCase(java.util.Locale.ROOT);
-      if (value.isPresent()) locals.put(normalized, value.orElseThrow());
-      else locals.remove(normalized);
+      int slot = selected.variableNames().indexOf(name.toLowerCase(java.util.Locale.ROOT));
+      String spelling = slot < 0 ? name : selected.variableSpellings().get(slot);
+      if (value.isPresent()) locals.put(spelling, value.orElseThrow());
+      else locals.remove(spelling);
     });
     return new VmSnapshot.Frame(
         site.call().program(),
@@ -254,6 +256,10 @@ public final class DurableTaskCodec {
       int baseDepth = topToBase.size() - topIndex - 1;
       if (!consumed[baseDepth]) {
         SuspendedStackSlot slot = topToBase.get(topIndex);
+        if (slot.kind() == SuspendedStackSlot.Kind.NONE) {
+          ordinary.add(MooValue.NoneValue.NONE);
+          continue;
+        }
         if (slot.value().isEmpty()) {
           throw new IllegalArgumentException(
               "unclaimed v17 runtime control tag " + V17Format.stackTag(slot.kind()));
@@ -942,7 +948,7 @@ public final class DurableTaskCodec {
         layout.resolveStructuralStack(frame.program().source(), -1, canonical, boundary);
     List<SuspendedStackSlot> stack = exportStructuralStack(structural, frame);
     Map<String, Optional<MooValue>> locals = new LinkedHashMap<>();
-    for (String name : frame.program().variableNames()) {
+    for (String name : frame.program().variableSpellings()) {
       locals.put(name, Optional.ofNullable(frame.locals().get(name)));
     }
     Optional<SuspendedActivation.BuiltinContinuation> builtin = exportBuiltin(frame);

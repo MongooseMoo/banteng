@@ -409,8 +409,8 @@ public final class LambdaMooV5Reader implements DbCodec {
       List<WorldVerb> verbs = new ArrayList<>(raw.verbs().size());
       for (int index = 0; index < raw.verbs().size(); index++) {
         RawVerb verb = raw.verbs().get(index);
-        String source = programs.getOrDefault(new ProgramSlot(raw.id(), index), "");
-        verbs.add(verbCompiler.compile(raw.id(), verb, source));
+        String source = programs.get(new ProgramSlot(raw.id(), index));
+        verbs.add(verbCompiler.compile(raw.id(), verb, source, 5));
       }
       RepairedObject topology = Objects.requireNonNull(repaired.get(raw.id()));
       objects.add(
