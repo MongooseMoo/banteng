@@ -41,6 +41,16 @@ call 323, 463, 2436; `length()` 83, 113, 3146; property write 91, 445, 1347; 100
 - Checkpoints are written by one thread of their own from an immutable snapshot, as ToastStunt forks
   a process. They are written in order. The one written at shutdown is waited for.
 
+- The CPU time limit is checked against the clock first. A thread uses no more CPU time than passes
+  on the clock, so the system call is needed only when the limit could have been reached.
+  `seconds_left()` and `yin()` still read the CPU time.
+- A verb call fills the fixed variable slots directly. Only a task's first verb keeps its variables
+  by name, because the task is saved with them.
+- `pass()` no longer hands the caller's own variables to the parent verb. A running ToastStunt gives
+  `E_VARNF` there; two tests had recorded the old behaviour and now follow ToastStunt.
+- Instructions carry their constant, tick cost and scatter pattern, and a loop over a map no longer
+  searches for its place at every step.
+
 ## Surprises
 
 - Mongoose needs `--promote-numbers=true`. Without it the world raises type errors and logs them,

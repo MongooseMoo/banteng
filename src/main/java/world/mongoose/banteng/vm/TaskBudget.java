@@ -2,6 +2,7 @@ package world.mongoose.banteng.vm;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
+import java.util.OptionalLong;
 import java.util.concurrent.TimeUnit;
 
 /** Single-owner resource metering for one task. */
@@ -12,6 +13,8 @@ public final class TaskBudget {
   private long remainingCpuNanos;
   private final long maxStackDepth;
   private long segmentCpuAnchorNanos = -1;
+  /** The System.nanoTime() before which the CPU limit cannot have been reached. */
+  private OptionalLong withinLimitUntil = OptionalLong.empty();
 
   public TaskBudget(long remainingTicks, long secondsLimit, long maxStackDepth) {
     this.remainingTicks = remainingTicks;
@@ -43,9 +46,25 @@ public final class TaskBudget {
     remainingTicks--;
   }
 
+  /**
+   * Whether the slice has used its CPU time. A thread uses no more CPU time than passes on the
+   * clock, so the CPU time, a slow system call, is read only once the clock allows the limit to
+   * have been reached.
+   */
   boolean secondsExhausted() {
-    return (remainingCpuNanos != 0 || elapsedCpuNanos != 0)
-        && Math.max(0L, currentThreadCpuNanos() - segmentCpuAnchorNanos) >= remainingCpuNanos;
+    if (remainingCpuNanos == 0 && elapsedCpuNanos == 0) {
+      return false;
+    }
+    long now = System.nanoTime();
+    if (withinLimitUntil.isPresent() && now - withinLimitUntil.getAsLong() < 0) {
+      return false;
+    }
+    long left = remainingCpuNanos - Math.max(0L, currentThreadCpuNanos() - segmentCpuAnchorNanos);
+    if (left <= 0) {
+      return true;
+    }
+    withinLimitUntil = OptionalLong.of(now + left);
+    return false;
   }
 
   void beginSegment() {

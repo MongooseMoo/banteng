@@ -14,6 +14,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.concurrent.Callable;
+import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import world.mongoose.banteng.bytecode.BytecodeProgram.HandlerSpec;
@@ -25,6 +26,7 @@ import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.NoneValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
+import world.mongoose.banteng.value.ValueSemantics;
 
 /**
  * Explicit heap state for one MOO bytecode execution.
@@ -187,6 +189,12 @@ public final class VmState {
       boolean debug, long player) {}
 
   boolean pushFrame(BytecodeProgram program, Map<String, MooValue> locals, FrameOrigin origin) {
+    return pushFrame(program, locals, Frame.namedSlots(program, locals), origin);
+  }
+
+  /** Enters a frame that takes over {@code slots}; a root frame's task also keeps {@code locals}. */
+  boolean pushFrame(
+      BytecodeProgram program, Map<String, MooValue> locals, MooValue[] slots, FrameOrigin origin) {
     if (origin.returnMode() != ReturnMode.ROOT && frames.size() >= budget.maxStackDepth()) {
       return false;
     }
@@ -196,7 +204,7 @@ public final class VmState {
       this.origin = new TaskOrigin(merged, this.origin.programmer(), this.origin.verbLocation(),
           this.origin.calledVerb(), this.origin.fullVerbName(), this.origin.debug(), origin.player());
     }
-    frames.push(new Frame(program, locals, origin.returnMode(), origin.programmer(),
+    frames.push(new Frame(program, slots, origin.returnMode(), origin.programmer(),
         origin.receiver(), origin.verbLocation(), origin.calledVerb(), origin.fullVerbName(),
         origin.createReturnOverride(), origin.recycleTarget(), origin.moveObject(),
         origin.moveDestination(), origin.movePosition(), origin.anonymousRecycleTarget(),
@@ -602,7 +610,7 @@ public final class VmState {
     Frame frame =
         new Frame(
             snapshot.program(),
-            snapshot.locals(),
+            restoredSlots(snapshot),
             ReturnMode.valueOf(snapshot.returnMode().name()),
             snapshot.programmer(),
             snapshot.receiver(),
@@ -619,10 +627,6 @@ public final class VmState {
             snapshot.threadMode(), snapshot.player());
     frame.builtinContinuation = snapshot.builtinContinuation();
     frame.temporary = snapshot.temporary();
-    Map<String, MooValue> normalized = normalizedLocals(snapshot.locals());
-    for (int slot = 0; slot < frame.locals.length; slot++) {
-      frame.locals[slot] = normalized.getOrDefault(frame.program.variableNames().get(slot), NoneValue.NONE);
-    }
     frame.operandStack.addAll(snapshot.operandStack());
     for (VmSnapshot.IndexState index : snapshot.indexCollections()) {
       frame.indexCollections.addLast(
@@ -652,6 +656,17 @@ public final class VmState {
             });
     frame.instructionPointer = snapshot.instructionPointer();
     return frame;
+  }
+
+  /** A saved frame's variables; a built-in variable it does not name was cleared. */
+  private static MooValue[] restoredSlots(VmSnapshot.Frame snapshot) {
+    List<String> names = snapshot.program().variableNames();
+    Map<String, MooValue> normalized = normalizedLocals(snapshot.locals());
+    MooValue[] slots = new MooValue[names.size()];
+    for (int slot = 0; slot < slots.length; slot++) {
+      slots[slot] = normalized.getOrDefault(names.get(slot), NoneValue.NONE);
+    }
+    return slots;
   }
 
   private static Map<String, MooValue> normalizedLocals(Map<String, MooValue> locals) {
@@ -709,6 +724,26 @@ public final class VmState {
       instructionPointer = target;
     }
 
+    /** A fresh variable table holding only the built-in constants. */
+    static MooValue[] constantSlots(BytecodeProgram program) {
+      MooValue[] slots = new MooValue[program.variableNames().size()];
+      int constants = Math.min(slots.length, CONSTANT_VALUES.length);
+      System.arraycopy(CONSTANT_VALUES, 0, slots, 0, constants);
+      java.util.Arrays.fill(slots, constants, slots.length, NoneValue.NONE);
+      return slots;
+    }
+
+    /** A fresh variable table with the constants and the variables {@code locals} names. */
+    static MooValue[] namedSlots(BytecodeProgram program, Map<String, MooValue> locals) {
+      MooValue[] slots = constantSlots(program);
+      Map<String, MooValue> normalized = normalizedLocals(locals);
+      for (int slot = 0; slot < slots.length; slot++) {
+        MooValue value = normalized.get(program.variableNames().get(slot));
+        if (value != null) slots[slot] = value;
+      }
+      return slots;
+    }
+
     private static MooValue[] constantValues() {
       MooValue[] values = new MooValue[24];
       java.util.Arrays.fill(values, NoneValue.NONE);
@@ -727,11 +762,12 @@ public final class VmState {
 
     final BytecodeProgram program;
     final Deque<MooValue> operandStack = new ArrayDeque<>();
-    final Deque<IndexContext> indexCollections = new ArrayDeque<>();
+    // Most frames never use the next three, so they start without room.
+    final Deque<IndexContext> indexCollections = new ArrayDeque<>(0);
     /** One value per slot of the program; {@link NoneValue#NONE} is an unassigned variable. */
     final MooValue[] locals;
-    final Deque<ActiveHandler> handlers = new ArrayDeque<>();
-    final Deque<VmSnapshot.FinallyState> finallyContinuations = new ArrayDeque<>();
+    final Deque<ActiveHandler> handlers = new ArrayDeque<>(0);
+    final Deque<VmSnapshot.FinallyState> finallyContinuations = new ArrayDeque<>(0);
     final Map<Integer, LoopCursor> loops = new LinkedHashMap<>();
     final ReturnMode returnMode;
     Optional<BuiltinContinuation> builtinContinuation = Optional.empty();
@@ -776,42 +812,7 @@ public final class VmState {
 
     Frame(
         BytecodeProgram program,
-        Map<String, MooValue> locals,
-        ReturnMode returnMode,
-        long programmer,
-        MooValue receiver,
-        MooValue verbLocation,
-        String calledVerb,
-        String fullVerbName,
-        Optional<MooValue> createReturnOverride,
-        OptionalLong recycleTarget,
-        OptionalLong moveObject,
-        OptionalLong moveDestination,
-        OptionalLong movePosition,
-        boolean debug,
-        boolean threadMode) {
-      this(
-          program,
-          locals,
-          returnMode,
-          programmer,
-          receiver,
-          verbLocation,
-          calledVerb,
-          fullVerbName,
-          createReturnOverride,
-          recycleTarget,
-          moveObject,
-          moveDestination,
-          movePosition,
-          Optional.empty(),
-          debug,
-          threadMode, TaskOrigin.initialPlayer(locals));
-    }
-
-    Frame(
-        BytecodeProgram program,
-        Map<String, MooValue> locals,
+        MooValue[] locals,
         ReturnMode returnMode,
         long programmer,
         MooValue receiver,
@@ -828,16 +829,7 @@ public final class VmState {
         boolean threadMode, long player) {
       this.player = player;
       this.program = program;
-      int slots = program.variableNames().size();
-      this.locals = new MooValue[slots];
-      int constants = Math.min(slots, CONSTANT_VALUES.length);
-      System.arraycopy(CONSTANT_VALUES, 0, this.locals, 0, constants);
-      java.util.Arrays.fill(this.locals, constants, slots, NoneValue.NONE);
-      Map<String, MooValue> normalized = normalizedLocals(locals);
-      for (int slot = 0; slot < this.locals.length; slot++) {
-        String name = program.variableNames().get(slot);
-        if (normalized.containsKey(name)) this.locals[slot] = normalized.get(name);
-      }
+      this.locals = locals;
       this.returnMode = returnMode;
       this.programmer = programmer;
       this.receiver = receiver;
@@ -894,6 +886,34 @@ public final class VmState {
     final VmSnapshot.CollectionKind kind;
     final MooValue base;
     Optional<MooValue> next;
+    // A map's entries and where the next one is expected; only the key in next is saved.
+    private @Nullable List<Map.Entry<MooValue, MooValue>> entries;
+    private int position;
+
+    List<Map.Entry<MooValue, MooValue>> mapEntries() {
+      List<Map.Entry<MooValue, MooValue>> ordered = entries;
+      if (ordered == null) {
+        ordered = ((MooValue.MapValue) base).orderedEntries();
+        entries = ordered;
+      }
+      return ordered;
+    }
+
+    /** Moves to the map entry {@code next} names and returns its index. */
+    @SuppressWarnings("ReferenceEquality") // the expected entry holds the very key in next
+    int seek() {
+      List<Map.Entry<MooValue, MooValue>> ordered = mapEntries();
+      MooValue key = next.orElseThrow();
+      if (position >= ordered.size() || ordered.get(position).getKey() != key) {
+        position = 0;
+        while (ValueSemantics.STANDARD.compare(ordered.get(position).getKey(), key, false) != 0) {
+          if (++position == ordered.size()) {
+            throw new IllegalStateException("map loop cursor is not a key in its base");
+          }
+        }
+      }
+      return position++;
+    }
 
     CollectionCursor(
         VmSnapshot.CollectionKind kind, MooValue base, Optional<MooValue> next) {

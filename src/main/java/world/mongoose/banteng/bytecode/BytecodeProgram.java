@@ -1,10 +1,15 @@
 package world.mongoose.banteng.bytecode;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
+import org.jspecify.annotations.Nullable;
+import world.mongoose.banteng.value.MooValue;
 
 /** Immutable bytecode for the executable language slice. */
 public record BytecodeProgram(
@@ -198,18 +203,144 @@ public record BytecodeProgram(
   public static final int UNCOUNTED_STORE = 1;
 
   /** One validated instruction and its explicit operands. */
-  public record Instruction(
-      Opcode opcode,
-      OptionalLong operand,
-      Optional<String> text,
-      Optional<HandlerSpec> handler,
-      int sourceLine,
-      Optional<AstPath> astPath,
-      int localAux,
-      List<Integer> localSlots) {
+  public static final class Instruction {
+    private static final Set<Opcode> COUNTED_OPCODES = Collections.unmodifiableSet(EnumSet.of(
+        Opcode.LIST_EXTEND,
+        Opcode.STORE_LOCAL,
+        Opcode.GET_PROPERTY,
+        Opcode.SET_PROPERTY,
+        Opcode.INDEX,
+        Opcode.RANGE,
+        Opcode.SET_INDEX,
+        Opcode.SET_PARENT_INDEX,
+        Opcode.CALL,
+        Opcode.CALL_VERB,
+        Opcode.NEGATE,
+        Opcode.NOT,
+        Opcode.COMPLEMENT,
+        Opcode.ADD,
+        Opcode.SUBTRACT,
+        Opcode.MULTIPLY,
+        Opcode.DIVIDE,
+        Opcode.REMAINDER,
+        Opcode.POWER,
+        Opcode.BITOR,
+        Opcode.BITAND,
+        Opcode.BITXOR,
+        Opcode.BITSHL,
+        Opcode.BITSHR,
+        Opcode.EQUAL,
+        Opcode.NOT_EQUAL,
+        Opcode.LESS_THAN,
+        Opcode.LESS_THAN_OR_EQUAL,
+        Opcode.GREATER_THAN,
+        Opcode.GREATER_THAN_OR_EQUAL,
+        Opcode.IN,
+        Opcode.FORK,
+        Opcode.JUMP_IF_FALSE,
+        Opcode.JUMP_IF_TRUE,
+        Opcode.ENTER_HANDLER,
+        Opcode.ITERATE,
+        Opcode.ITERATE_RANGE,
+        Opcode.SCATTER));
+
+    private final Opcode opcode;
+    private final OptionalLong operand;
+    private final Optional<String> text;
+    private final Optional<HandlerSpec> handler;
+    private final int sourceLine;
+    private final Optional<AstPath> astPath;
+    private final int localAux;
+    private final List<Integer> localSlots;
+    private final int ticks;
+    // Both made at first use; threads that race here make equal immutable values.
+    private @Nullable List<ScatterBinding> scatterBindings;
+    private @Nullable MooValue constant;
+
+    public Opcode opcode() {
+      return opcode;
+    }
+
+    public OptionalLong operand() {
+      return operand;
+    }
+
+    public Optional<String> text() {
+      return text;
+    }
+
+    public Optional<HandlerSpec> handler() {
+      return handler;
+    }
+
+    public int sourceLine() {
+      return sourceLine;
+    }
+
+    public Optional<AstPath> astPath() {
+      return astPath;
+    }
+
+    public int localAux() {
+      return localAux;
+    }
+
+    public List<Integer> localSlots() {
+      return localSlots;
+    }
+
+    /** How many of the task's ticks this instruction uses. */
+    public int ticks() {
+      return ticks;
+    }
+
+    /** A SCATTER's destinations. */
     public List<ScatterBinding> scatterBindings() {
+      List<ScatterBinding> bindings = scatterBindings;
+      if (bindings == null) {
+        bindings = parseScatterBindings(text.orElseThrow());
+        scatterBindings = bindings;
+      }
+      return bindings;
+    }
+
+    /** The value a PUSH_INTEGER, PUSH_FLOAT, PUSH_STRING, PUSH_OBJECT or PUSH_ERROR pushes. */
+    public MooValue constant() {
+      MooValue value = constant;
+      if (value == null) {
+        value = switch (opcode) {
+          case PUSH_INTEGER -> new MooValue.IntegerValue(operand.orElseThrow());
+          case PUSH_FLOAT ->
+              new MooValue.FloatValue(Double.longBitsToDouble(operand.orElseThrow()));
+          case PUSH_STRING -> MooValue.StringValue.of(text.orElseThrow());
+          case PUSH_OBJECT -> new MooValue.ObjectValue(operand.orElseThrow());
+          case PUSH_ERROR -> MooValue.ErrorValue.valueOf(text.orElseThrow());
+          default -> throw new IllegalStateException(opcode + " pushes no constant");
+        };
+        constant = value;
+      }
+      return value;
+    }
+
+    private int countTicks() {
+      return switch (opcode) {
+        case LIST_APPEND, LIST_EXTEND -> Math.toIntExact(operand.orElse(1));
+        case LOAD_LOCAL, PUSH_CLEAR -> localAux;
+        case INDEX -> operand.isPresent() ? 0 : 1;
+        case STORE_LOCAL -> localAux == UNCOUNTED_STORE ? 0 : 1;
+        case JUMP -> astPath.isPresent() ? 1 : 0;
+        case ENTER_HANDLER -> {
+          HandlerSpec specification = handler.orElseThrow();
+          yield specification.dynamicErrors() ? 0
+              : specification.catchTarget() < 0 || !specification.catchesAny() ? 1 : 0;
+        }
+        default -> COUNTED_OPCODES.contains(opcode) ? 1 : 0;
+      };
+    }
+
+    private static List<ScatterBinding> parseScatterBindings(String text) {
       List<ScatterBinding> bindings = new ArrayList<>();
-      for (String binding : text.orElseThrow().split(",", -1)) {
+      for (String binding : text.split(",", -1)) {
         switch (binding.charAt(0)) {
           case '@' -> bindings.add(new ScatterBinding(binding.substring(1), true, false, -1));
           case '?' -> bindings.add(new ScatterBinding(binding.substring(1), false, true, -1));
@@ -221,11 +352,18 @@ public record BytecodeProgram(
           default -> bindings.add(new ScatterBinding(binding, false, false, -1));
         }
       }
-      return bindings;
+      return List.copyOf(bindings);
     }
 
-    public Instruction {
-      localSlots = List.copyOf(localSlots);
+    public Instruction(
+        Opcode opcode,
+        OptionalLong operand,
+        Optional<String> text,
+        Optional<HandlerSpec> handler,
+        int sourceLine,
+        Optional<AstPath> astPath,
+        int localAux,
+        List<Integer> localSlots) {
       Objects.requireNonNull(astPath, "astPath");
       if (sourceLine < 0) {
         throw new IllegalArgumentException("source line must not be negative");
@@ -295,6 +433,21 @@ public record BytecodeProgram(
       if (astPath.isPresent() && !pathAllowed) {
         throw new IllegalArgumentException(opcode + " cannot carry an AST path");
       }
+      this.opcode = opcode;
+      this.operand = operand;
+      this.text = text;
+      this.handler = handler;
+      this.sourceLine = sourceLine;
+      this.astPath = astPath;
+      this.localAux = localAux;
+      this.localSlots = List.copyOf(localSlots);
+      ticks = countTicks();
+    }
+
+    @Override
+    public String toString() {
+      return opcode + "[operand=" + operand + ", text=" + text + ", handler=" + handler
+          + ", sourceLine=" + sourceLine + ", localAux=" + localAux + ", localSlots=" + localSlots + "]";
     }
 
     public Instruction(Opcode opcode, OptionalLong operand, Optional<String> text,

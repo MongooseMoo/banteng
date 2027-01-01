@@ -41,11 +41,18 @@ public record CallShape(
         allowed = variadic.orElseThrow();
       }
       MooValue argument = arguments.get(index);
-      if (allowed.stream().noneMatch(type -> type.accepts(argument))) {
+      if (!anyAccepts(allowed, argument)) {
         return false;
       }
     }
     return true;
+  }
+
+  private static boolean anyAccepts(Set<ArgType> allowed, MooValue argument) {
+    for (ArgType type : allowed) {
+      if (type.accepts(argument)) return true;
+    }
+    return false;
   }
 
   private static List<Set<ArgType>> immutablePositions(List<Set<ArgType>> positions) {

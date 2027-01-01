@@ -7,9 +7,9 @@ Plan: "Bring this up to date with the latest conformance tests, make them all pa
 - [x] Merge the three group branches: `git merge fix/conformance-2027-01-builtins fix/conformance-2027-01-objects fix/conformance-2027-01-values`, one at a time. Done when each is merged and the code compiles. | Evidence: all three merged, including the last commits of values; the unit tests ran on the result.
 - [x] Test client output and blocked clients: `unit.sh banteng-conf-2027 '*ConnectionOutputTest'`. Done when a client that stops reading delays nobody and is told what it lost. | Evidence: passes in the run of every unit test; one wait in the test itself was racy and is fixed.
 - [x] Move the suite to its newest main and run all of it: `try.sh banteng-conf-2027 12`. Done when nothing fails. | Evidence: 16392 passed, 0 failed, 21 skipped (19 need the harness provider queued_tasks, 2 a non-root user); the profile leaves out 58 tests for 32-bit builds, ToastCore or builtins a stock Toast lacks.
-- [ ] Run CI's suite with `--profile toaststunt`: edit `.github/workflows/ci.yml`. Done when the conformance job passes on the PR. | Evidence: the MOO conformance suite job passed on the PR.
-- [ ] Run every unit test and check: `./gradlew check`. Done when it succeeds. | Evidence: check, fuzzTest, schedulerStress, jcstress and jmh succeeded on 4 processors, and the PR's static analysis and tests job passed.
-- [ ] Push and open the PR: `git push`, `gh pr create`. Done when CI is green and the merge queue has merged it.
+- [x] Run CI's suite with `--profile toaststunt`: edit `.github/workflows/ci.yml`. Done when the conformance job passes on the PR. | Evidence: the MOO conformance suite job passed on the PR.
+- [x] Run every unit test and check: `./gradlew check`. Done when it succeeds. | Evidence: check, fuzzTest, schedulerStress, jcstress and jmh succeeded on 4 processors, and the PR's static analysis and tests job passed.
+- [x] Push and open the PR: `git push`, `gh pr create`. Done when CI is green and the merge queue has merged it. | Evidence: PR 144 merged through the queue with every check green.
 - [ ] Measure and fix performance on a new branch from master: JFR on the Mongoose database. Done when before and after numbers show the speedup.
 
 ## Goal

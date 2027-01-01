@@ -109,7 +109,7 @@ final class CompiledVerbTest {
   }
 
   @Test
-  void normalAndPassKeepTheirDifferentLocalPolicies() {
+  void normalAndPassCarryOverOnlyTheBuiltInVariables() {
     WorldVerb target = verb("work", "return {this, player, caller, args, argstr, dobjstr, subject};");
     ResolvedVerb resolution = new ResolvedVerb(target, new ObjectValue(1));
     Map<String, MooValue> locals = Map.of(
@@ -128,8 +128,7 @@ final class CompiledVerbTest {
       assertSame(target.program(), state.currentFrame().program);
       assertEquals(StringValue.of("raw command"), state.currentFrame().locals[10]);
       assertEquals(StringValue.of("direct"), state.currentFrame().locals[12]);
-      assertEquals(kind == MooVm.VerbCallKind.PASS,
-          state.currentFrame().namedLocals().containsKey("subject"));
+      assertFalse(state.currentFrame().namedLocals().containsKey("subject"));
       assertEquals(new ObjectValue(3), state.currentFrame().locals[7]);
       assertEquals(args, state.currentFrame().locals[9]);
       assertFalse(state.currentFrame().namedLocals().containsKey("caller_only"));

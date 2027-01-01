@@ -137,8 +137,8 @@ final class LoopOps {
     if (!(cursor instanceof CollectionCursor collection)) {
       throw new IllegalStateException("collection instruction restored with a range cursor");
     }
-    String[] variables = instruction.text().orElseThrow().split(",", -1);
-    if (variables.length < 1 || variables.length > 2) {
+    List<Integer> variables = instruction.localSlots();
+    if (variables.isEmpty() || variables.size() > 2) {
       throw new IllegalStateException("collection loop requires one or two variables");
     }
     Optional<CollectionElement> next = nextCollectionElement(collection);
@@ -148,9 +148,9 @@ final class LoopOps {
       return;
     }
     CollectionElement element = next.orElseThrow();
-    frame.locals[instruction.localSlots().get(0)] = element.value();
-    if (variables.length == 2) {
-      frame.locals[instruction.localSlots().get(1)] = element.indexOrKey();
+    frame.locals[variables.get(0)] = element.value();
+    if (variables.size() == 2) {
+      frame.locals[variables.get(1)] = element.indexOrKey();
     }
     frame.instructionPointer++;
   }
@@ -160,20 +160,12 @@ final class LoopOps {
       if (cursor.next.isEmpty()) {
         return Optional.empty();
       }
-      MapValue map = (MapValue) cursor.base;
-      MooValue requestedKey = cursor.next.orElseThrow();
-      List<Map.Entry<MooValue, MooValue>> entries = map.orderedEntries();
-      for (int index = 0; index < entries.size(); index++) {
-        Map.Entry<MooValue, MooValue> entry = entries.get(index);
-        if (ValueSemantics.STANDARD.compare(entry.getKey(), requestedKey, false) == 0) {
-          cursor.next =
-              index + 1 < entries.size()
-                  ? Optional.of(entries.get(index + 1).getKey())
-                  : Optional.empty();
-          return Optional.of(new CollectionElement(entry.getValue(), entry.getKey()));
-        }
-      }
-      throw new IllegalStateException("map loop cursor is not a key in its base");
+      int index = cursor.seek();
+      List<Map.Entry<MooValue, MooValue>> entries = cursor.mapEntries();
+      Map.Entry<MooValue, MooValue> entry = entries.get(index);
+      cursor.next = index + 1 < entries.size()
+          ? Optional.of(entries.get(index + 1).getKey()) : Optional.empty();
+      return Optional.of(new CollectionElement(entry.getValue(), entry.getKey()));
     }
     long oneBasedIndex = ((IntegerValue) cursor.next.orElseThrow()).value();
     int length =
@@ -187,7 +179,7 @@ final class LoopOps {
     if (cursor.kind == VmSnapshot.CollectionKind.LIST) {
       value = ((ListValue) cursor.base).elements().get(Math.toIntExact(oneBasedIndex - 1));
     } else {
-      byte character = ((StringValue) cursor.base).bytes()[Math.toIntExact(oneBasedIndex - 1)];
+      byte character = (byte) ((StringValue) cursor.base).byteAt(Math.toIntExact(oneBasedIndex - 1));
       value = StringValue.of(new byte[] {character});
     }
     cursor.next = Optional.of(new IntegerValue(Math.addExact(oneBasedIndex, 1L)));
@@ -231,8 +223,7 @@ final class LoopOps {
       frame.instructionPointer = target(instruction);
       return;
     }
-    String[] variables = instruction.text().orElseThrow().split(",", -1);
-    if (variables.length != 1) {
+    if (instruction.localSlots().size() != 1) {
       throw new IllegalStateException("range loop requires exactly one variable");
     }
     frame.locals[instruction.localSlots().get(0)] = range.next;
