@@ -39,7 +39,7 @@ final class MoveOps {
       case MOVE_ENTER -> finish(state);
       default -> throw new IllegalStateException("invalid move continuation");
     }
-    if (state.currentFrame() != caller && state.activeFrames().contains(caller)) {
+    if (state.currentFrame() != caller && state.isActive(caller)) {
       state.currentFrame().builtinContinuation = frame.builtinContinuation;
     }
   }

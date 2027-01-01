@@ -176,6 +176,10 @@ public final class VmState {
     return frame;
   }
 
+  boolean isActive(Frame frame) {
+    return frames.contains(frame);
+  }
+
   List<Frame> activeFrames() {
     return List.copyOf(frames);
   }

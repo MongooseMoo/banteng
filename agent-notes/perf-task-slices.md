@@ -15,22 +15,32 @@ machine and the same file.
 
 ## State
 
-Measured in WSL with no outside network, one run each, during the first minute or two after start:
+Measured in WSL with no outside network, during the first minute or so after start. "Before" and
+ToastStunt are one run; "this branch" gives both of its two runs.
 
-| Server | look median | look worst | unknown command median | unknown command worst | greeting after start |
-| --- | --- | --- | --- | --- | --- |
-| ToastStunt | 0.07 s | 1.9 s | 0.05 s | 1.5 s | 10.2 s |
-| Banteng before | 0.29 s | 12.9 s | 0.09 s | 12.6 s | 23.5 s |
-| Banteng with this branch | 0.53 s | 3.6 s | 0.19 s | 3.8 s | 20.6 s |
+| | ToastStunt | Banteng before | This branch |
+| --- | --- | --- | --- |
+| look, median | 0.07 s | 0.29 s | 0.09 s, 0.10 s |
+| look, worst | 1.9 s | 12.9 s | 3.0 s, 2.9 s |
+| unknown command, median | 0.05 s | 0.09 s | 0.05 s, 0.08 s |
+| unknown command, worst | 1.5 s | 12.6 s | 3.3 s, 3.1 s |
+| greeting after start | 10.2 s | 23.5 s | 17.1 s, 17.8 s |
 
-The worst waits are much shorter. The medians are not better, and one run each cannot tell whether
-they are worse: they include waits behind other tasks.
+Basic operations, in nanoseconds per pass:
 
-In the recording of this branch all garbage scans together took 0.5 s, and the checkpoint writer ran on its own thread.
-
-Basic operations, in nanoseconds per pass (ToastStunt, Barn, Banteng): empty loop 10, 12, 119; verb
-call 323, 463, 2436; `length()` 83, 113, 3146; property write 91, 445, 1347; 1000 writes to a map
-11703, 670, 62044.
+| | ToastStunt | Barn | Banteng before | This branch |
+| --- | --- | --- | --- | --- |
+| empty loop | 10 | 13 | 119 | 57 |
+| add | 33 | 40 | 300 | 161 |
+| property read | 134 | 252 | 533 | 287 |
+| property write | 87 | 431 | 1347 | 1130 |
+| verb call | 323 | 458 | 2436 | 404 |
+| verb call with arguments | 631 | 1126 | 4027 | 909 |
+| `length()` | 82 | 112 | 3146 | 303 |
+| `respond_to()` | 337 | 342 | 4575 | 648 |
+| append to a list of up to 100 | 302 | 196 | 1095 | 613 |
+| set an element of a list of 100 | 484 | 731 | 2822 | 1971 |
+| write to a map of 1000 | 9068 | 643 | 62044 | 51013 |
 
 ## Decisions and why
 
@@ -51,14 +61,18 @@ call 323, 463, 2436; `length()` 83, 113, 3146; property write 91, 445, 1347; 100
 - Instructions carry their constant, tick cost and scatter pattern, and a loop over a map no longer
   searches for its place at every step.
 
+- A value no larger than the smallest limit an owner can set never reads the limit option.
+- A transaction remembers the objects it read last, and counts a cached verb lookup's reads once.
+
 ## Surprises
 
 - Mongoose needs `--promote-numbers=true`. Without it the world raises type errors and logs them,
   which spoils every measurement.
 - The database starts two checkpoints within about 20 seconds of each other after starting.
 - Some tasks of `#0:server_started` and `#9655:wake` run for 3 seconds on Banteng, the whole limit.
-- A builtin call costs about 3 microseconds, far more than the other operations.
+- Two reads of the thread CPU time made up most of the 3 microseconds of every builtin call.
 
 ## Next step
 
-Find what a builtin call spends its time on, then the loop and verb call.
+Maps and lists copy themselves on every write. Then the tasks that still run for 3 seconds, startup,
+and the memory Banteng uses (9 to 10 GB here, ToastStunt 1.2 GB).

@@ -17,6 +17,7 @@ public final class ValueLimits {
     }
     private static final long DEFAULT_MAX_VALUE_BYTES = 64_537_861L;
     private static final long MIN_VALUE_BYTES_LIMIT = 1_021L;
+    private static final long MIN_STRING_LIMIT = 1_021L;
     private static final long MAX_VALUE_BYTES_LIMIT = 2_147_482_626L;
 
     public static long valueBytes(MooValue value, WorldTxn world) {
@@ -64,7 +65,7 @@ public final class ValueLimits {
 
     /** Applies Toast's checked-list producer limit to a newly constructed value. */
     public static BuiltinResult enforceListValueLimit(MooValue value, WorldTxn world) {
-        return valueBytes(value, world) <= valueBytesLimit("max_list_value_bytes", world)
+        return withinBytesLimit(valueBytes(value, world), "max_list_value_bytes", world)
                 ? BuiltinResult.value(value)
                 : quotaResult(world);
     }
@@ -76,7 +77,7 @@ public final class ValueLimits {
 
     /** Checks a map size in value_bytes() units against max_map_value_bytes. */
     public static Optional<BuiltinResult> mapBytesError(long bytes, WorldTxn world) {
-        return bytes <= valueBytesLimit("max_map_value_bytes", world)
+        return withinBytesLimit(bytes, "max_map_value_bytes", world)
                 ? Optional.empty()
                 : Optional.of(quotaResult(world));
     }
@@ -84,6 +85,11 @@ public final class ValueLimits {
     /** Applies Toast's stream limit to a string a builtin built (streams.cc grow under TRY_STREAM). */
     public static BuiltinResult enforceStringLimit(StringValue value, WorldTxn world) {
         return stringLengthError(value.length(), world).orElseGet(() -> BuiltinResult.value(value));
+    }
+
+    /** No option can lower a limit below its minimum, so a smaller value fits without reading it. */
+    private static boolean withinBytesLimit(long bytes, String option, WorldTxn world) {
+        return bytes <= MIN_VALUE_BYTES_LIMIT || bytes <= valueBytesLimit(option, world);
     }
 
     /** Reads a Toast server.h SVO_MAX_{LIST,MAP}_VALUE_BYTES option with its canonicalization. */
@@ -114,6 +120,9 @@ public final class ValueLimits {
 
   /** Checks the configured string limit before the VM allocates a concatenation. */
   public static Optional<BuiltinResult> stringLengthError(long length, WorldTxn world) {
+    if (length <= MIN_STRING_LIMIT) {
+      return Optional.empty();
+    }
     long maximumLength = 64_537_861L;
     MooValue serverOptions = world.readObjectProperty(0, "server_options").orElse(null);
     if (serverOptions instanceof ObjectValue options) {
@@ -122,7 +131,7 @@ public final class ValueLimits {
         maximumLength =
             configured.value() <= 0
                 ? Long.MAX_VALUE
-                : Math.max(1_021L, Math.min(2_147_482_626L, configured.value()));
+                : Math.max(MIN_STRING_LIMIT, Math.min(2_147_482_626L, configured.value()));
       }
     }
     if (length > maximumLength) {

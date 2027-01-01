@@ -100,7 +100,21 @@ public record ValueSemantics(boolean promoteNumbers) {
   /** Returns the one-based position of a matching list element or map value. */
   public int memberIndex(MooValue requested, MooValue collection, boolean caseMatters) {
     int index = 0;
-    if (collection instanceof ListValue list) {
+    // Only numbers and booleans equal values of another type, so these two need no general test.
+    if (collection instanceof ListValue list && requested instanceof ObjectValue object) {
+      for (MooValue element : list.elements()) {
+        index++;
+        if (element instanceof ObjectValue other && other.value() == object.value()) return index;
+      }
+    } else if (collection instanceof ListValue list && requested instanceof StringValue string) {
+      for (MooValue element : list.elements()) {
+        index++;
+        if (element instanceof StringValue other && other.length() == string.length()
+            && compareStrings(string, other, caseMatters) == 0) {
+          return index;
+        }
+      }
+    } else if (collection instanceof ListValue list) {
       for (MooValue element : list.elements()) {
         index++;
         if (equal(requested, element, caseMatters)) return index;
