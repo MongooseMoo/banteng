@@ -7,7 +7,7 @@ Plan: Q's order, as recorded in the task note fix-conformance-2027-01.md: "Bring
 - [x] Compare the wider suites with base-fails.txt: `try.sh banteng-conf-values 3 _tests/language _tests/vm _tests/builtins _tests/server`. Done when no test fails that passed before. | Evidence: see State.
 - [x] Add JUnit tests for the new behaviour and update the ones that stated the old behaviour: `./gradlew test --tests '<Class>'`. Done when every touched class passes. | Evidence: the touched classes and the persistence package pass.
 - [x] Print each variable with its first spelling, as Toast does: `./gradlew test --tests '*MooCompilerTest'`. Done when `Foo = 1; return foo;` decompiles with `Foo` twice. | Evidence: decompiledVariablesTakeTheirFirstSpelling passes.
-- [ ] Bring State, Surprises and Next step up to date and commit: `git commit`. Done when `git status --short` is empty.
+- [x] Bring State, Surprises and Next step up to date and commit: `git commit`. Done when `git status --short` is empty. | Evidence: the three sections describe the last runs, and the tree was clean after the commit.
 
 ## Goal
 
