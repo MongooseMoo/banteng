@@ -137,7 +137,7 @@ public final class TaskBuiltins {
 
     private static BuiltinResult suspend(List<MooValue> arguments) {
         if (arguments.isEmpty()) {
-            return new BuiltinResult.Suspend(Double.POSITIVE_INFINITY);
+            return new BuiltinResult.Suspend(BuiltinResult.Suspend.UNTIL_RESUMED);
         }
         MooValue delay = arguments.getFirst();
         double seconds =

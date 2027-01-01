@@ -193,8 +193,7 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
                   }
                 }
                 subnegotiation = null;
-                connectionOutput.writeLines(
-                    runtime.get().executeTransportOutOfBand(connectionId, encodedCommand.toString()));
+                runtime.get().receiveOutOfBand(connectionId, encodedCommand.toString());
               }
             } else if (inputByte == 0xFF) {
               afterSubnegotiationIac = true;
@@ -204,9 +203,8 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
           if (negotiationCommand >= 0) {
             int completedCommand = negotiationCommand;
             negotiationCommand = -1;
-            connectionOutput.writeLines(
-                runtime.get().executeTransportOutOfBand(
-                    connectionId, "~FF~%02X~%02X".formatted(completedCommand, inputByte)));
+            runtime.get().receiveOutOfBand(
+                connectionId, "~FF~%02X~%02X".formatted(completedCommand, inputByte));
             continue;
           }
           if (afterIac) {
@@ -218,8 +216,7 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
               subnegotiation.write(0xFF);
               subnegotiation.write(0xFA);
             } else if (inputByte == 0xF1) {
-              connectionOutput.writeLines(
-                  runtime.get().executeTransportOutOfBand(connectionId, "~FF~F1"));
+              runtime.get().receiveOutOfBand(connectionId, "~FF~F1");
             }
             continue;
           }

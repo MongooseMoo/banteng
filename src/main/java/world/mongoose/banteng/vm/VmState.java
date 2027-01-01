@@ -338,6 +338,14 @@ public final class VmState {
         request.debug(), request.delaySeconds(), request.player());
   }
 
+  void refuseFork() {
+    if (outcome != Outcome.FORKED) {
+      throw new IllegalStateException("VM is not at a fork boundary");
+    }
+    forkRequest = Optional.empty();
+    outcome = Outcome.RUNNING;
+  }
+
   void suspend(OptionalDouble delaySeconds, Optional<Callable<BuiltinResult>> externalWork) {
     if (delaySeconds.isPresent() == externalWork.isPresent()) {
       throw new IllegalArgumentException("suspension requires exactly one wake source");

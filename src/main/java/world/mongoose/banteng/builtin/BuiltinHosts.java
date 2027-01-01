@@ -308,6 +308,9 @@ public record BuiltinHosts(
     public void closeConnection(long connectionId) {}
 
     @Override
+    public void markDisconnecting(long connectionId) {}
+
+    @Override
     public OptionalLong connectionPlayer(long connectionId) {
       return OptionalLong.empty();
     }

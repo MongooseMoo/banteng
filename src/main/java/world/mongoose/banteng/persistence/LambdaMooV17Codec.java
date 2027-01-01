@@ -352,10 +352,13 @@ public final class LambdaMooV17Codec implements DbCodec {
     line(output, "0 clocks");
     List<QueuedTask> queuedTasks = new ArrayList<>();
     List<SuspendedTask> suspendedTasks = new ArrayList<>();
+    List<SuspendedTask> interruptedTasks = new ArrayList<>();
     for (DurableTask task : tasks) {
       switch (task) {
         case QueuedTask queued -> queuedTasks.add(queued);
-        case SuspendedTask suspended -> suspendedTasks.add(suspended);
+        case SuspendedTask suspended ->
+            (suspended.interruptionStatus().isPresent() ? interruptedTasks : suspendedTasks)
+                .add(suspended);
       }
     }
     line(output, queuedTasks.size() + " queued tasks");
@@ -364,9 +367,15 @@ public final class LambdaMooV17Codec implements DbCodec {
     }
     line(output, suspendedTasks.size() + " suspended tasks");
     for (SuspendedTask task : suspendedTasks) {
-      writeSuspendedTask(output, task, context);
+      output.write(task.scheduledEpochSecond() + " " + task.taskId() + " ");
+      writeValue(output, task.resumeValue(), context);
+      writeSuspendedVm(output, task, context);
     }
-    line(output, "0 interrupted tasks");
+    line(output, interruptedTasks.size() + " interrupted tasks");
+    for (SuspendedTask task : interruptedTasks) {
+      line(output, task.taskId() + " " + task.interruptionStatus().orElseThrow());
+      writeSuspendedVm(output, task, context);
+    }
     line(output, activeConnections.size() + " active connections with listeners");
     for (ActiveConnection connection : activeConnections) {
       line(output, connection.player() + " " + connection.listener());
@@ -471,10 +480,8 @@ public final class LambdaMooV17Codec implements DbCodec {
     }
   }
 
-  private static void writeSuspendedTask(
+  private static void writeSuspendedVm(
       BufferedWriter output, SuspendedTask task, WriteContext context) throws IOException {
-    output.write(task.scheduledEpochSecond() + " " + task.taskId() + " ");
-    writeValue(output, task.resumeValue(), context);
     writeValue(output, task.taskLocal(), context);
     line(
         output,

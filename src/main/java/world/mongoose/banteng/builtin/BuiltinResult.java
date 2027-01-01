@@ -56,7 +56,10 @@ public sealed interface BuiltinResult {
   }
 
   /** Suspends the current task for a delay. */
-  record Suspend(double seconds) implements BuiltinResult {}
+  record Suspend(double seconds) implements BuiltinResult {
+    /** No end time. No delay a program gives can equal it, because a negative one is refused. */
+    public static final double UNTIL_RESUMED = Double.NEGATIVE_INFINITY;
+  }
 
   /** Raises one MOO error without details. */
   record ErrorResult(ErrorValue error) implements BuiltinResult {
@@ -150,7 +153,7 @@ public sealed interface BuiltinResult {
   }
 
   /** Forces one input line and returns zero. */
-  record ForceInput(long target, String input) implements BuiltinResult {
+  record ForceInput(long target, String input, boolean atFront) implements BuiltinResult {
     public ForceInput {
       Objects.requireNonNull(input, "input");
     }

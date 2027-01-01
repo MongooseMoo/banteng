@@ -24,7 +24,6 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.StringTokenizer;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -101,6 +100,9 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   private final List<ActiveConnection> checkpointedConnections;
   @GuardedBy("this")
   private final Map<Long, ConnectionState> publishedConnections = new LinkedHashMap<>();
+  /** Names found since the last task took effect. */
+  @GuardedBy("this")
+  private final List<NameRewrite> nameRewrites = new ArrayList<>();
   private final AtomicLong connectionGenerations = new AtomicLong();
   private volatile boolean checkpointAttempted;
   @GuardedBy("this")
@@ -139,7 +141,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     this.checkpointCodec = Objects.requireNonNull(checkpointCodec, "checkpointCodec");
     checkpointedConnections = List.copyOf(activeConnections);
     loginFlow = new LoginFlow(this, scheduler, listenerControl);
-    connectionIo = new ConnectionIo(this, scheduler, listenerControl);
+    connectionIo = new ConnectionIo(this, scheduler, taskRegistry, listenerControl);
     try (WorldTxn initialOptions = committedWorld.begin()) {
       builtins.reloadServerOptions(initialOptions);
     }
@@ -150,7 +152,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     return BuiltinHosts.builder()
         .valueSemantics(valueSemantics)
         .queuedTasks(taskRegistry::queuedTasks)
-        .killTask(taskRegistry::killTask)
+        .killTask(scheduler::killTask)
         .read(call -> connectionIo.read(context, call))
         .readHttp(call -> connectionIo.readHttp(context, call))
         .threadPool(scheduler::threadPool)
@@ -166,11 +168,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         .flushInput(call -> connectionIo.flushInput(context, call.arguments(), call.world(), call.programmer()))
         .outputDelimiters(
             call -> connectionIo.outputDelimiters(context, call.arguments(), call.world(), call.programmer()))
-        .queueInfo(
-            call -> connectionIo.queueInfo(context, call.arguments(), call.world(), call.programmer(), taskRegistry))
+        .queueInfo(taskRegistry::queueInfo)
         .switchPlayer(call -> connectionIo.switchPlayer(context, call))
         .taskStack(taskRegistry::taskStack)
-        .resumeTask(scheduler::resumeTask)
+        .resumeTask(taskRegistry::resumeTask)
         .serverLog(serverLog)
         .registerOutboundConnection((id, handler, info) -> registerOutboundConnection(context, id, handler, info))
         .connections(() -> context.connections)
@@ -369,8 +370,9 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   /** Accepts socket input through its first suspension so its reader can continue. */
   public List<String> acceptConnection(
       long connectionId, long listenerHandler, boolean printMessages, MapValue connectionInfo) {
-    return scheduler.submit(
-        RuntimeRequest.open(connectionId, listenerHandler, printMessages, connectionInfo), true);
+    scheduler.submitConnection(
+        RuntimeRequest.open(connectionId, listenerHandler, printMessages, connectionInfo));
+    return List.of();
   }
 
   private RuntimeStep openConnectionNow(AttemptContext context,
@@ -383,14 +385,24 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
             connectionGenerations.incrementAndGet(),
             nanoTime.getAsLong());
     context.sessions.put(connectionId, connection);
+    taskRegistry.connect(
+        connectionId, listenerHandler, defaultFlushCommand(context), context.taskId);
     try {
       context.effects.add(RuntimeEffect.startTimeout(connectionId, connection.generation));
       return loginFlow.executeLogin(context, connectionId, "");
     } catch (RuntimeException | Error failure) {
       context.sessions.remove(connectionId);
       context.connections.closeConnection(connectionId);
+      taskRegistry.disconnect(connectionId, null);
       throw failure;
     }
+  }
+
+  private static String defaultFlushCommand(AttemptContext context) {
+    return context.world.readObjectProperty(0, "server_options").orElse(null)
+            instanceof ObjectValue options
+        && context.world.readObjectProperty(options.value(), "default_flush_command").orElse(null)
+            instanceof StringValue command ? command.text() : ".flush";
   }
 
   /** Registers an irrevocably opened outbound socket in the current scheduler attempt. */
@@ -404,6 +416,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       context.connections.closeConnection(connectionId);
       throw new IllegalArgumentException("duplicate connection #" + connectionId);
     }
+    taskRegistry.connect(connectionId, listenerHandler, defaultFlushCommand(context), 0);
   }
 
   /** Removes a connection and its intrinsic delimiter state. */
@@ -446,23 +459,24 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   /** Executes one serialized input line and returns its ordered output lines. */
   public List<String> executeLine(long connectionId, String line) {
     Objects.requireNonNull(line, "line");
-    return scheduler.submit(RuntimeRequest.line(connectionId, line));
+    return scheduler.submitLine(connectionId, line, lineKind(connectionId, line), false);
   }
 
-  /** Processes a socket line through its first suspension, then streams later task output. */
+  /** Queues a socket line. Returns only what the server itself answers, if it is a flush. */
   public List<String> receiveLine(long connectionId, String line) {
-    return scheduler.submit(RuntimeRequest.line(connectionId, Objects.requireNonNull(line, "line")), true);
+    return scheduler.submitLine(connectionId, Objects.requireNonNull(line, "line"),
+        lineKind(connectionId, line), true);
   }
 
-  @Override
-  public synchronized OptionalLong inputTaskPlayer(long connectionId, String line) {
+  /** Queues one telnet command from a socket. */
+  public void receiveOutOfBand(long connectionId, String command) {
+    scheduler.submitLine(
+        connectionId, command, TaskRegistry.InputKind.OUT_OF_BAND, true);
+  }
+
+  private synchronized TaskRegistry.InputKind lineKind(long connectionId, String line) {
     ConnectionState connection = publishedConnections.get(connectionId);
-    if (connectionIo.hasPendingRead(connectionId)
-        || (connection != null && !connection.disableOob && line.startsWith("#$#"))) {
-      return OptionalLong.empty();
-    }
-    long player = publishedConnectionRegistry.connectionPlayer(connectionId).orElse(-1);
-    return OptionalLong.of(player >= 0 ? player : connectionId);
+    return TaskRegistry.inputKind(line, connection != null && connection.binary);
   }
 
   @Override
@@ -511,19 +525,43 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   }
 
   @Override
-  public void writeDetachedOutput(long player, List<String> output) {
+  public void writeDetachedOutput(AttemptContext context, long player, List<String> output) {
     OptionalLong connection;
     synchronized (this) {
       connection = publishedConnectionRegistry.connectionId(player);
     }
+    Long closing = context.closedPlayers.get(player);
     if (connection.isPresent()) {
       writeConnectionOutput(connection.orElseThrow(), output);
+    } else if (closing != null) {
+      writeConnectionOutput(closing, output);
     }
   }
 
   @Override
   public void writeConnectionOutput(long connectionId, List<String> output) {
     listenerControl.ifPresent(control -> control.writeConnection(connectionId, output));
+  }
+
+  /** Runs a queued line, whose connection may have closed since (tasks.cc run_ready_tasks). */
+  private RuntimeStep executeQueuedLine(AttemptContext context, RuntimeRequest request) {
+    TaskRegistry.TaskQueue queue = Objects.requireNonNull(request.queue);
+    long connectionId = request.connectionId;
+    if (!context.sessions.containsKey(connectionId)) {
+      ConnectionState closed = queue.closedConnection();
+      context.leftInput = new LeftInput(queue, closed != null ? closed.copy()
+          : new ConnectionState(queue.handler(), false, 0, nanoTime.getAsLong()));
+    }
+    return request.operation == Operation.OUT_OF_BAND
+        ? executeTransportOutOfBandNow(context, connectionId, request.text)
+        : executeLineNow(context, connectionId, request.text);
+  }
+
+  /** The player a line is from, whether or not its connection is still open. */
+  private static long linePlayer(AttemptContext context, long connectionId) {
+    LeftInput left = context.leftInput;
+    return left != null && left.queue.connectionId() == connectionId ? left.queue.player()
+        : context.connections.connectionPlayer(connectionId).orElseThrow();
   }
 
   RuntimeStep executeLineNow(AttemptContext context, long connectionId, String line) {
@@ -535,36 +573,9 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     Objects.requireNonNull(line, "line");
     ConnectionState connection = requireConnection(context, connectionId);
     connection.lastActivityNanos = nanoTime.getAsLong();
-    if (!connection.disableOob && line.startsWith("#$#")) {
-      return executeTransportOutOfBandNow(context, connectionId, line);
-    }
-    if (!connection.disableOob && line.startsWith("#$\"")) {
-      line = line.substring(3);
-    }
-    if (connectionIo.hasPendingRead(connectionId)) {
-      context.effects.add(RuntimeEffect.input(connectionId, line));
-      return RuntimeStep.returned(List.of());
-    }
-    long player = context.connections.connectionPlayer(connectionId).orElseThrow();
+    long player = linePlayer(context, connectionId);
     if (player < 0) {
       return loginFlow.executeLogin(context, connectionId, line);
-    }
-
-    if (connection.flushCommand.isPresent()
-        && !connection.flushCommand.orElseThrow().isEmpty()
-        && connection.flushCommand.orElseThrow().equalsIgnoreCase(line)) {
-      List<String> output = new ArrayList<>();
-      output.add(">> Flushing the following pending input:");
-      for (String pendingLine : connection.pendingInput) {
-        output.add(">>     " + pendingLine);
-      }
-      output.add(">> (Done flushing)");
-      connection.pendingInput.clear();
-      return RuntimeStep.returned(output);
-    }
-    if (connection.holdInput && (connection.disableOob || !line.startsWith("#$#"))) {
-      connection.pendingInput.add(line);
-      return RuntimeStep.returned(List.of());
     }
 
     RuntimeStep programming = executeProgrammingOrOutputControl(context, connection, player, line);
@@ -855,14 +866,15 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   /** Executes one transport-level out-of-band command on an existing connection. */
   public List<String> executeTransportOutOfBand(long connectionId, String command) {
     Objects.requireNonNull(command, "command");
-    return scheduler.submit(RuntimeRequest.outOfBand(connectionId, command));
+    return scheduler.submitLine(
+        connectionId, command, TaskRegistry.InputKind.OUT_OF_BAND, false);
   }
 
   RuntimeStep executeTransportOutOfBandNow(AttemptContext context, long connectionId, String command) {
     Objects.requireNonNull(command, "command");
     ConnectionState connection = requireConnection(context, connectionId);
     connection.lastActivityNanos = nanoTime.getAsLong();
-    long player = context.connections.connectionPlayer(connectionId).orElseThrow();
+    long player = linePlayer(context, connectionId);
     Optional<ResolvedVerb> outOfBand =
         context.world.resolveVerb(connection.listenerHandler, "do_out_of_band_command", true);
     if (outOfBand.isEmpty()) {
@@ -1096,13 +1108,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     connectionIo.applyConnectionOptionRequests(context, task);
     connectionIo.applyForcedInputRequests(context, task);
     connectionIo.applyNotificationRequests(context, task, taskPlayer);
-    connectionIo.applyBootPlayerTargets(context, task, taskPlayer);
-    connectionIo.closeRecycledPlayerConnections(context);
-    if (task.outcome() != VmState.Outcome.RUNNING
-        && task.outcome() != VmState.Outcome.PENDING_BUILTIN
-        && task.outcome() != VmState.Outcome.FORKED) {
-      connectionIo.publishPlayerSwitches(context);
-    }
+    connectionIo.applyBootPlayerTargets(context, task);
     var checkpointRequests = task.effects().drainCheckpointRequests();
     boolean panicPending = checkpointRequests.stream().anyMatch(CheckpointRequest::panic);
     boolean checkpointPending =
@@ -1160,6 +1166,13 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   }
 
   @Override
+  public void finishAttempt(AttemptContext context) {
+    connectionIo.closeRecycledPlayerConnections(context);
+    connectionIo.disconnectBooted(context);
+    connectionIo.publishPlayerSwitches(context);
+  }
+
+  @Override
   public void collectAfterAnonymousFinalization(AttemptContext context,
       AnonymousObjectValue target, List<VmSnapshot> otherTaskRoots, boolean startNextFinalizationWave) {
     finalizationCollector.collectAfterAnonymousFinalization(
@@ -1212,8 +1225,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
                 request.printMessages,
                 request.connectionInfo);
         case CLOSE -> closeConnectionNow(context, request.connectionId);
-        case LINE -> executeLineNow(context, request.connectionId, request.text);
-        case OUT_OF_BAND -> executeTransportOutOfBandNow(context, request.connectionId, request.text);
+        case LINE, OUT_OF_BAND -> executeQueuedLine(context, request);
         case TIMEOUT -> loginFlow.executeLoginTimeout(context, request.connectionId, request.generation);
         case CHECKPOINT_FINISHED -> checkpointFinishedNow(context, request.printMessages, request.generation != 0);
       };
@@ -1474,7 +1486,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   }
 
   @Override
-  public synchronized AttemptContext openAttempt(WorldTxn transaction, long taskId) {
+  public synchronized AttemptContext openAttempt(
+      WorldTxn transaction, long taskId, boolean irrevocableAuthorized) {
     Map<Long, ConnectionState> sessions = new LinkedHashMap<>();
     publishedConnections.forEach((id, state) -> sessions.put(id, state.copy()));
     ConnectionRegistryAccess connections = publishedConnectionRegistry.copy();
@@ -1485,20 +1498,26 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
             sessions,
             connections,
             sessionRevision,
-            new ArrayList<>(),
-            new ArrayList<>(),
-            new ArrayList<>());
+            irrevocableAuthorized);
     return context;
   }
 
+  /**
+   * Whether the sessions this attempt started from still hold. During a task's own turn only a
+   * finished name lookup can have changed them, and its name is taken over here.
+   */
   @Override
   public synchronized boolean sessionsAreCurrent(AttemptContext context) {
-    return context.baseSessionRevision == sessionRevision;
-  }
-
-  @Override
-  public synchronized OptionalLong connectionPlayer(long connectionId) {
-    return publishedConnectionRegistry.connectionPlayer(connectionId);
+    if (context.baseSessionRevision == sessionRevision) {
+      return true;
+    }
+    if (!context.irrevocableAuthorized) {
+      return false;
+    }
+    nameRewrites.forEach(rewrite -> context.connections.rewriteConnectionName(
+        rewrite.connectionId, rewrite.expectedIp, rewrite.name));
+    context.baseSessionRevision = sessionRevision;
+    return true;
   }
 
   @Override
@@ -1566,9 +1585,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         connectionId, expectedIp, resolvedName)) {
       return false;
     }
+    nameRewrites.add(new NameRewrite(connectionId, expectedIp, resolvedName));
     sessionRevision = Math.incrementExact(sessionRevision);
     return true;
   }
+
+  private record NameRewrite(long connectionId, String expectedIp, String name) {}
 
   private ConnectionNameResolution resolveConnectionName(String address, String fallbackName) {
     try {
@@ -1590,7 +1612,6 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   @Override
   public void publishAttempt(AttemptContext context, WorldSnapshot committedWorld) {
     List<RuntimeEffect> publishedEffects;
-    List<ReadRegistration> readRegistrations;
     synchronized (this) {
       if (context.baseSessionRevision != sessionRevision) {
         throw new IllegalStateException("session attempt is stale");
@@ -1607,6 +1628,17 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
           }
         }
       }
+      nameRewrites.clear();
+      publishedConnections.forEach((id, state) -> {
+        if (!context.sessions.containsKey(id)) {
+          context.closedPlayers.put(
+              publishedConnectionRegistry.connectionPlayer(id).orElse(id), id);
+          taskRegistry.disconnect(id, state);
+        }
+      });
+      if (context.leftInput != null) {
+        taskRegistry.updateClosed(context.leftInput.queue, context.leftInput.connection);
+      }
       if (sessionsChanged) {
         publishedConnections.clear();
         context.sessions.forEach((id, state) -> publishedConnections.put(id, state.copy()));
@@ -1620,14 +1652,20 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
                     .mergeLastActivity(state));
       }
       context.baseSessionRevision = sessionRevision;
-      readRegistrations = List.copyOf(context.readRegistrations);
-      context.readRegistrations.clear();
-      connectionIo.registerReads(readRegistrations, publishedConnections.keySet());
-      connectionIo.failReadsWithoutConnection(publishedConnections.keySet());
       publishedEffects = List.copyOf(context.effects);
       context.effects.clear();
     }
     for (RuntimeEffect effect : publishedEffects) {
+      switch (effect.kind) {
+        case BOOT, CHECKPOINT, PANIC, SHUTDOWN -> context.deferredEffects.add(effect);
+        default -> publishEffect(effect, committedWorld, context.taskId);
+      }
+    }
+  }
+
+  @Override
+  public void publishDeferred(AttemptContext context, WorldSnapshot committedWorld) {
+    for (RuntimeEffect effect : context.deferredEffects) {
       publishEffect(effect, committedWorld, context.taskId);
     }
   }
@@ -1681,12 +1719,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       case KEEP_ALIVE ->
           listenerControl.ifPresent(
               control -> control.setConnectionKeepAlive(effect.connectionId, effect.keepAlive));
-      case INPUT -> {
-        if (!connectionIo.deliverPendingRead(effect.connectionId, effect.text)) {
-          scheduler.enqueueDetached(RuntimeRequest.line(effect.connectionId, effect.text));
-        }
-      }
-      case UNMATCHED_INPUT -> scheduler.clearLastInputTask(effect.connectionId, currentTaskId);
+      case UNMATCHED_INPUT -> taskRegistry.clearLastInputTask(currentTaskId);
       case CHECKPOINT -> {
         Path target =
             checkpoint.orElseThrow(
@@ -1698,7 +1731,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         checkpointAttempted = true;
         try (WorldTxn.RetainedSnapshot retained = committedWorld.retainSnapshot()) {
           checkpointCodec.writeAtomic(
-              target, retained.snapshot(), scheduler.durableTasksExcluding(currentTaskId), activeConnections());
+              target, retained.snapshot(), scheduler.durableTasks(), activeConnections());
           if (effect.binary) {
             listenerControl.ifPresent(ConnectionBuiltins.ListenerControl::shutdown);
           } else {
@@ -1731,7 +1764,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
           checkpointCodec.writePanic(
               target,
               publishedWorld,
-              scheduler.durableTasksExcluding(currentTaskId),
+              scheduler.durableTasks(),
               activeConnections());
         } catch (IOException error) {
           throw new UncheckedIOException("panic dump failed: " + target, error);
@@ -1764,6 +1797,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         || !context.connections.switchConnectionPlayer(connectionId, playerId)) {
       return false;
     }
+    taskRegistry.switchPlayer(connectionId, playerId);
     requireConnection(context, connectionId).connectedNanos = OptionalLong.of(nanoTime.getAsLong());
     return true;
   }
@@ -1780,6 +1814,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
 
   ConnectionState requireConnection(AttemptContext context, long connectionId) {
     ConnectionState connection = context.sessions.get(connectionId);
+    LeftInput left = context.leftInput;
+    if (connection == null && left != null && left.queue.connectionId() == connectionId) {
+      return left.connection;
+    }
     if (connection == null) {
       throw new IllegalArgumentException("unknown connection #" + connectionId);
     }
@@ -2071,12 +2109,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     OptionalLong connectedNanos = OptionalLong.empty();
     long switched = 0;
     boolean switchNotifying;
-    boolean holdInput;
-    boolean disableOob;
     boolean binary;
     ConnectionBuiltins.KeepAliveOptions keepAlive = ConnectionBuiltins.KeepAliveOptions.defaults();
-    Optional<String> flushCommand = Optional.empty();
-    final List<String> pendingInput = new ArrayList<>();
     Optional<String> prefix = Optional.empty();
     Optional<String> suffix = Optional.empty();
     long programmingObject = -1;
@@ -2098,12 +2132,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       copy.connectedNanos = connectedNanos;
       copy.switched = switched;
       copy.switchNotifying = switchNotifying;
-      copy.holdInput = holdInput;
-      copy.disableOob = disableOob;
       copy.binary = binary;
       copy.keepAlive = keepAlive;
-      copy.flushCommand = flushCommand;
-      copy.pendingInput.addAll(pendingInput);
       copy.prefix = prefix;
       copy.suffix = suffix;
       copy.programmingObject = programmingObject;
@@ -2119,12 +2149,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
           && connectedNanos.equals(other.connectedNanos)
           && switched == other.switched
           && switchNotifying == other.switchNotifying
-          && holdInput == other.holdInput
-          && disableOob == other.disableOob
           && binary == other.binary
           && keepAlive.equals(other.keepAlive)
-          && flushCommand.equals(other.flushCommand)
-          && pendingInput.equals(other.pendingInput)
           && prefix.equals(other.prefix)
           && suffix.equals(other.suffix)
           && programmingObject == other.programmingObject
@@ -2159,7 +2185,15 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       MapValue connectionInfo,
       String text,
       long generation,
-      ListValue arguments) {
+      ListValue arguments,
+      TaskRegistry.@Nullable TaskQueue queue) {
+    RuntimeRequest(Operation operation, long connectionId, long listenerHandler,
+        boolean printMessages, MapValue connectionInfo, String text, long generation,
+        ListValue arguments) {
+      this(operation, connectionId, listenerHandler, printMessages, connectionInfo, text,
+          generation, arguments, null);
+    }
+
     static RuntimeRequest startScript(ListValue arguments) {
       return new RuntimeRequest(Operation.START_SCRIPT, 0, 0, false, new MapValue(Map.of()), "", 0, arguments);
     }
@@ -2200,14 +2234,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
           Operation.CLOSE, connectionId, 0, false, new MapValue(Map.of()), "", 0, new ListValue(List.of()));
     }
 
-    static RuntimeRequest line(long connectionId, String line) {
-      return new RuntimeRequest(
-          Operation.LINE, connectionId, 0, false, new MapValue(Map.of()), line, 0, new ListValue(List.of()));
-    }
-
-    static RuntimeRequest outOfBand(long connectionId, String command) {
-      return new RuntimeRequest(
-          Operation.OUT_OF_BAND, connectionId, 0, false, new MapValue(Map.of()), command, 0, new ListValue(List.of()));
+    static RuntimeRequest queuedLine(TaskRegistry.Next.Line line) {
+      return new RuntimeRequest(line.outOfBand() ? Operation.OUT_OF_BAND : Operation.LINE,
+          line.queue().connectionId(), line.queue().handler(), false, new MapValue(Map.of()),
+          line.text(), 0, new ListValue(List.of()), line.queue());
     }
 
     static RuntimeRequest timeout(long connectionId, long generation) {
@@ -2233,9 +2263,17 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     final Map<Long, ConnectionState> sessions;
     final ConnectionRegistryAccess connections;
     long baseSessionRevision;
-    final List<RuntimeEffect> effects;
-    final List<RuntimeStep> spawnedSteps;
-    final List<ReadRegistration> readRegistrations;
+    final List<RuntimeEffect> effects = new ArrayList<>();
+    final List<RuntimeStep> spawnedSteps = new ArrayList<>();
+    /** Whether it is this task's turn, so that it may do what cannot be undone. */
+    final boolean irrevocableAuthorized;
+    /** Connections to close when the task stops. */
+    final Set<Long> disconnecting = new LinkedHashSet<>();
+    /** The connection of each player whose connection this attempt closed. */
+    final Map<Long, Long> closedPlayers = new LinkedHashMap<>();
+    /** What happens only after the task's output is written and its suspension is queued. */
+    final List<RuntimeEffect> deferredEffects = new ArrayList<>();
+    @Nullable LeftInput leftInput;
 
     AttemptContext(
         WorldTxn world,
@@ -2243,22 +2281,18 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         Map<Long, ConnectionState> sessions,
         ConnectionRegistryAccess connections,
         long baseSessionRevision,
-        List<RuntimeEffect> effects,
-        List<RuntimeStep> spawnedSteps,
-        List<ReadRegistration> readRegistrations) {
+        boolean irrevocableAuthorized) {
       this.world = world;
       this.taskId = taskId;
       this.sessions = sessions;
       this.connections = connections;
       this.baseSessionRevision = baseSessionRevision;
-      this.effects = effects;
-      this.spawnedSteps = spawnedSteps;
-      this.readRegistrations = readRegistrations;
+      this.irrevocableAuthorized = irrevocableAuthorized;
     }
   }
 
-  record ReadRegistration(
-      long connectionId, CompletableFuture<BuiltinResult> completion, Optional<HttpRead> http) {}
+  /** A line left by a closed connection, and what the connection was like. */
+  record LeftInput(TaskRegistry.TaskQueue queue, ConnectionState connection) {}
 
   enum RuntimeEffectKind {
     REOPEN_LOG,
@@ -2268,7 +2302,6 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     BOOT,
     BINARY,
     KEEP_ALIVE,
-    INPUT,
     UNMATCHED_INPUT,
     CHECKPOINT,
     PANIC,
@@ -2362,11 +2395,6 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
           "",
           false,
           options);
-    }
-
-    static RuntimeEffect input(long connectionId, String line) {
-      return new RuntimeEffect(
-          RuntimeEffectKind.INPUT, connectionId, List.of(), false, false, 0, line, false);
     }
 
     static RuntimeEffect unmatchedInput(long player) {

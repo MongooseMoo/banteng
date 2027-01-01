@@ -584,7 +584,7 @@ public final class MooVm {
         frame.operandStack.push(new IntegerValue(0));
       }
       case BuiltinResult.ForceInput request -> {
-        state.effects().stageForcedInputRequest(new ConnectionBuiltins.ForcedInputRequest(request.target(), request.input()));
+        state.effects().stageForcedInputRequest(new ConnectionBuiltins.ForcedInputRequest(request.target(), request.input(), request.atFront()));
         frame.operandStack.push(new IntegerValue(0));
       }
     }
@@ -784,6 +784,12 @@ public final class MooVm {
           ErrorOps.raise(state, error.error(), world, false);
       default -> throw new IllegalArgumentException("completion is not a MOO error");
     }
+  }
+
+  /** Raises an error in place of a fork the server will not queue. */
+  public void refuseFork(VmState state, ErrorValue error, WorldTxn world) {
+    state.refuseFork();
+    ErrorOps.raise(state, error, world, false);
   }
 
   private static void collectAnonymousReferences(

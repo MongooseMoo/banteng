@@ -26,6 +26,9 @@ public interface ConnectionRegistryAccess {
   /** Registers one negative connection and its immutable network metadata. */
   void openConnection(long connectionId, MapValue info);
 
+  /** Makes builtins see a connection as gone, though it stays open until its task stops. */
+  void markDisconnecting(long connectionId);
+
   /** Removes one connection record. */
   void closeConnection(long connectionId);
 

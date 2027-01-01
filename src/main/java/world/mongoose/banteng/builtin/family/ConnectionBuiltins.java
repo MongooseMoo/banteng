@@ -45,14 +45,14 @@ public final class ConnectionBuiltins {
 
     public static void registerSwitchPlayer(List<BuiltinSpec> entries, Optional<ListenerControl> listenerControl) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("switch_player", List.of(new CallShape(List.of(OBJECT, OBJECT), List.of(Set.of(ArgType.FLAG)), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(ConnectionBuiltins::switchPlayer);
+        registrar.builtin("switch_player", List.of(new CallShape(List.of(OBJECT, OBJECT), List.of(Set.of(ArgType.FLAG)), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(ConnectionBuiltins::switchPlayer);
     }
 
     public static void registerInventory(List<BuiltinSpec> entries,
                                          Optional<ListenerControl> listenerControl,
                                          LongSupplier outputCapacity) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("read", List.of(new CallShape(List.of(), List.of(OBJECT, ANY), Optional.empty()))).implementation(call -> {
+        registrar.builtin("read", List.of(new CallShape(List.of(), List.of(OBJECT, ANY), Optional.empty()))).irrevocable().implementation(call -> {
             if (call.arguments().isEmpty() && !BuiltinPermissionRule.WIZARD_ONLY.allows(call.world(), call.programmer())) {
                 return BuiltinResult.error(ErrorValue.E_PERM);
             }
@@ -64,7 +64,7 @@ public final class ConnectionBuiltins {
             }
             return call.hosts().read().invoke(call);
         });
-        registrar.builtin("read_http", List.of(new CallShape(List.of(STRING), List.of(OBJECT), Optional.empty()))).implementation(ConnectionBuiltins::readHttp);
+        registrar.builtin("read_http", List.of(new CallShape(List.of(STRING), List.of(OBJECT), Optional.empty()))).irrevocable().implementation(ConnectionBuiltins::readHttp);
         registrar.builtin("connected_players", List.of(new CallShape(List.of(), List.of(ANY), Optional.empty()))).implementation(call ->
                 BuiltinResult.value(
                         new ListValue(
@@ -94,11 +94,11 @@ public final class ConnectionBuiltins {
     public static void registerOptionsAndListeners(List<BuiltinSpec> entries, Optional<ListenerControl> listenerControl) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
         registrar.builtin("connection_name_lookup", List.of(new CallShape(List.of(OBJECT), List.of(ANY), Optional.empty()))).implementation(ConnectionBuiltins::connectionNameLookup);
-        registrar.builtin("connection_options", List.of(new CallShape(List.of(OBJECT), List.of(STRING), Optional.empty()))).implementation(call -> call.hosts().connectionOptions().invoke(call));
+        registrar.builtin("connection_options", List.of(new CallShape(List.of(OBJECT), List.of(STRING), Optional.empty()))).irrevocable().implementation(call -> call.hosts().connectionOptions().invoke(call));
         registrar.builtin("output_delimiters", List.of(new CallShape(List.of(OBJECT), List.of(), Optional.empty()))).implementation(call -> call.hosts().outputDelimiters().invoke(call));
-        registrar.builtin("set_connection_option", List.of(new CallShape(List.of(OBJECT, STRING, ANY), List.of(), Optional.empty()))).implementation(call -> setConnectionOption(call.hosts(), call.arguments(), call.world(), call.programmer()));
-        registrar.builtin("flush_input", List.of(new CallShape(List.of(OBJECT), List.of(ANY), Optional.empty()))).implementation(call -> call.hosts().flushInput().invoke(call));
-        registrar.builtin("force_input", List.of(new CallShape(List.of(OBJECT, STRING), List.of(ANY), Optional.empty()))).implementation(call -> forceInput(call.arguments(), call.world(), call.programmer()));
+        registrar.builtin("set_connection_option", List.of(new CallShape(List.of(OBJECT, STRING, ANY), List.of(), Optional.empty()))).irrevocable().implementation(call -> setConnectionOption(call.hosts(), call.arguments(), call.world(), call.programmer()));
+        registrar.builtin("flush_input", List.of(new CallShape(List.of(OBJECT), List.of(ANY), Optional.empty()))).irrevocable().implementation(call -> call.hosts().flushInput().invoke(call));
+        registrar.builtin("force_input", List.of(new CallShape(List.of(OBJECT, STRING), List.of(ANY), Optional.empty()))).irrevocable().implementation(call -> forceInput(call.arguments(), call.world(), call.programmer()));
         registrar.builtin("listen", List.of(
                 new CallShape(
                         List.of(OBJECT, ANY), List.of(Set.of(ArgType.MAP)), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> listen(listenerControl, call.arguments(), call.world()));
@@ -323,7 +323,8 @@ public final class ConnectionBuiltins {
             return BuiltinResult.error(ErrorValue.E_PERM);
         }
         return new BuiltinResult.ForceInput(
-                target, ((StringValue) arguments.get(1)).text());
+                target, ((StringValue) arguments.get(1)).text(),
+                arguments.size() > 2 && arguments.get(2).isTruthy());
     }
 
     private static BuiltinResult listen(Optional<ListenerControl> listenerControl, List<MooValue> arguments, WorldTxn world) {
@@ -596,7 +597,7 @@ public final class ConnectionBuiltins {
     }
 
     /** One validated line to inject into a live connection's input stream. */
-    public record ForcedInputRequest(long target, String line) {
+    public record ForcedInputRequest(long target, String line, boolean atFront) {
     }
 
     /** One authorized notification captured for commit-time transport publication. */

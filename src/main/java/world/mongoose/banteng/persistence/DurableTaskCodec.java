@@ -503,10 +503,10 @@ public final class DurableTaskCodec {
   }
 
   public static QueuedTask exportQueuedTask(
-      long taskId, long scheduledEpochMilli, BytecodeProgram program, VmSnapshot snapshot) {
+      long taskId, long scheduledEpochSecond, BytecodeProgram program, VmSnapshot snapshot) {
     return new QueuedTask(
         taskId,
-        Math.floorDiv(scheduledEpochMilli, 1_000L),
+        scheduledEpochSecond,
         program.instructions().isEmpty() ? 1 : program.sourceLine(0),
         snapshot.initialCalledVerb(),
         snapshot.initialFullVerbName(),
@@ -520,8 +520,19 @@ public final class DurableTaskCodec {
   }
 
   public static SuspendedTask durableSuspension(
-      long taskId, long scheduledEpochMilli, VmSnapshot snapshot,
+      long taskId, long scheduledEpochSecond, VmSnapshot snapshot,
       MooValue resumeValue) {
+    return suspendedVm(taskId, scheduledEpochSecond, snapshot, resumeValue, Optional.empty());
+  }
+
+  /** A task that was reading or waiting for a process, which a restart interrupts. */
+  public static SuspendedTask interrupted(long taskId, VmSnapshot snapshot, String status) {
+    return suspendedVm(taskId, 0, snapshot, MooValue.ErrorValue.E_INTRPT, Optional.of(status));
+  }
+
+  private static SuspendedTask suspendedVm(
+      long taskId, long scheduledEpochSecond, VmSnapshot snapshot,
+      MooValue resumeValue, Optional<String> interruptionStatus) {
     if (!snapshot.anonymousCollectionDeferrals().isEmpty()) {
       throw new IllegalStateException(
           "suspended task has anonymous collection deferrals with no v17 representation");
@@ -537,13 +548,13 @@ public final class DurableTaskCodec {
     }
     return new SuspendedTask(
         taskId,
-        Math.floorDiv(scheduledEpochMilli, 1_000L),
+        scheduledEpochSecond,
         resumeValue,
         snapshot.taskLocal(),
         -1,
         0,
         snapshot.maxStackDepth(),
-        Optional.empty(),
+        interruptionStatus,
         rootToCurrent);
   }
 
