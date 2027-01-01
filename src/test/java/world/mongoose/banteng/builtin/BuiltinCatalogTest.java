@@ -4282,7 +4282,7 @@ final class BuiltinCatalogTest {
         List.of(
             new CallShape(
                 List.of(Set.of(ArgType.FLOAT)),
-                List.of(Set.of(ArgType.FLOAT)),
+                List.of(Set.of(ArgType.FLOAT), Set.of(ArgType.INTEGER)),
                 Optional.empty())),
         frandom.callShapes());
     BuiltinSpec randomBytes = catalog.spec("random_bytes").orElseThrow();
@@ -4428,7 +4428,7 @@ final class BuiltinCatalogTest {
                   1)
               ));
       assertEquals(
-          Optional.of(ErrorValue.E_TYPE),
+          Optional.of(ErrorValue.E_INVARG),
           error(invoke(
                   catalog,
                   catalog.spec("distance").orElseThrow(),
@@ -4633,11 +4633,11 @@ final class BuiltinCatalogTest {
 
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
-          Optional.of(new FloatValue(10.0)),
+          Optional.of(new FloatValue(9.7)),
           value(invoke(
                   catalog,
                   catalog.spec("frandom").orElseThrow(),
-                  List.of(new FloatValue(5.0), new FloatValue(10.0)),
+                  List.of(new FloatValue(5.0), new FloatValue(9.7), new IntegerValue(0)),
                   transaction,
                   1)
               ));
@@ -7221,8 +7221,8 @@ final class BuiltinCatalogTest {
     private static final long serialVersionUID = 1L;
 
     @Override
-    public int nextInt() {
-      return -1;
+    public double nextDouble() {
+      return 0.99;
     }
   }
 

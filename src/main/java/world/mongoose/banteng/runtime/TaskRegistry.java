@@ -322,7 +322,9 @@ public final class TaskRegistry {
     while (!active.isEmpty()) {
       TaskQueue queue = active.getFirst();
       if (queue.reading != null && queue.outOfInput()) {
-        return start(queue, stopReading(queue, BuiltinResult.error(ErrorValue.E_INVARG)));
+        HttpRead http = queue.reading.http;
+        return start(queue, stopReading(queue,
+            http == null ? BuiltinResult.error(ErrorValue.E_INVARG) : http.disconnected()));
       }
       Input line = dequeue(queue, queue.holdInput && queue.reading == null
           ? InputFilter.OUT_OF_BAND : InputFilter.ANY);

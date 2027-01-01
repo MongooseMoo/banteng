@@ -38,17 +38,28 @@ public final class RandomBuiltins {
         registrar.builtin("frandom", List.of(
                 new CallShape(
                         List.of(Set.of(ArgType.FLOAT)),
-                        List.of(Set.of(ArgType.FLOAT)),
+                        List.of(Set.of(ArgType.FLOAT), INTEGER),
                         Optional.empty()))).irrevocable().implementation(call -> floatingRandom(call.arguments(), floatingRandom.get()));
         registrar.builtin("random_bytes", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).irrevocable().implementation(call -> randomBytes(call.arguments(), call.world(), secureRandom));
     }
 
     private static BuiltinResult floatingRandom(List<MooValue> arguments, Random floatingRandom) {
-        double minimum = arguments.size() == 2 ? ((FloatValue) arguments.get(0)).value() : 0.0;
+        // Toast numbers.cc bf_frandom (2.8.1).
+        double minimum = arguments.size() > 1 ? ((FloatValue) arguments.get(0)).value() : 0.0;
         double maximum =
-                ((FloatValue) arguments.get(arguments.size() == 2 ? 1 : 0)).value();
-        double fraction = (floatingRandom.nextInt() >>> 1) / (double) Integer.MAX_VALUE;
-        return BuiltinResult.value(new FloatValue(minimum + fraction * (maximum - minimum)));
+                ((FloatValue) arguments.get(arguments.size() > 1 ? 1 : 0)).value();
+        double value = minimum + floatingRandom.nextDouble() * (maximum - minimum);
+        if (arguments.size() > 2) {
+            long precision = ((IntegerValue) arguments.get(2)).value();
+            if (precision < 0 || precision > 15) {
+                return BuiltinResult.error(ErrorValue.E_INVARG);
+            }
+            double scale = Math.pow(10.0, (double) precision);
+            double rounded = MathBuiltins.roundHalfAway(value * scale) / scale;
+            value = Math.min(
+                    Math.max(rounded, Math.min(minimum, maximum)), Math.max(minimum, maximum));
+        }
+        return BuiltinResult.value(new FloatValue(value));
     }
 
     private static BuiltinResult randomBytes(List<MooValue> arguments, WorldTxn world, SecureRandom secureRandom) {

@@ -388,7 +388,7 @@ public final class SqliteBuiltins {
       if (index > available) break;
       switch (parameter) {
         case StringValue string -> bindText(statement, index, string.text(), lengthLimit);
-        case IntegerValue integer -> statement.setInt(index, (int) integer.value());
+        case IntegerValue integer -> statement.setLong(index, integer.value());
         case FloatValue floating -> statement.setDouble(index, floating.value());
         case ObjectValue object -> bindText(statement, index, "#" + object.value(), lengthLimit);
         default -> statement.setObject(index, null);
