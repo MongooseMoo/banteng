@@ -41,4 +41,6 @@ public interface SchedulerRuntime {
   boolean sessionsAreCurrent(MooRuntime.AttemptContext context);
   void publishAttempt(MooRuntime.AttemptContext context, WorldSnapshot committedWorld);
   List<MooRuntime.RuntimeStep> takeSpawnedSteps(MooRuntime.AttemptContext context);
+  /** Records a task that ended by an internal failure rather than a MOO error. Never throws. */
+  void reportTaskFailure(long taskId, Throwable failure);
 }

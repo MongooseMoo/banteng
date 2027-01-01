@@ -865,23 +865,41 @@ public final class PublicationScheduler implements AutoCloseable {
         return;
       }
       if (published.failure().isPresent()) {
-        RootCompletion completion;
-        synchronized (this) {
-          completion = finishFailure(attempt.entry(), published.failure().orElseThrow());
-        }
-        completion.complete();
+        failPublication(attempt.entry(), published.failure().orElseThrow());
         continue;
       }
-      SegmentResult result = attempt.result().orElseThrow();
-      synchronized (this) {
-        for (MooRuntime.RuntimeStep spawned : published.spawned()) {
-          enqueueSpawned(spawned);
+      try {
+        synchronized (this) {
+          for (MooRuntime.RuntimeStep spawned : published.spawned()) {
+            enqueueSpawned(spawned);
+          }
         }
+        publishSegmentResultOutsideMonitor(attempt.entry(), attempt.result().orElseThrow());
+      } catch (Throwable failure) {
+        failPublication(attempt.entry(), failure);
       }
-      publishSegmentResultOutsideMonitor(attempt.entry(), result);
       synchronized (this) {
         dispatch();
       }
+    }
+  }
+
+  /**
+   * Ends one task whose result could not be published. This thread publishes for every task, so
+   * a failure must never leave it, and the next ticket must come up exactly once.
+   */
+  private void failPublication(Entry entry, Throwable failure) {
+    RootCompletion completion;
+    synchronized (this) {
+      if (nextPublicationTicket == entry.ticket()) {
+        nextPublicationTicket++;
+      }
+      timedWork.remove(entry.taskId());
+      completion = finishFailure(entry, failure);
+    }
+    completion.complete();
+    if (!(failure instanceof CancellationException)) {
+      runtime.get().reportTaskFailure(entry.taskId(), failure);
     }
   }
 
@@ -1421,7 +1439,6 @@ public final class PublicationScheduler implements AutoCloseable {
   }
 
   private synchronized RootCompletion finishFailure(Entry entry, Throwable failure) {
-    nextPublicationTicket++;
     checkpointingWork.remove(entry.taskId());
     taskRegistry.remove(entry.taskId());
     finishActiveFinalization(entry.taskId(), entry.finalizationControl());

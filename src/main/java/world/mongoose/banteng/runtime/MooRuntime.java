@@ -6,6 +6,8 @@ import world.mongoose.banteng.vm.TaskBudget;
 
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -1627,6 +1629,17 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     }
     for (RuntimeEffect effect : publishedEffects) {
       publishEffect(effect, committedWorld, context.taskId);
+    }
+  }
+
+  @Override
+  public void reportTaskFailure(long taskId, Throwable failure) {
+    StringWriter trace = new StringWriter();
+    failure.printStackTrace(new PrintWriter(trace, true));
+    try {
+      serverLog.error("TASK " + taskId + " ended by an internal failure: " + trace);
+    } catch (UncheckedIOException logUnavailable) {
+      // The caller publishes every task's results and must go on without a log.
     }
   }
 

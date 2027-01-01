@@ -2,11 +2,9 @@ package world.mongoose.banteng.server;
 
 import world.mongoose.banteng.world.DurableTask;
 import world.mongoose.banteng.world.ActiveConnection;
-import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStreamWriter;
 import java.io.UncheckedIOException;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -143,11 +141,8 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
   private void handleConnection(Socket socket, long connectionId, Listener listener) {
     boolean opened = false;
     try (socket;
-        InputStream input = socket.getInputStream();
-        BufferedWriter output =
-            new BufferedWriter(
-                new OutputStreamWriter(socket.getOutputStream(), StringValue.charset()))) {
-      ConnectionOutput connectionOutput = new ConnectionOutput(output);
+        InputStream input = socket.getInputStream()) {
+      ConnectionOutput connectionOutput = newOutput(socket);
       outputs.put(connectionId, connectionOutput);
       List<String> initialOutput =
           runtime.get().acceptConnection(
@@ -271,6 +266,12 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
       binaryConnections.remove(connectionId);
       connections.remove(connectionId, socket);
     }
+  }
+
+  private ConnectionOutput newOutput(Socket socket) throws IOException {
+    socket.setTcpNoDelay(true);
+    return new ConnectionOutput(
+        socket.getOutputStream(), () -> runtime.get().builtins().maxQueuedOutput());
   }
 
   private void logInputLimit(Socket socket, String message, int bytes) {
@@ -412,11 +413,9 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
     long connectionId = nextConnectionId.getAndDecrement();
     try {
       connectWithAlarm(socket, new InetSocketAddress(remote, port), timeoutMillis);
-      BufferedWriter output =
-          new BufferedWriter(
-              new OutputStreamWriter(socket.getOutputStream(), StringValue.charset()));
+      ConnectionOutput output = newOutput(socket);
       connections.put(connectionId, socket);
-      outputs.put(connectionId, new ConnectionOutput(output));
+      outputs.put(connectionId, output);
       registration.register(
           connectionId, listenerHandler, connectionInfo(socket, true));
       return connectionId;
@@ -460,28 +459,21 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
   @Override
   public void writeConnection(long connectionId, List<String> lines) {
     ConnectionOutput output = outputs.get(connectionId);
-    if (output == null) {
-      return;
-    }
-    try {
+    if (output != null) {
       output.writeLines(lines);
-    } catch (IOException ignored) {
-      // The connection reader owns physical cleanup after a failed write.
     }
   }
 
-  /** Publishes one notify call with Toast's flush and newline controls. */
+  /**
+   * Queues one notify call's text. {@code noFlush} only decides whether notify() itself may drop
+   * queued lines (network.cc enqueue_output's flush_ok), which the builtin has already checked.
+   */
   @Override
   public void notifyConnection(
       long connectionId, String line, boolean noFlush, boolean noNewline) {
     ConnectionOutput output = outputs.get(connectionId);
-    if (output == null) {
-      return;
-    }
-    try {
-      output.notify(line, noFlush, noNewline);
-    } catch (IOException ignored) {
-      // The connection reader owns physical cleanup after a failed write.
+    if (output != null) {
+      output.enqueue(line, !noNewline);
     }
   }
 
@@ -493,15 +485,11 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
     if (socket == null) {
       return;
     }
-    try {
-      if (output != null) {
-        output.writeLines(lines);
-      }
-    } catch (IOException ignored) {
-      // The logical connection is already gone; closing the socket completes the boot.
-    } finally {
-      closeSocket(socket);
+    if (output != null) {
+      output.writeLines(lines);
+      output.finish();
     }
+    closeSocket(socket);
   }
 
   /** Selects delimiter-free binary reads for one accepted socket. */
@@ -528,11 +516,11 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
     }
   }
 
-  /** Returns the exact Latin-1 bytes retained by no-flush notifications. */
+  /** Returns the bytes this client has not taken yet. */
   @Override
   public long bufferedOutputLength(long connectionId) {
     ConnectionOutput output = outputs.get(connectionId);
-    return output == null ? 0L : output.bufferedLength();
+    return output == null ? 0L : output.queuedBytes();
   }
 
   /** Closes the production server after a committed shutdown checkpoint. */
@@ -664,6 +652,7 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
       }
     }
     listeners.clear();
+    outputs.values().forEach(ConnectionOutput::finish);
     for (Socket connection : connections.values()) {
       try {
         connection.close();
@@ -684,44 +673,6 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
       socket.close();
     } catch (IOException ignored) {
       // The server is already closing; there is no remaining socket state to preserve.
-    }
-  }
-
-  private static final class ConnectionOutput {
-    private final BufferedWriter output;
-    private final StringBuilder queued = new StringBuilder();
-
-    ConnectionOutput(BufferedWriter output) {
-      this.output = Objects.requireNonNull(output, "output");
-    }
-
-    synchronized void writeLines(List<String> lines) throws IOException {
-      for (String line : lines) {
-        queued.append(line).append("\r\n");
-      }
-      flush();
-    }
-
-    synchronized void notify(String line, boolean noFlush, boolean noNewline) throws IOException {
-      queued.append(line);
-      if (!noNewline) {
-        queued.append("\r\n");
-      }
-      if (!noFlush) {
-        flush();
-      }
-    }
-
-    synchronized long bufferedLength() {
-      return queued.length();
-    }
-
-    private void flush() throws IOException {
-      if (!queued.isEmpty()) {
-        output.write(queued.toString());
-        queued.setLength(0);
-      }
-      output.flush();
     }
   }
 
