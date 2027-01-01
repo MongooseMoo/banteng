@@ -335,6 +335,13 @@ public final class PublicationScheduler implements AutoCloseable {
     }
   }
 
+  /** Like {@link #enqueueDetached}, for a thread that may still be at work when the server closes. */
+  synchronized void enqueueDetachedIfOpen(MooRuntime.RuntimeRequest request) {
+    if (!closed) {
+      enqueueDetached(request);
+    }
+  }
+
   synchronized void enqueueDetached(MooRuntime.RuntimeRequest request) {
     ensureOpen();
     system.addLast(Entry.runtime(
@@ -918,9 +925,14 @@ public final class PublicationScheduler implements AutoCloseable {
         .isEmpty();
   }
 
-  private List<VmSnapshot> taskRoots(List<VmSnapshot> retained) {
-    List<VmSnapshot> roots = new ArrayList<>(taskRegistry.snapshots());
-    roots.addAll(retained);
+  /** The anonymous objects and WAIFs the stopped tasks and {@code retained} refer to. */
+  private List<MooValue> taskRoots(List<VmSnapshot> retained) {
+    List<MooValue> stopped = taskRegistry.collectibles();
+    if (retained.isEmpty()) {
+      return stopped;
+    }
+    List<MooValue> roots = new ArrayList<>(stopped);
+    retained.forEach(task -> roots.addAll(task.collectibles()));
     return roots;
   }
 

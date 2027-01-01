@@ -143,7 +143,9 @@ final class PropertyOps {
         return;
       }
     }
-    MooValue value = world.readObjectProperty(object.value(), nameText).orElse(null);
+    // The slot found is the value too, unless it takes its parent's or a built-in name hides it.
+    MooValue value = property != null && !property.clear() && !WorldProperty.isReservedName(nameText)
+        ? property.value() : world.readObjectProperty(object.value(), nameText).orElse(null);
     if (value == null) {
       ErrorOps.notFound(state, ErrorValue.E_PROPNF, receiver, nameText, world, true);
       return;

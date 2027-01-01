@@ -8,7 +8,6 @@ import java.util.Deque;
 import java.util.ArrayDeque;
 import java.util.AbstractMap;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -22,12 +21,12 @@ import java.util.function.Consumer;
 import java.util.stream.Stream;
 import jdk.jfr.FlightRecorder;
 import org.jspecify.annotations.Nullable;
-import world.mongoose.banteng.builtin.family.ConnectionBuiltins;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
+import world.mongoose.banteng.value.ValueSemantics;
 import world.mongoose.banteng.world.WorldAnonymousObject;
 import world.mongoose.banteng.world.WorldObject;
 import world.mongoose.banteng.world.WorldProperty;
@@ -49,12 +48,14 @@ final class FinalizationCollector {
   /**
    * Anonymous objects and WAIFs reachable from permanent objects at {@code graph}, with how many
    * permanent or reachable records reference each one ({@code referrers}; absent means none).
+   * {@code unclaimed} are the bodies the world holds that are not among them.
    */
   private record PermanentReachability(
       WorldSnapshot.CollectibleGraph graph,
       Set<AnonymousObjectValue> anonymous,
       Set<WaifValue> waifs,
-      Map<MooValue, Integer> referrers) {
+      Map<MooValue, Integer> referrers,
+      Set<MooValue> unclaimed) {
     boolean contains(MooValue value) {
       return switch (value) {
         case AnonymousObjectValue identity -> anonymous.contains(identity);
@@ -220,7 +221,7 @@ final class FinalizationCollector {
 
   void collectAfterAnonymousFinalization(AttemptContext context,
       AnonymousObjectValue target,
-      List<VmSnapshot> otherTaskRoots,
+      List<MooValue> otherTaskRoots,
       boolean startNextFinalizationWave) {
     Objects.requireNonNull(target, "target");
     List<MooValue> transientRoots =
@@ -266,12 +267,12 @@ final class FinalizationCollector {
   }
 
   void queueUnreachableAnonymousObjects(AttemptContext context,
-      List<VmSnapshot> otherTaskRoots, VmSnapshot... taskRoots) {
+      List<MooValue> otherTaskRoots, VmSnapshot... taskRoots) {
     queueUnreachableAnonymousObjects(context, otherTaskRoots, List.of(), taskRoots);
   }
 
   void queueUnreachableAnonymousObjects(AttemptContext context,
-      List<VmSnapshot> otherTaskRoots,
+      List<MooValue> otherTaskRoots,
       List<MooValue> transientRoots,
       VmSnapshot... taskRoots) {
     context.unreachable = Optional.empty();
@@ -285,26 +286,32 @@ final class FinalizationCollector {
     }
     PermanentReachability permanent =
         permanentReachability(context.world.baseSnapshot(), snapshot);
-    Set<AnonymousObjectValue> unclaimed = new LinkedHashSet<>();
-    for (AnonymousObjectValue identity : snapshot.anonymousObjects().keySet()) {
-      if (!permanent.anonymous().contains(identity)) unclaimed.add(identity);
-    }
-    Set<WaifValue> unclaimedWaifs = new LinkedHashSet<>();
-    for (WaifValue identity : snapshot.waifs().keySet()) {
-      if (!permanent.waifs().contains(identity)) unclaimedWaifs.add(identity);
-    }
     // Other roots can only reduce the set of bodies eligible for finalization.
-    if (unclaimed.isEmpty() && unclaimedWaifs.isEmpty()) return;
+    if (permanent.unclaimed().isEmpty()) return;
 
-    Held held = heldByTasks(snapshot, permanent,
-        Stream.concat(otherTaskRoots.stream(), Arrays.stream(taskRoots)).toList(), transientRoots);
-    Set<AnonymousObjectValue> reachable = held.anonymous();
-    Set<WaifValue> visitedWaifs = held.waifs();
-    context.foundUnreachable |= !reachable.containsAll(unclaimed)
-        || !visitedWaifs.containsAll(unclaimedWaifs);
+    List<MooValue> tasks = new ArrayList<>(otherTaskRoots);
+    for (VmSnapshot task : taskRoots) tasks.addAll(task.collectibles());
+    Held held = heldByTasks(snapshot, permanent, tasks, transientRoots);
+    List<MooValue> free = new ArrayList<>();
+    for (MooValue identity : permanent.unclaimed()) {
+      if (!held.contains(identity)) free.add(identity);
+    }
+    if (free.isEmpty()) {
+      context.unreachable = Optional.of(new Unreachable(Set.of(), Set.of()));
+      commit(scan, snapshot, permanent, held);
+      return;
+    }
+    context.foundUnreachable = true;
+    // Oldest first, however they were found.
+    free.sort((left, right) -> ValueSemantics.STANDARD.compare(left, right, true));
+    Set<AnonymousObjectValue> unclaimed = new LinkedHashSet<>();
+    Set<WaifValue> unclaimedWaifs = new LinkedHashSet<>();
+    for (MooValue identity : free) {
+      if (identity instanceof AnonymousObjectValue anonymous) unclaimed.add(anonymous);
+      if (identity instanceof WaifValue waif) unclaimedWaifs.add(waif);
+    }
 
     List<MooValue> pending = new ArrayList<>(snapshot.pendingFinalization());
-    unclaimed.removeIf(reachable::contains);
     Set<AnonymousObjectValue> unreachableAnonymous = Set.copyOf(unclaimed);
     Set<AnonymousObjectValue> referenced = new LinkedHashSet<>();
     Set<WaifValue> referenceWaifs = new LinkedHashSet<>();
@@ -329,7 +336,6 @@ final class FinalizationCollector {
       roots.removeAll(component);
     }
 
-    unclaimedWaifs.removeIf(visitedWaifs::contains);
     context.unreachable = Optional.of(new Unreachable(unreachableAnonymous, Set.copyOf(unclaimedWaifs)));
     Set<WaifValue> referencedWaifs = new LinkedHashSet<>();
     Set<WaifValue> traversedWaifs = new LinkedHashSet<>();
@@ -355,22 +361,34 @@ final class FinalizationCollector {
       waifRoots.removeAll(component);
     }
     context.world.replacePendingFinalization(pending);
-    if (scan != null) {
-      scan.traversedValues = permanent.nodes().size() + held.traversed();
-      scan.reachableAnonymous = permanent.anonymous().size() + reachable.size();
-      scan.reachableWaifs = permanent.waifs().size() + visitedWaifs.size();
-      scan.worldAnonymous = snapshot.anonymousObjects().size();
-      scan.worldWaifs = snapshot.waifs().size();
-      scan.commit();
-    }
+    commit(scan, snapshot, permanent, held);
+  }
+
+  private static void commit(@Nullable FinalizationScanEvent scan, WorldSnapshot snapshot,
+      PermanentReachability permanent, Held held) {
+    if (scan == null) return;
+    scan.traversedValues = permanent.nodes().size() + held.traversed();
+    scan.reachableAnonymous = permanent.anonymous().size() + held.anonymous().size();
+    scan.reachableWaifs = permanent.waifs().size() + held.waifs().size();
+    scan.worldAnonymous = snapshot.anonymousObjects().size();
+    scan.worldWaifs = snapshot.waifs().size();
+    scan.commit();
   }
 
   /** The anonymous objects and WAIFs {@link #heldByTasks} found, and how many values it read. */
-  private record Held(Set<AnonymousObjectValue> anonymous, Set<WaifValue> waifs, int traversed) {}
+  private record Held(Set<AnonymousObjectValue> anonymous, Set<WaifValue> waifs, int traversed) {
+    boolean contains(MooValue value) {
+      return switch (value) {
+        case AnonymousObjectValue identity -> anonymous.contains(identity);
+        case WaifValue identity -> waifs.contains(identity);
+        default -> false;
+      };
+    }
+  }
 
   /** What the tasks, the transient roots and the values already queued hold beyond {@code permanent}. */
   private static Held heldByTasks(WorldSnapshot snapshot, PermanentReachability permanent,
-      List<VmSnapshot> tasks, List<MooValue> transientRoots) {
+      List<MooValue> tasks, List<MooValue> transientRoots) {
     Set<AnonymousObjectValue> reachable = new LinkedHashSet<>();
     Set<MooValue> traversed = identitySet();
     Set<WaifValue> visitedWaifs = new LinkedHashSet<>();
@@ -379,90 +397,8 @@ final class FinalizationCollector {
     for (MooValue value : transientRoots) {
       mark.accept(value);
     }
-    for (VmSnapshot task : tasks) {
-      for (MooValue value : task.initialLocals().values()) {
-        mark.accept(value);
-      }
-      for (VmSnapshot.Frame frame : task.frames()) {
-        frame.temporary().ifPresent(mark);
-        for (MooValue value : frame.operandStack()) {
-          mark.accept(value);
-        }
-        for (VmSnapshot.IndexState index : frame.indexCollections()) {
-          mark.accept(index.collection());
-          index
-              .key()
-              .ifPresent(mark);
-        }
-        for (MooValue value : frame.locals().values()) {
-          mark.accept(value);
-        }
-        for (VmSnapshot.HandlerState handler : frame.handlers()) {
-          handler.selector().ifPresent(mark);
-        }
-        for (VmSnapshot.FinallyState state : frame.finallyStates()) {
-          switch (state) {
-            case VmSnapshot.Raise raised ->
-                mark.accept(raised.exception());
-            case VmSnapshot.Uncaught uncaught ->
-                mark.accept(uncaught.value());
-            case VmSnapshot.Return returned ->
-                mark.accept(returned.value());
-            case VmSnapshot.FallThrough ignored -> {
-              // No retained MOO value.
-            }
-            case VmSnapshot.Exit ignored -> {
-              // No retained MOO value.
-            }
-          }
-        }
-        for (VmSnapshot.LoopState loop : frame.loops().values()) {
-          switch (loop) {
-            case VmSnapshot.CollectionLoop collection -> {
-              mark.accept(collection.base());
-              collection
-                  .next()
-                  .ifPresent(
-                      value ->
-                          mark.accept(value));
-            }
-            case VmSnapshot.RangeLoop range -> {
-              mark.accept(range.next());
-              mark.accept(range.end());
-            }
-          }
-        }
-        mark.accept(frame.receiver());
-      }
-      for (ConnectionBuiltins.ConnectionOptionRequest request : task.connectionOptionRequests()) {
-        mark.accept(request.value());
-      }
-      for (AnonymousObjectValue anonymous : task.anonymousCollectionDeferrals()) {
-        mark.accept(anonymous);
-      }
-      task
-          .returnValue()
-          .ifPresent(mark);
-      task
-          .forkRequest()
-          .ifPresent(
-              fork -> {
-                for (MooValue value : fork.locals().values()) {
-                  mark.accept(value);
-                }
-              });
-      task
-          .pendingBuiltin()
-          .ifPresent(
-              pending -> {
-                for (MooValue value : pending.arguments()) {
-                  mark.accept(value);
-                }
-                mark.accept(pending.taskLocal());
-                mark.accept(pending.receiver());
-                mark.accept(pending.callers());
-              });
-      mark.accept(task.taskLocal());
+    for (MooValue value : tasks) {
+      mark.accept(value);
     }
     for (MooValue value : snapshot.pendingFinalization()) {
       mark.accept(value);
@@ -531,7 +467,15 @@ final class FinalizationCollector {
         referrers.merge(value, 1, Integer::sum);
       }
     }
-    return new PermanentReachability(snapshot.collectibleGraph(), anonymous, waifs, referrers);
+    Set<MooValue> unclaimed = new LinkedHashSet<>();
+    for (AnonymousObjectValue identity : snapshot.anonymousObjects().keySet()) {
+      if (!anonymous.contains(identity)) unclaimed.add(identity);
+    }
+    for (WaifValue identity : snapshot.waifs().keySet()) {
+      if (!waifs.contains(identity)) unclaimed.add(identity);
+    }
+    return new PermanentReachability(
+        snapshot.collectibleGraph(), anonymous, waifs, referrers, unclaimed);
   }
 
   /** The body {@code node} has in {@code snapshot}, or null when it has none. */
@@ -577,7 +521,9 @@ final class FinalizationCollector {
       for (MooValue value : edit.added()) extension.mark(value);
     }
     extension.collect(candidates);
-    return Optional.of(extension.result());
+    Set<MooValue> written = new HashSet<>();
+    for (WorldSnapshot.CollectibleEdit edit : edits.orElseThrow()) edit.holder().ifPresent(written::add);
+    return Optional.of(extension.result(written));
   }
 
   /** The working state of one extension; see {@link #extended}. */
@@ -673,7 +619,8 @@ final class FinalizationCollector {
       }
     }
 
-    private PermanentReachability result() {
+    /** {@code written} are the anonymous objects and WAIFs edited, made or freed since. */
+    private PermanentReachability result(Set<MooValue> written) {
       Set<AnonymousObjectValue> removedAnonymous = new HashSet<>();
       Set<WaifValue> removedWaifs = new HashSet<>();
       for (MooValue node : removedNodes) {
@@ -683,10 +630,17 @@ final class FinalizationCollector {
           removedWaifs.add(identity);
         }
       }
+      Set<MooValue> claimed = new HashSet<>();
+      Set<MooValue> unclaimed = new HashSet<>();
+      Stream.of(written, addedAnonymous, addedWaifs, removedNodes).flatMap(Set::stream).forEach(node -> {
+        boolean now = !reachable(node) && body(snapshot, node) != null;
+        if (now != earlier.unclaimed().contains(node)) (now ? unclaimed : claimed).add(node);
+      });
       return new PermanentReachability(snapshot.collectibleGraph(),
           LayeredSet.of(earlier.anonymous(), addedAnonymous, removedAnonymous),
           LayeredSet.of(earlier.waifs(), addedWaifs, removedWaifs),
-          LayeredMap.of(earlier.referrers(), referrers));
+          LayeredMap.of(earlier.referrers(), referrers),
+          LayeredSet.of(earlier.unclaimed(), unclaimed, claimed));
     }
   }
 

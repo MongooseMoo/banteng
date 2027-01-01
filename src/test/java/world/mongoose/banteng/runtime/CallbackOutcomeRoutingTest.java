@@ -1,16 +1,22 @@
 package world.mongoose.banteng.runtime;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import world.mongoose.banteng.persistence.LambdaMooV17Codec;
+import world.mongoose.banteng.persistence.DbCodec;
 import world.mongoose.banteng.server.ConnectionRegistry;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
@@ -78,14 +84,7 @@ final class CallbackOutcomeRoutingTest {
       try (MooRuntime runtime = SchedulerTestHarness.runtime(world, new ConnectionRegistry(), 2, System::nanoTime,
           MooRuntime::resolveCanonicalConnectionName, Optional.empty(), Optional.empty(), Optional.of(checkpoint), List.of(), List.of())) {
         runtime.startScript(new ListValue(List.of()));
-        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
-          while (true) {
-            try (WorldTxn read = world.begin()) {
-              if (read.readObjectProperty(0, "finished").orElseThrow().equals(new IntegerValue(1))) break;
-            }
-            Thread.sleep(10);
-          }
-        });
+        awaitProperty(world, "finished", 1);
         assertTrue(Files.exists(checkpoint), tail);
         runtime.startServer();
         try (WorldTxn read = world.begin()) {
@@ -93,6 +92,57 @@ final class CallbackOutcomeRoutingTest {
         }
       }
     }
+  }
+
+  @Test
+  void tasksRunWhileACheckpointIsWrittenAndCheckpointsKeepTheirOrder(@TempDir Path directory)
+      throws Exception {
+    Path checkpoint = directory.resolve("checkpoint.db");
+    CountDownLatch writing = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    LambdaMooV17Codec codec = new LambdaMooV17Codec();
+    DbCodec slow = (DbCodec) Proxy.newProxyInstance(
+        DbCodec.class.getClassLoader(), new Class<?>[] {DbCodec.class}, (proxy, method, arguments) -> {
+          if (method.getName().equals("writeAtomic")) {
+            writing.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+          }
+          return method.invoke(codec, arguments);
+        });
+    WorldTxn world = new WorldTxn(List.of(), List.of(new WorldObject(0, "system", 4, 0, -1,
+        List.of(), List.of(), List.of(), List.of(
+            verb("do_start_script", "#0.value = 1; dump_database(); suspend(0); #0.value = 2; dump_database();"),
+            verb("checkpoint_finished", "#0.finished = #0.finished + 1;")),
+        List.of(
+            new WorldProperty("finished", new IntegerValue(0), 0, new PropertyPerms(3), false, true),
+            new WorldProperty("value", new IntegerValue(0), 0, new PropertyPerms(3), false, true)))));
+    try (MooRuntime runtime = SchedulerTestHarness.runtime(world, new ConnectionRegistry(), 2, System::nanoTime,
+        MooRuntime::resolveCanonicalConnectionName, Optional.empty(), Optional.empty(), Optional.of(checkpoint),
+        List.of(), List.of(), slow)) {
+      try {
+        runtime.startScript(new ListValue(List.of()));
+        assertTrue(writing.await(5, TimeUnit.SECONDS));
+        awaitProperty(world, "value", 2);
+        assertFalse(Files.exists(checkpoint));
+      } finally {
+        release.countDown();
+      }
+      awaitProperty(world, "finished", 2);
+    }
+    try (WorldTxn read = codec.read(checkpoint).world().begin()) {
+      assertEquals(new IntegerValue(2), read.readObjectProperty(0, "value").orElseThrow());
+    }
+  }
+
+  private static void awaitProperty(WorldTxn world, String name, long value) {
+    assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+      while (true) {
+        try (WorldTxn read = world.begin()) {
+          if (read.readObjectProperty(0, name).orElseThrow().equals(new IntegerValue(value))) return;
+        }
+        Thread.sleep(10);
+      }
+    });
   }
 
   private static WorldVerb verb(String name, String source) {

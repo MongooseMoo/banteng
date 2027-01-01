@@ -25,6 +25,16 @@ public record ValueSemantics(boolean promoteNumbers) {
   // Toast listequal (list.cc:359) and mapequal (map.cc:766) test collection identity first.
   @SuppressWarnings("ReferenceEquality")
   public boolean equal(MooValue left, MooValue right, boolean caseMatters) {
+    // The commonest kinds first: the test below asks each value for its type.
+    if (left instanceof IntegerValue a && right instanceof IntegerValue b) {
+      return a.value() == b.value();
+    }
+    if (left instanceof ObjectValue a && right instanceof ObjectValue b) {
+      return a.value() == b.value();
+    }
+    if (left instanceof StringValue a && right instanceof StringValue b) {
+      return a.length() == b.length() && compareStrings(a, b, caseMatters) == 0;
+    }
     if (left.type() != right.type()) {
       if (left instanceof BooleanValue bool && right instanceof IntegerValue integer) {
         return integer.value() == (bool.value() ? 1 : 0);
@@ -100,7 +110,21 @@ public record ValueSemantics(boolean promoteNumbers) {
   /** Returns the one-based position of a matching list element or map value. */
   public int memberIndex(MooValue requested, MooValue collection, boolean caseMatters) {
     int index = 0;
-    if (collection instanceof ListValue list) {
+    // Only numbers and booleans equal values of another type, so these two need no general test.
+    if (collection instanceof ListValue list && requested instanceof ObjectValue object) {
+      for (MooValue element : list.elements()) {
+        index++;
+        if (element instanceof ObjectValue other && other.value() == object.value()) return index;
+      }
+    } else if (collection instanceof ListValue list && requested instanceof StringValue string) {
+      for (MooValue element : list.elements()) {
+        index++;
+        if (element instanceof StringValue other && other.length() == string.length()
+            && compareStrings(string, other, caseMatters) == 0) {
+          return index;
+        }
+      }
+    } else if (collection instanceof ListValue list) {
       for (MooValue element : list.elements()) {
         index++;
         if (equal(requested, element, caseMatters)) return index;

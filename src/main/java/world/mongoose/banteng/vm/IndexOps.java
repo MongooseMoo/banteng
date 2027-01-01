@@ -325,9 +325,7 @@ final class IndexOps {
         ErrorOps.raise(state, ErrorValue.E_RANGE, world);
         return Optional.empty();
       }
-      List<MooValue> replaced = new ArrayList<>(list.elements());
-      replaced.set(Math.toIntExact(index.value() - 1), value);
-      return Optional.of(new ListValue(replaced));
+      return Optional.of(list.with(Math.toIntExact(index.value() - 1), value));
     }
     if (collection instanceof StringValue string
         && key instanceof IntegerValue index

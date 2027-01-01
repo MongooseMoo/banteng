@@ -4290,6 +4290,29 @@ final class MooVmTest {
   }
 
   @Test
+  void passCarriesOverTheCommandVariablesButNoOthers() {
+    WorldObject parent = new WorldObject(1, "parent", 0, 1, -1, List.of(), List.of(), List.of(2L),
+        List.of(new WorldVerb("which", 1, new VerbPerms(12), ArgSpec.NONE, -1, ArgSpec.NONE,
+            "try return {dobjstr, args, mine}; except e (ANY) return {dobjstr, args, e[2]}; endtry")),
+        List.of());
+    WorldObject child = new WorldObject(2, "child", 0, 1, -1, List.of(1L), List.of(), List.of(),
+        List.of(new WorldVerb("which", 1, new VerbPerms(12), ArgSpec.NONE, -1, ArgSpec.NONE,
+            "mine = 5; dobjstr = \"lamp\"; return pass(7);")),
+        List.of());
+    WorldTxn world = new WorldTxn(List.of(), List.of(parent, child));
+    VmState state = new VmState(
+        new TaskOrigin(Map.of(), 1, new ObjectValue(-1), "", "", true), new TaskBudget(60_000, 5, 50));
+
+    executeAndClose(new MooCompiler().compile(MooParser.parse("return #2:which();")), state, world,
+        new BuiltinCatalog(BuiltinHosts.builder().build()));
+
+    assertEquals(
+        new ListValue(List.of(StringValue.of("lamp"), new ListValue(List.of(new IntegerValue(7))),
+            StringValue.of("Variable not found: mine"))),
+        state.returnValue().orElseThrow());
+  }
+
+  @Test
   void passNeverFallsThroughIntoALaterSiblingSubtree() {
     WorldVerb leftVerb = new WorldVerb(
         "which",
@@ -4495,11 +4518,11 @@ final class MooVmTest {
   }
 
   @Test
-  void passRetainsAnonymousLocalsCopiedIntoTheParentVerbFrame() {
+  void passLeavesTheChildVerbsOwnVariablesBehindHoweverItIsCalled() {
     for (String dispatch : List.of("pass()", "call_function(\"pass\")",
         "call_function(\"call_function\", \"pass\")")) {
       AnonymousObjectValue identity = new AnonymousObjectValue();
-      WorldVerb parentVerb = new WorldVerb("inspect", 1, new VerbPerms(4), ArgSpec.NONE, -1, ArgSpec.NONE, "return typeof(subject);");
+      WorldVerb parentVerb = new WorldVerb("inspect", 1, new VerbPerms(4), ArgSpec.NONE, -1, ArgSpec.NONE, "return subject;");
       WorldVerb childVerb =
           new WorldVerb("inspect", 2, new VerbPerms(4), ArgSpec.NONE, -1, ArgSpec.NONE, "subject = args[1]; subject; return " + dispatch + ";");
       WorldObject parent =
@@ -4540,7 +4563,7 @@ final class MooVmTest {
           new BuiltinCatalog(BuiltinHosts.builder().build()));
 
       assertEquals(VmState.Outcome.RETURNED, state.outcome());
-      assertEquals(new IntegerValue(12), state.returnValue().orElseThrow());
+      assertEquals(ErrorValue.E_VARNF, state.returnValue().orElseThrow());
     }
   }
 

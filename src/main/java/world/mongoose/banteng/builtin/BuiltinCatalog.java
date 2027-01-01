@@ -181,7 +181,7 @@ public final class BuiltinCatalog {
       }
       if (!world.isWizard(programmer)) return BuiltinResult.error(ErrorValue.E_PERM);
     }
-    if (spec.callShapes().stream().noneMatch(shape -> shape.acceptsArity(arguments.size()))) {
+    if (!acceptsArity(spec, arguments.size())) {
       int minimum = spec.callShapes().stream().mapToInt(shape -> shape.required().size()).min().orElseThrow();
       int maximum = spec.callShapes().stream().anyMatch(shape -> shape.variadic().isPresent()) ? -1
           : spec.callShapes().stream().mapToInt(shape -> shape.required().size() + shape.optional().size()).max().orElseThrow();
@@ -197,13 +197,27 @@ public final class BuiltinCatalog {
         }
         && arguments.stream().allMatch(argument -> ArgType.NUMBER.accepts(argument));
     if (!promotedFloatMath
-        && spec.callShapes().stream().noneMatch(shape -> shape.accepts(arguments))) {
+        && !accepts(spec, arguments)) {
       return BuiltinResult.error(ErrorValue.E_TYPE);
     }
     if (!spec.permission().allows(world, programmer)) {
       return BuiltinResult.error(ErrorValue.E_PERM);
     }
     return spec.implementation().invoke(call);
+  }
+
+  private static boolean acceptsArity(BuiltinSpec spec, int arguments) {
+    for (CallShape shape : spec.callShapes()) {
+      if (shape.acceptsArity(arguments)) return true;
+    }
+    return false;
+  }
+
+  private static boolean accepts(BuiltinSpec spec, List<MooValue> arguments) {
+    for (CallShape shape : spec.callShapes()) {
+      if (shape.accepts(arguments)) return true;
+    }
+    return false;
   }
 
   /** The cached $server_options.max_queued_output, in bytes. */

@@ -4,14 +4,18 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.ArrayList;
 import world.mongoose.banteng.world.SuspendedActivation;
+import world.mongoose.banteng.world.WorldSnapshot;
 import world.mongoose.banteng.world.SuspendedActivation.BuiltinContinuation;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
+import java.util.Set;
+import java.util.function.Consumer;
 import world.mongoose.banteng.builtin.CheckpointRequest;
 import world.mongoose.banteng.builtin.family.ConnectionBuiltins;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
@@ -400,6 +404,90 @@ public record VmSnapshot(
       case SuspendedActivation.MoveContinuation ignored -> 1 + 3L * Long.BYTES;
       case SuspendedActivation.CallFunctionContinuation call -> add(1, continuationSize(call.function()));
     };
+  }
+
+  /** The anonymous objects and WAIFs this task refers to, not counting what those hold. */
+  public Set<MooValue> collectibles() {
+    Set<MooValue> references = new LinkedHashSet<>();
+    Consumer<MooValue> mark = value -> WorldSnapshot.collect(value, references);
+    for (MooValue value : initialLocals.values()) {
+      mark.accept(value);
+    }
+    for (Frame frame : frames) {
+      frame.temporary().ifPresent(mark);
+      for (MooValue value : frame.operandStack()) {
+        mark.accept(value);
+      }
+      for (IndexState index : frame.indexCollections()) {
+        mark.accept(index.collection());
+        index
+            .key()
+            .ifPresent(mark);
+      }
+      for (MooValue value : frame.locals().values()) {
+        mark.accept(value);
+      }
+      for (HandlerState handler : frame.handlers()) {
+        handler.selector().ifPresent(mark);
+      }
+      for (FinallyState state : frame.finallyStates()) {
+        switch (state) {
+          case Raise raised ->
+              mark.accept(raised.exception());
+          case Uncaught uncaught ->
+              mark.accept(uncaught.value());
+          case Return returned ->
+              mark.accept(returned.value());
+          case FallThrough ignored -> {
+            // No retained MOO value.
+          }
+          case Exit ignored -> {
+            // No retained MOO value.
+          }
+        }
+      }
+      for (LoopState loop : frame.loops().values()) {
+        switch (loop) {
+          case CollectionLoop collection -> {
+            mark.accept(collection.base());
+            collection
+                .next()
+                .ifPresent(
+                    value ->
+                        mark.accept(value));
+          }
+          case RangeLoop range -> {
+            mark.accept(range.next());
+            mark.accept(range.end());
+          }
+        }
+      }
+      mark.accept(frame.receiver());
+    }
+    for (ConnectionBuiltins.ConnectionOptionRequest request : connectionOptionRequests) {
+      mark.accept(request.value());
+    }
+    for (AnonymousObjectValue anonymous : anonymousCollectionDeferrals) {
+      mark.accept(anonymous);
+    }
+    returnValue.ifPresent(mark);
+    forkRequest.ifPresent(
+            fork -> {
+              for (MooValue value : fork.locals().values()) {
+                mark.accept(value);
+              }
+            });
+    pendingBuiltin.ifPresent(
+            pending -> {
+              for (MooValue value : pending.arguments()) {
+                mark.accept(value);
+              }
+              mark.accept(pending.taskLocal());
+              mark.accept(pending.receiver());
+              mark.accept(pending.callers());
+            });
+    mark.accept(taskLocal);
+    return references;
   }
 
   /** Value-only state for one activation frame, ordered from current to root. */

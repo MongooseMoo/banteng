@@ -3,11 +3,11 @@ package world.mongoose.banteng.world;
 import org.jspecify.annotations.Nullable;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -31,6 +31,7 @@ import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
+import world.mongoose.banteng.value.ValueSemantics;
 import world.mongoose.banteng.world.WorldEdit.Overlay;
 
 /** The concrete transaction path for all runtime-visible world reads and writes. */
@@ -193,11 +194,31 @@ public final class WorldTxn implements AutoCloseable {
   }
 
   /** Looks up an object by its signed object number. */
+  @SuppressWarnings("ReferenceEquality") // the cache is for this very revision of the objects
   public Optional<WorldObject> object(long objectId) {
     ensureActiveTransaction();
+    Map<Long, WorldObject> objects = working.objects();
+    if (recentlyReadIn != objects) {
+      Arrays.fill(recentlyRead, null);
+      recentlyReadIn = objects;
+    }
+    int slot = (int) objectId & (recentlyRead.length - 1);
+    Optional<WorldObject> recent = recentlyRead[slot];
+    if (recent != null && recent.orElseThrow().id() == objectId) {
+      return recent;
+    }
     recordReads.add(objectId);
-    return Optional.ofNullable(working.objects().get(objectId));
+    Optional<WorldObject> found = Optional.ofNullable(objects.get(objectId));
+    if (found.isPresent()) {
+      recentlyRead[slot] = found;
+    }
+    return found;
   }
+
+  /** Objects lately read from {@link #recentlyReadIn}, by their number's low bits. */
+  @SuppressWarnings({"unchecked", "rawtypes"})
+  private final @Nullable Optional<WorldObject>[] recentlyRead = new Optional[64];
+  private @Nullable Map<Long, WorldObject> recentlyReadIn;
 
   /** Returns one anonymous object body by reference identity. */
   public Optional<WorldAnonymousObject> anonymousObject(AnonymousObjectValue identity) {
@@ -384,7 +405,6 @@ public final class WorldTxn implements AutoCloseable {
     Objects.requireNonNull(verbName, "verbName");
     if (requireExecutable) {
       VerbCache.Resolution resolution = history.findCallableVerb(this, receiver, verbName);
-      replayVerbReads(resolution);
       return Optional.ofNullable(resolution.location());
     }
     return locatedVerb(receiver, verbName, verb -> true).map(LocatedVerb::location);
@@ -471,7 +491,7 @@ public final class WorldTxn implements AutoCloseable {
 
   /** The Locale.ROOT lowercase of one Latin-1 character, as String.toLowerCase gives it. */
   private static char lowerLatin1(int code) {
-    return Character.toLowerCase((char) code);
+    return code < 0x80 ? (char) ValueSemantics.foldAscii(code) : Character.toLowerCase((char) code);
   }
 
   /** Returns one immutable snapshot of the shared callable-verb cache counters. */
@@ -482,6 +502,26 @@ public final class WorldTxn implements AutoCloseable {
   VerbCache.Resolution findCallableVerbCached(
       Object receiver, String verbName, VerbCache cache) {
     String requestedName = verbName.toLowerCase(Locale.ROOT);
+    // A receiver with no verbs of its own and one parent is looked up as that parent, so most
+    // lookups need no record of where they have been.
+    while (true) {
+      PropertyHolder holder = propertyHolder(receiver).orElse(null);
+      if (holder == null) {
+        return VerbCache.Resolution.missing(List.of(), List.of());
+      }
+      if (!holder.verbs().isEmpty()) {
+        Object origin = receiver;
+        VerbCache.Resolution resolution =
+            cache.resolve(origin, requestedName, () -> findCallableVerbFrom(origin, requestedName));
+        replayVerbReads(resolution);
+        return resolution.found()
+            ? resolution : VerbCache.Resolution.missing(List.of(), List.of());
+      }
+      if (holder.parents().size() != 1) {
+        break;
+      }
+      receiver = holder.parents().getFirst();
+    }
     Deque<Object> pending = new ArrayDeque<>();
     // Toast db_verbs.cc db_find_callable_verb expands each ancestor once (its `seen` set).
     Set<Object> visited = new HashSet<>();
@@ -565,7 +605,6 @@ public final class WorldTxn implements AutoCloseable {
   }
 
   private Optional<WorldVerb> resolvedCallableVerb(VerbCache.Resolution resolution) {
-    replayVerbReads(resolution);
     if (resolution.location() instanceof Long objectId) {
       return verb(objectId, resolution.verbIndex());
     }
@@ -581,10 +620,16 @@ public final class WorldTxn implements AutoCloseable {
     return Optional.empty();
   }
 
+  /** Counts a cached lookup's reads as this transaction's own, once for each cached answer. */
   private void replayVerbReads(VerbCache.Resolution resolution) {
-    recordReads.addAll(resolution.permanentReads());
-    anonymousReads.addAll(resolution.anonymousReads());
+    if (replayedVerbReads.add(resolution)) {
+      recordReads.addAll(resolution.permanentReads());
+      anonymousReads.addAll(resolution.anonymousReads());
+    }
   }
+
+  private final Set<VerbCache.Resolution> replayedVerbReads =
+      Collections.newSetFromMap(new IdentityHashMap<>());
 
   /** Looks up a local or inherited property name. */
   public Optional<WorldProperty> property(long objectId, String propertyName) {

@@ -212,16 +212,14 @@ public final class ListBuiltins {
         if (position <= 0 || position > list.size()) {
             return BuiltinResult.error(ErrorValue.E_RANGE);
         }
-        List<MooValue> replaced = new ArrayList<>(list.elements());
-        replaced.set((int) position - 1, arguments.get(1));
-        return enforceListValueLimit(new ListValue(replaced), world);
+        return enforceListValueLimit(list.with((int) position - 1, arguments.get(1)), world);
     }
 
     private static BuiltinResult setAdd(
             List<MooValue> arguments, WorldTxn world, ValueSemantics semantics) {
         ListValue list = (ListValue) arguments.get(0);
         MooValue value = arguments.get(1);
-        boolean present = list.elements().stream().anyMatch(element -> semantics.equal(element, value, false));
+        boolean present = semantics.memberIndex(value, list, false) != 0;
         return enforceListValueLimit(present ? list : list.append(value), world);
     }
 

@@ -26,6 +26,7 @@ import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
+import world.mongoose.banteng.value.MooValue.WaifValue;
 import world.mongoose.banteng.vm.MooVm;
 import world.mongoose.banteng.vm.VmState;
 import world.mongoose.banteng.world.DurableTask;
@@ -42,12 +43,15 @@ final class TaskRegistryTest {
   @Test
   void exposesEveryStoppedTaskAsAGarbageCollectionRoot() {
     TaskRegistry registry = new TaskRegistry();
-    TaskRegistry.Work first = forkWork(17, 2, 7, Map.of("held", new IntegerValue(1)));
-    TaskRegistry.Work second = forkWork(18, 2, 7, Map.of("held", new IntegerValue(2)));
-    registry.fork(first, at(1234));
-    registry.fork(second, at(1234));
+    WaifValue first = new WaifValue(new ObjectValue(8), new ObjectValue(2));
+    WaifValue second = new WaifValue(new ObjectValue(8), new ObjectValue(2));
+    registry.fork(forkWork(17, 2, 7, Map.of("held", first)), at(1));
+    assertEquals(List.of(first), registry.collectibles());
+    registry.fork(forkWork(18, 2, 7, Map.of("held", new ListValue(List.of(second)))), at(1));
+    assertEquals(List.of(first, second), registry.collectibles());
 
-    assertEquals(List.of(first.snapshot(), second.snapshot()), registry.snapshots());
+    registry.take();
+    assertEquals(List.of(second), registry.collectibles());
   }
 
   @Test

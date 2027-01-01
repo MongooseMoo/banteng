@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
@@ -56,6 +57,8 @@ public final class TaskRegistry {
   @GuardedBy("this") private final TreeMap<WaitKey, Task> waiting = new TreeMap<>();
   /** Every task here, in whichever place it waits. */
   @GuardedBy("this") private final Map<Long, Task> tasks = new LinkedHashMap<>();
+  /** What {@link #collectibles} last answered, until a task is added, removed or given a value. */
+  @GuardedBy("this") private @Nullable List<MooValue> collectibles;
   /** Tasks waiting for host work, in the order they began to. */
   @GuardedBy("this") private final Map<Long, Task> external = new LinkedHashMap<>();
   @GuardedBy("this") private final ArrayList<TaskQueue> active = new ArrayList<>();
@@ -142,6 +145,7 @@ public final class TaskRegistry {
     private Optional<BuiltinResult> wake;
     /** The task's state, with the value it will wake with once it has one that may hold objects. */
     private VmSnapshot roots;
+    private @Nullable Set<MooValue> collectibles;
     private Optional<DurableTask> saved;
     private @Nullable TaskQueue queue;
     private @Nullable HttpRead http;
@@ -171,6 +175,16 @@ public final class TaskRegistry {
         state.resume(woken.value());
         roots = state.snapshot();
       }
+      collectibles = null;
+    }
+
+    private Set<MooValue> collectibles() {
+      Set<MooValue> known = collectibles;
+      if (known == null) {
+        known = roots.collectibles();
+        collectibles = known;
+      }
+      return known;
     }
 
     Work work() {
@@ -357,6 +371,7 @@ public final class TaskRegistry {
         Task task = queue.ready.pollFirstEntry().getValue();
         queue.background--;
         tasks.remove(task.work.taskId());
+        collectibles = null;
         return start(queue, new Next.Background(task, task.wake));
       }
       active.removeFirst();
@@ -705,6 +720,7 @@ public final class TaskRegistry {
     task.http = http.orElse(null);
     queue.reading = task;
     tasks.put(work.taskId(), task);
+    collectibles = null;
     if (!queue.input.isEmpty() || !queue.connected) {
       ensureUsage(queue);
     }
@@ -715,6 +731,7 @@ public final class TaskRegistry {
     Task reader = Objects.requireNonNull(queue.reading);
     queue.reading = null;
     tasks.remove(reader.work.taskId());
+    collectibles = null;
     return new Next.Background(reader, Optional.of(value));
   }
 
@@ -833,6 +850,7 @@ public final class TaskRegistry {
     if (tasks.putIfAbsent(task.work.taskId(), task) != null) {
       throw new IllegalStateException("duplicate live task " + task.work.taskId());
     }
+    collectibles = null;
     queueFor(task.programmer).background++;
     task.place = Place.WAITING;
     task.key = new WaitKey(start, nextSequence++);
@@ -849,6 +867,7 @@ public final class TaskRegistry {
     if (tasks.putIfAbsent(work.taskId(), task) != null) {
       throw new IllegalStateException("duplicate host work " + work.taskId());
     }
+    collectibles = null;
     task.place = Place.EXTERNAL;
     task.handle = status.isPresent() ? 0 : nextHostHandle++;
     task.status = status.orElseGet(() -> "waiting on thread " + task.handle);
@@ -859,6 +878,7 @@ public final class TaskRegistry {
   private void removeExternal(Task task) {
     external.remove(task.work.taskId());
     tasks.remove(task.work.taskId());
+    collectibles = null;
     if (external.isEmpty()) {
       nextHostHandle = 1;
     }
@@ -915,6 +935,7 @@ public final class TaskRegistry {
         case EXTERNAL -> removeExternal(task);
       }
       tasks.remove(taskId);
+      collectibles = null;
     }
     return BuiltinResult.value(new IntegerValue(0));
   }
@@ -931,6 +952,7 @@ public final class TaskRegistry {
     }
     MooValue value =
         call.arguments().size() == 2 ? call.arguments().get(1) : new IntegerValue(0);
+    collectibles = null;
     task.wakeWith(value instanceof ErrorValue error
         ? BuiltinResult.error(error) : BuiltinResult.value(value));
     task.saved = Optional.empty();
@@ -1095,9 +1117,16 @@ public final class TaskRegistry {
     return tasks.size();
   }
 
-  /** The state of every stopped task, for finding what they still refer to. */
-  synchronized List<VmSnapshot> snapshots() {
-    return tasks.values().stream().map(task -> task.roots).toList();
+  /** The anonymous objects and WAIFs the stopped tasks refer to. */
+  synchronized List<MooValue> collectibles() {
+    List<MooValue> known = collectibles;
+    if (known == null) {
+      List<MooValue> found = new ArrayList<>();
+      tasks.values().forEach(task -> found.addAll(task.collectibles()));
+      known = Collections.unmodifiableList(found);
+      collectibles = known;
+    }
+    return known;
   }
 
   /** Every task as the database keeps it (tasks.cc write_task_queue). */

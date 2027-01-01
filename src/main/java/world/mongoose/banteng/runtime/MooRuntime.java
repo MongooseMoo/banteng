@@ -26,9 +26,13 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.StringTokenizer;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinCall;
@@ -106,6 +110,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   private final List<NameRewrite> nameRewrites = new ArrayList<>();
   private final AtomicLong connectionGenerations = new AtomicLong();
   private volatile boolean checkpointAttempted;
+  private final ExecutorService checkpointer =
+      Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("moo-checkpoint").factory());
   @GuardedBy("this")
   private long sessionRevision;
 
@@ -251,6 +257,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   @Override
   public void close() {
     scheduler.close();
+    checkpointer.close();
   }
 
   /** Waits for all runtime-owned platform workers to terminate. */
@@ -1092,7 +1099,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       VmState task,
       long taskPlayer,
       boolean collectAfterCompletion,
-      List<VmSnapshot> otherTaskRoots) {
+      List<MooValue> otherTaskRoots) {
     context.otherTaskRoots = otherTaskRoots;
     if (listenerControl.isEmpty() && taskPlayer < 0) {
       context.effects.removeIf(effect -> {
@@ -1172,7 +1179,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
 
   @Override
   public void collectAfterAnonymousFinalization(AttemptContext context,
-      AnonymousObjectValue target, List<VmSnapshot> otherTaskRoots, boolean startNextFinalizationWave) {
+      AnonymousObjectValue target, List<MooValue> otherTaskRoots, boolean startNextFinalizationWave) {
     finalizationCollector.collectAfterAnonymousFinalization(
         context, target, otherTaskRoots, startNextFinalizationWave);
   }
@@ -1686,6 +1693,26 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     return spawned;
   }
 
+  /**
+   * Takes the world, tasks and connections as they are now, to be written while tasks go on
+   * running: Toast forks a process for this (db_file.cc dump_database). The one checkpointer writes
+   * in the order it is asked, so an earlier checkpoint never replaces a later one.
+   */
+  private Supplier<Boolean> checkpointWriter(Path target) {
+    WorldTxn.RetainedSnapshot retained = committedWorld.retainSnapshot();
+    List<DurableTask> tasks = scheduler.durableTasks();
+    List<ActiveConnection> connections = activeConnections();
+    return () -> {
+      try (retained) {
+        checkpointCodec.writeAtomic(target, retained.snapshot(), tasks, connections);
+        return true;
+      } catch (IOException | RuntimeException error) {
+        serverLog.error("CHECKPOINTING failed: " + target + ": " + error.getMessage());
+        return false;
+      }
+    };
+  }
+
   private void publishEffect(
       RuntimeEffect effect, WorldSnapshot publishedWorld, long currentTaskId) {
     switch (effect.kind) {
@@ -1727,20 +1754,16 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         }
         serverLog.info("CHECKPOINTING " + (effect.text.isEmpty() ? "to " + target : effect.text));
         checkpointAttempted = true;
-        try (WorldTxn.RetainedSnapshot retained = committedWorld.retainSnapshot()) {
-          checkpointCodec.writeAtomic(
-              target, retained.snapshot(), scheduler.durableTasks(), activeConnections());
-          if (effect.binary) {
-            listenerControl.ifPresent(ConnectionBuiltins.ListenerControl::shutdown);
-          } else {
-            scheduler.enqueueDetached(RuntimeRequest.checkpointFinished(true, false));
+        Supplier<Boolean> write = checkpointWriter(target);
+        if (effect.binary) {
+          if (!CompletableFuture.supplyAsync(write, checkpointer).join()) {
+            scheduler.enqueueDetached(RuntimeRequest.checkpointFinished(false, true));
+            throw new IllegalStateException("checkpoint failed: " + target);
           }
-        } catch (IOException error) {
-          scheduler.enqueueDetached(RuntimeRequest.checkpointFinished(false, effect.binary));
-          if (effect.binary) {
-            throw new UncheckedIOException("checkpoint failed: " + target, error);
-          }
-          serverLog.error("CHECKPOINTING failed: " + target + ": " + error.getMessage());
+          listenerControl.ifPresent(ConnectionBuiltins.ListenerControl::shutdown);
+        } else {
+          checkpointer.execute(() -> scheduler.enqueueDetachedIfOpen(
+              RuntimeRequest.checkpointFinished(write.get(), false)));
         }
       }
       case REOPEN_LOG -> {
@@ -2273,7 +2296,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     final List<RuntimeEffect> deferredEffects = new ArrayList<>();
     @Nullable LeftInput leftInput;
     /** The other tasks at this attempt's last VM publication, whose values are still in use. */
-    List<VmSnapshot> otherTaskRoots = List.of();
+    List<MooValue> otherTaskRoots = List.of();
     /** What the last finalization scan found unreachable, until the queued values are finalized. */
     Optional<FinalizationCollector.Unreachable> unreachable = Optional.empty();
 
