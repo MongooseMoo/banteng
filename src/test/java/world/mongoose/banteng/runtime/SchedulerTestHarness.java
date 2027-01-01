@@ -19,6 +19,7 @@ import world.mongoose.banteng.builtin.family.ConnectionBuiltins;
 import world.mongoose.banteng.builtin.BuiltinCatalog;
 import world.mongoose.banteng.builtin.BuiltinHosts;
 import world.mongoose.banteng.logging.ServerLog;
+import world.mongoose.banteng.persistence.DbCodec;
 import world.mongoose.banteng.persistence.LambdaMooV17Codec;
 import world.mongoose.banteng.persistence.LambdaMooV4Reader;
 import world.mongoose.banteng.server.ConnectionRegistry;
@@ -51,6 +52,18 @@ public final class SchedulerTestHarness implements AutoCloseable {
       Optional<ConnectionBuiltins.ListenerControl> listener,
       Optional<Path> database, Optional<Path> checkpoint,
       List<DurableTask> tasks, List<ActiveConnection> activeConnections) {
+    return runtime(world, connections, workers, nanoTime, resolver, listener, database, checkpoint,
+        tasks, activeConnections, new LambdaMooV17Codec());
+  }
+
+  static MooRuntime runtime(
+      WorldTxn world,
+      ConnectionRegistryAccess connections,
+      int workers, LongSupplier nanoTime,
+      MooRuntime.ConnectionNameResolver resolver,
+      Optional<ConnectionBuiltins.ListenerControl> listener,
+      Optional<Path> database, Optional<Path> checkpoint,
+      List<DurableTask> tasks, List<ActiveConnection> activeConnections, DbCodec codec) {
     var semantics = ValueSemantics.STANDARD;
     var log = ServerLog.stderr(System.Logger.Level.INFO);
     var vm = new MooVm(semantics);
@@ -64,8 +77,7 @@ public final class SchedulerTestHarness implements AutoCloseable {
     MooRuntime runtime = new MooRuntime(
         world, semantics, connections, nanoTime, resolver,
         listener, database, checkpoint,
-        activeConnections, log, vm, registry, scheduler, catalog,
-        new LambdaMooV17Codec());
+        activeConnections, log, vm, registry, scheduler, catalog, codec);
     reference.set(runtime);
     scheduler.restoreTasks(tasks);
     return runtime;

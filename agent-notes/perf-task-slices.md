@@ -3,6 +3,9 @@
 Plan: "once it is merged, then work strictly on performance -- this is unuseably slow, we can make it vastly faster. consult Barn and toaststunt for ideas, read about Java optimization, fix bottlenecks."
 
 - [x] Stop the garbage scan and checkpoints from holding up tasks: `unit.sh banteng-perf`. Done when neither runs long on the scheduler thread in a Mongoose recording and every unit test passes. | Evidence: all garbage scans together took 0.5 s in the recording, checkpoints were written on the moo-checkpoint thread, and the whole unit test task succeeded.
+- [x] Make verb calls, builtin calls and list and map writes cheaper: `opbench.py`. Done when a verb call is near ToastStunt and a map write no longer copies the map. | Evidence: a verb call takes 0.4 microseconds against ToastStunt's 0.3, and a write to a map of 1000 takes 0.7 against 8.8.
+- [x] Check that first part whole: `try.sh banteng-perf 12`. Done when nothing fails. | Evidence: 16392 conformance tests passed, 0 failed, 21 skipped, the same skips as on master; `gradlew check` succeeded.
+- [ ] Merge that first part: `gh pr create`. Done when CI is green and it has merged.
 - [ ] Speed up the interpreter's basic operations: `opbench.py`. Done when each is near ToastStunt or Barn.
 - [ ] Run every unit test and the whole conformance suite: `try.sh banteng-perf 12`. Done when nothing fails.
 - [ ] Open the PR with before and after numbers: `gh pr create`. Done when CI is green and it has merged.
@@ -20,27 +23,27 @@ ToastStunt are one run; "this branch" gives both of its two runs.
 
 | | ToastStunt | Banteng before | This branch |
 | --- | --- | --- | --- |
-| look, median | 0.07 s | 0.29 s | 0.09 s, 0.10 s |
-| look, worst | 1.9 s | 12.9 s | 3.0 s, 2.9 s |
-| unknown command, median | 0.05 s | 0.09 s | 0.05 s, 0.08 s |
-| unknown command, worst | 1.5 s | 12.6 s | 3.3 s, 3.1 s |
-| greeting after start | 10.2 s | 23.5 s | 17.1 s, 17.8 s |
+| look, median | 0.07 s | 0.29 s | 0.09 s, 0.09 s |
+| look, worst | 1.9 s | 12.9 s | 2.8 s, 2.9 s |
+| unknown command, median | 0.05 s | 0.09 s | 0.13 s, 0.07 s |
+| unknown command, worst | 1.5 s | 12.6 s | 3.0 s, 4.5 s |
+| greeting after start | 10.2 s | 23.5 s | 18.6 s, 17.9 s |
 
 Basic operations, in nanoseconds per pass:
 
 | | ToastStunt | Barn | Banteng before | This branch |
 | --- | --- | --- | --- | --- |
-| empty loop | 10 | 13 | 119 | 57 |
-| add | 33 | 40 | 300 | 161 |
-| property read | 134 | 252 | 533 | 287 |
-| property write | 87 | 431 | 1347 | 1130 |
-| verb call | 323 | 458 | 2436 | 404 |
-| verb call with arguments | 631 | 1126 | 4027 | 909 |
-| `length()` | 82 | 112 | 3146 | 303 |
-| `respond_to()` | 337 | 342 | 4575 | 648 |
-| append to a list of up to 100 | 302 | 196 | 1095 | 613 |
-| set an element of a list of 100 | 484 | 731 | 2822 | 1971 |
-| write to a map of 1000 | 9068 | 643 | 62044 | 51013 |
+| empty loop | 10 | 12 | 119 | 54 |
+| add | 33 | 39 | 300 | 198 |
+| property read | 134 | 252 | 533 | 297 |
+| property write | 90 | 415 | 1347 | 1097 |
+| verb call | 324 | 446 | 2436 | 425 |
+| verb call with arguments | 581 | 1133 | 4027 | 889 |
+| `length()` | 83 | 111 | 3146 | 308 |
+| `respond_to()` | 338 | 329 | 4575 | 615 |
+| append to a list of up to 100 | 300 | 187 | 1095 | 738 |
+| set an element of a list of 100 | 482 | 649 | 2822 | 1080 |
+| write to a map of 1000 | 8794 | 554 | 62044 | 737 |
 
 ## Decisions and why
 
@@ -64,6 +67,10 @@ Basic operations, in nanoseconds per pass:
 - A value no larger than the smallest limit an owner can set never reads the limit option.
 - A transaction remembers the objects it read last, and counts a cached verb lookup's reads once.
 
+- A map write copies only the tree nodes beside its path and shares the rest. The entries in key
+  order are made from the tree when something first asks for them. A NaN key has no order, so a map
+  with one still copies itself.
+
 ## Surprises
 
 - Mongoose needs `--promote-numbers=true`. Without it the world raises type errors and logs them,
@@ -74,5 +81,5 @@ Basic operations, in nanoseconds per pass:
 
 ## Next step
 
-Maps and lists copy themselves on every write. Then the tasks that still run for 3 seconds, startup,
+Property writes, at twelve times ToastStunt. Then the tasks that still run for 3 seconds, startup,
 and the memory Banteng uses (9 to 10 GB here, ToastStunt 1.2 GB).
