@@ -342,6 +342,111 @@ final class WorldTxnTest {
   }
 
   @Test
+  void anonymousAndRefusedCreatesDropOneEmptyTopSlotAcrossCommits() {
+    WorldTxn root = root(object(0, "parent"));
+    recycleTwoCreatedObjects(root);
+    assertEquals(2, root.snapshot().lastUsedObjectId());
+
+    try (WorldTxn transaction = root.begin()) {
+      transaction.createAnonymousObject(0, 0);
+      assertEquals(1, transaction.maximumObjectId());
+      assertTrue(transaction.commit().isCommitted());
+    }
+    assertEquals(1, root.snapshot().lastUsedObjectId());
+
+    try (WorldTxn transaction = root.begin()) {
+      assertThrows(
+          IllegalArgumentException.class, () -> transaction.createObject(List.of(0L, 0L), 0));
+      assertEquals(0, transaction.maximumObjectId());
+      transaction.createAnonymousObject(0, 0);
+      assertEquals(0, transaction.maximumObjectId());
+      assertEquals(1, transaction.createObject(0, 0).id());
+    }
+  }
+
+  @Test
+  void resettingTheAllocationBoundarySurvivesTheCommit() {
+    WorldTxn root = root(object(0, "parent"));
+    recycleTwoCreatedObjects(root);
+
+    try (WorldTxn transaction = root.begin()) {
+      assertEquals(0, transaction.resetLastUsedObjectId());
+      assertTrue(transaction.commit().isCommitted());
+    }
+
+    assertEquals(0, root.snapshot().lastUsedObjectId());
+  }
+
+  private static void recycleTwoCreatedObjects(WorldTxn root) {
+    try (WorldTxn transaction = root.begin()) {
+      long first = transaction.createObject(0, 0).id();
+      long second = transaction.createObject(0, 0).id();
+      assertTrue(transaction.recycleObject(first).isOk());
+      assertTrue(transaction.recycleObject(second).isOk());
+      assertTrue(transaction.commit().isCommitted());
+    }
+  }
+
+  @Test
+  void recycleClearsEveryOwnerNamingTheObject() {
+    WorldTxn root = root(object(0, "owned"), object(1, "owner"));
+    try (WorldTxn transaction = root.begin()) {
+      assertTrue(
+          transaction.addProperty(0, "p", new IntegerValue(4), 1, new PropertyPerms(0)).isOk());
+      AnonymousObjectValue anonymous = transaction.createAnonymousObject(0, 1);
+      assertTrue(transaction.writeObjectProperty(0, "owner", new ObjectValue(1)).isOk());
+      transaction.addVerb(0, "v", 1, new VerbPerms(0), ArgSpec.NONE, -1, ArgSpec.NONE);
+
+      assertTrue(transaction.recycleObject(1).isOk());
+
+      WorldObject owned = transaction.object(0).orElseThrow();
+      assertEquals(-1, owned.owner());
+      assertEquals(-1, owned.verbs().getFirst().owner());
+      assertEquals(-1, owned.properties().getFirst().owner());
+      assertEquals(new IntegerValue(4), owned.properties().getFirst().value());
+      WorldAnonymousObject body = transaction.anonymousObject(anonymous).orElseThrow();
+      assertEquals(-1, body.owner());
+      assertEquals(-1, body.properties().getFirst().owner());
+    }
+  }
+
+  @Test
+  void recycleConflictsWithAnOwnerCommittedSinceItBegan() {
+    WorldTxn root = root(object(0, "owned"), object(1, "owner"));
+    try (WorldTxn recycle = root.begin()) {
+      assertTrue(recycle.recycleObject(1).isOk());
+      try (WorldTxn winner = root.begin()) {
+        assertTrue(winner.writeObjectProperty(0, "owner", new ObjectValue(1)).isOk());
+        assertTrue(winner.commit().isCommitted());
+      }
+
+      WorldTxn.CommitResult result = recycle.commit();
+
+      assertEquals(WorldTxn.Status.CONFLICT, result.status());
+      assertEquals(Set.of(0L), result.conflictingRecords());
+    }
+  }
+
+  @Test
+  void propertyDefinitionConflictsWithAnAnonymousChildCommittedSinceItBegan() {
+    WorldTxn root = root(object(0, "parent"));
+    try (WorldTxn definer = root.begin()) {
+      assertTrue(
+          definer.addProperty(0, "p", new IntegerValue(4), 0, new PropertyPerms(0)).isOk());
+      AnonymousObjectValue child;
+      try (WorldTxn winner = root.begin()) {
+        child = winner.createAnonymousObject(0, 0);
+        assertTrue(winner.commit().isCommitted());
+      }
+
+      WorldTxn.CommitResult result = definer.commit();
+
+      assertEquals(WorldTxn.Status.CONFLICT, result.status());
+      assertEquals(Set.of(child), result.conflictingAnonymousRecords());
+    }
+  }
+
+  @Test
   void playerScanAndPlayerWriteConflictAsOnePredicate() {
     WorldTxn root = root(object(0, "player"), object(1, "candidate"));
     WorldTxn scanner = root.begin();

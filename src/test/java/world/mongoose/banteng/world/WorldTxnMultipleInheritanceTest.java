@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -11,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import org.junit.jupiter.api.Test;
@@ -104,7 +106,8 @@ final class WorldTxnMultipleInheritanceTest {
       assertEquals(List.of(1L, 3L), transaction.object(4).orElseThrow().parents());
       assertEquals(
           List.of(1L, 3L), transaction.anonymousObject(anonymous).orElseThrow().parents());
-      assertEquals(List.of(4L, 3L), transaction.object(1).orElseThrow().children());
+      // Toast db_change_parents appends a moved child with setadd.
+      assertEquals(List.of(3L, 4L), transaction.object(1).orElseThrow().children());
       assertEquals(List.of(4L), transaction.object(3).orElseThrow().children());
       assertTrue(transaction.object(2).isEmpty());
     }
@@ -192,6 +195,90 @@ final class WorldTxnMultipleInheritanceTest {
           List.of("child", "root"),
           names(transaction.anonymousObject(anonymous).orElseThrow().properties()));
     }
+  }
+
+  @Test
+  void eachOfTwoDefinitionsOfOneNameKeepsItsOwnSlot() {
+    try (WorldTxn transaction = twoParents().begin()) {
+      long child = 3;
+      long grandchild = transaction.createObject(List.of(child), 1).id();
+      AnonymousObjectValue anonymous = transaction.createAnonymousObject(List.of(child), 1);
+      addProperty(transaction, 2, "q", 2);
+      assertTrue(transaction.writeObjectProperty(child, "q", new IntegerValue(7)).isOk());
+      assertTrue(transaction.writeObjectProperty(anonymous, "q", new IntegerValue(9)).isOk());
+
+      addProperty(transaction, 1, "Q", 1);
+
+      assertEquals(Optional.of(new IntegerValue(1)), transaction.readObjectProperty(child, "q"));
+      assertEquals(
+          Optional.of(new IntegerValue(1)), transaction.readObjectProperty(grandchild, "q"));
+      assertEquals(
+          Optional.of(new IntegerValue(1)), transaction.readObjectProperty(anonymous, "q"));
+      assertEquals(List.of("Q", "q"), names(transaction.object(child).orElseThrow().properties()));
+      assertThrows(
+          IllegalArgumentException.class, () -> transaction.createObject(List.of(child), 1));
+      assertFalse(transaction.changeParents(child, List.of(2L, 1L)).isOk());
+
+      assertTrue(transaction.deleteProperty(1, "q").isOk());
+
+      assertEquals(Optional.of(new IntegerValue(7)), transaction.readObjectProperty(child, "q"));
+      assertEquals(
+          Optional.of(new IntegerValue(7)), transaction.readObjectProperty(grandchild, "q"));
+      assertEquals(
+          Optional.of(new IntegerValue(9)), transaction.readObjectProperty(anonymous, "q"));
+    }
+  }
+
+  @Test
+  void renamingOneDefinitionLeavesTheOtherOfItsName() {
+    try (WorldTxn transaction = twoParents().begin()) {
+      addProperty(transaction, 1, "q", 1);
+      assertTrue(transaction.writeObjectProperty(3, "q", new IntegerValue(5)).isOk());
+      addProperty(transaction, 2, "q", 2);
+
+      assertTrue(
+          transaction
+              .setPropertyInfo(1, "q", 1, new PropertyPerms(0), Optional.of("z"))
+              .isOk());
+
+      assertEquals(List.of("z", "q"), names(transaction.object(3).orElseThrow().properties()));
+      assertEquals(Optional.of(new IntegerValue(5)), transaction.readObjectProperty(3, "z"));
+      assertEquals(Optional.of(new IntegerValue(2)), transaction.readObjectProperty(3, "q"));
+    }
+  }
+
+  @Test
+  void recycleRefusedByAChildWithTwoDefinitionsKeepsTheObject() {
+    try (WorldTxn transaction = twoParents().begin()) {
+      long grandchild = transaction.createObject(List.of(3L), 1).id();
+      addProperty(transaction, 1, "q", 1);
+      addProperty(transaction, 2, "q", 2);
+
+      assertFalse(transaction.recycleObject(3).isOk());
+
+      assertEquals(List.of(3L), transaction.object(grandchild).orElseThrow().parents());
+      assertTrue(transaction.recycleObject(2).isOk());
+      assertTrue(transaction.recycleObject(3).isOk());
+      assertEquals(List.of(1L), transaction.object(grandchild).orElseThrow().parents());
+      assertEquals(
+          Optional.of(new IntegerValue(1)), transaction.readObjectProperty(grandchild, "q"));
+    }
+  }
+
+  private static WorldTxn twoParents() {
+    return new WorldTxn(
+        List.of(),
+        List.of(
+            object(1, "first", List.of(), List.of(3L), List.of()),
+            object(2, "second", List.of(), List.of(3L), List.of()),
+            object(3, "child", List.of(1L, 2L), List.of(), List.of())));
+  }
+
+  private static void addProperty(WorldTxn transaction, long objectId, String name, long value) {
+    assertTrue(
+        transaction
+            .addProperty(objectId, name, new IntegerValue(value), 1, new PropertyPerms(0))
+            .isOk());
   }
 
   @Test

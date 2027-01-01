@@ -5892,7 +5892,8 @@ final class MooVmTest {
       assertEquals(-1, world.object(2).orElseThrow().location());
       assertEquals(3, world.object(4).orElseThrow().parent());
       assertEquals(List.of(8L, 9L), world.object(10).orElseThrow().contents());
-      assertEquals(List.of(7L, 4L, 6L), world.object(3).orElseThrow().children());
+      // Toast db_change_parents appends a moved child with setadd.
+      assertEquals(List.of(7L, 6L, 4L), world.object(3).orElseThrow().children());
       assertTrue(world.commit().isCommitted());
     }
   }

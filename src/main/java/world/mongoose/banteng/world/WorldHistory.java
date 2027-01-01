@@ -166,7 +166,10 @@ final class WorldHistory {
             new WorldRevision(Math.incrementExact(current.revision().value())),
             players,
             objects,
-            Math.max(current.lastUsedObjectId(), transaction.workingWorld().lastUsedObjectId()),
+            // A transaction which moved the boundary read it, so CURRENT still has its base's.
+            working.lastUsedObjectId() == transaction.baseWorld().lastUsedObjectId()
+                ? current.lastUsedObjectId()
+                : working.lastUsedObjectId(),
             anonymousObjects,
             waifs,
             pendingFinalization);
@@ -230,6 +233,7 @@ final class WorldHistory {
     event.commit();
   }
 
+  @SuppressWarnings("ReferenceEquality") // an untouched record is the same instance
   private static Set<Long> conflictingRecords(
       WorldTxn transaction, World base, World current) {
     Set<Long> checked = new LinkedHashSet<>(transaction.recordReads());
@@ -240,9 +244,28 @@ final class WorldHistory {
         conflicts.add(objectId);
       }
     }
+    // A record committed since may name an object number this transaction recycled.
+    if (!transaction.recycledObjects().isEmpty() && base != current) {
+      for (Map.Entry<Long, WorldObject> entry : current.objects().entrySet()) {
+        if (base.objects().get(entry.getKey()) != entry.getValue()
+            && namesRecycledOwner(transaction, entry.getValue())) {
+          conflicts.add(entry.getKey());
+        }
+      }
+    }
     return conflicts;
   }
 
+  private static boolean namesRecycledOwner(WorldTxn transaction, PropertyHolder holder) {
+    for (long recycled : transaction.recycledObjects()) {
+      if (WorldTxn.ownsAny(recycled, holder)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @SuppressWarnings("ReferenceEquality") // an untouched record is the same instance
   private static Set<AnonymousObjectValue> conflictingAnonymousRecords(
       WorldTxn transaction, World base, World current) {
     Set<AnonymousObjectValue> checked = new LinkedHashSet<>(transaction.anonymousReads());
@@ -252,6 +275,28 @@ final class WorldHistory {
       if (!Objects.equals(
           base.anonymousObjects().get(identity), current.anonymousObjects().get(identity))) {
         conflicts.add(identity);
+      }
+    }
+    // An anonymous object committed since may be owned by an object number this transaction
+    // recycled, or have been laid out from ancestors whose properties it changed.
+    if (base != current
+        && !(transaction.recycledObjects().isEmpty() && transaction.layoutRoots().isEmpty())) {
+      Set<Long> affected = new HashSet<>();
+      WorldEdit.Overlay<Long, WorldObject> objects =
+          new WorldEdit(base, new HashSet<>(), new HashSet<>()).objects();
+      for (long root : transaction.layoutRoots()) {
+        if (base.objects().containsKey(root)) {
+          affected.addAll(PropertyLayoutEngine.descendantsOf(root, objects));
+        }
+      }
+      for (Map.Entry<AnonymousObjectValue, WorldAnonymousObject> entry :
+          current.anonymousObjects().entrySet()) {
+        WorldAnonymousObject object = entry.getValue();
+        if (base.anonymousObjects().get(entry.getKey()) != object
+            && (PropertyLayoutEngine.usesAffectedAncestor(object.parents(), affected)
+                || namesRecycledOwner(transaction, object))) {
+          conflicts.add(entry.getKey());
+        }
       }
     }
     return conflicts;
@@ -283,7 +328,9 @@ final class WorldHistory {
     for (WorldTxn.ScanPredicate predicate : checked) {
       boolean unchanged =
           switch (predicate) {
-            case OBJECT_IDS -> base.objects().keySet().equals(current.objects().keySet());
+            case OBJECT_IDS ->
+                base.lastUsedObjectId() == current.lastUsedObjectId()
+                    && base.objects().keySet().equals(current.objects().keySet());
             case PLAYERS -> base.players().equals(current.players());
             case PENDING_FINALIZATION ->
                 base.pendingFinalization().equals(current.pendingFinalization());

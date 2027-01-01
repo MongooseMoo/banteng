@@ -16,6 +16,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Objects;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
@@ -112,6 +113,49 @@ final class V17RoundTripTest {
     assertEquals(world.snapshot().objects(), restored.objects());
     String checkpointText = Files.readString(checkpoint, StringValue.charset());
     assertTrue(checkpointText.contains("#3 recycled\n"));
+  }
+
+  @Test
+  void roundTripsTheSlotsOfTwoDefinitionsOfOneName(@TempDir Path temporaryDirectory)
+      throws IOException {
+    WorldTxn world =
+        new WorldTxn(
+            List.of(),
+            List.of(
+                new WorldObject(
+                    0, "first", 0, 0, -1, List.of(), List.of(), List.of(2L), List.of(), List.of()),
+                new WorldObject(
+                    1, "second", 0, 0, -1, List.of(), List.of(), List.of(2L), List.of(), List.of()),
+                new WorldObject(
+                    2,
+                    "child",
+                    0,
+                    0,
+                    -1,
+                    List.of(0L, 1L),
+                    List.of(),
+                    List.of(),
+                    List.of(),
+                    List.of())));
+    try (WorldTxn transaction = world.begin()) {
+      PropertyPerms perms = new PropertyPerms(0);
+      assertTrue(transaction.addProperty(1, "q", new IntegerValue(2), 0, perms).isOk());
+      assertTrue(transaction.writeObjectProperty(2, "q", new IntegerValue(7)).isOk());
+      assertTrue(transaction.addProperty(0, "q", new IntegerValue(1), 0, perms).isOk());
+      assertTrue(transaction.commit().isCommitted());
+    }
+    Path checkpoint = temporaryDirectory.resolve("same-name.db");
+    LambdaMooV17Codec codec = new LambdaMooV17Codec();
+
+    codec.writeAtomic(checkpoint, world.snapshot(), List.of(), List.of());
+    WorldTxn restored = codec.read(checkpoint).world();
+
+    assertEquals(world.snapshot().objects(), restored.snapshot().objects());
+    try (WorldTxn transaction = restored.begin()) {
+      assertEquals(Optional.of(new IntegerValue(1)), transaction.readObjectProperty(2, "q"));
+      assertTrue(transaction.deleteProperty(0, "q").isOk());
+      assertEquals(Optional.of(new IntegerValue(7)), transaction.readObjectProperty(2, "q"));
+    }
   }
 
   @Test
