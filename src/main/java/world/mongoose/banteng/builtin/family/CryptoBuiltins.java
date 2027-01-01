@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -33,6 +34,7 @@ import world.mongoose.banteng.logging.ServerLog;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
+import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.world.WorldTxn;
 
@@ -202,33 +204,25 @@ public final class CryptoBuiltins {
     private static BuiltinResult argon2(List<MooValue> arguments) {
         byte[] password = cStringBytes((StringValue) arguments.get(0));
         byte[] salt = cStringBytes((StringValue) arguments.get(1));
-        final Argon2Settings settings;
-        try {
-            settings = argon2Settings(arguments);
-        } catch (IllegalArgumentException | ArithmeticException error) {
-            return BuiltinResult.error(ErrorValue.E_INVIND);
+        // argon2.cc argon2_thread_callback narrows each setting to uint32_t.
+        int iterations = optionalInt(arguments, 2, 3);
+        int memoryKiB = optionalInt(arguments, 3, 4096);
+        int parallelism = optionalInt(arguments, 4, 1);
+        Optional<String> invalid = argon2Invalid(salt.length, iterations, memoryKiB, parallelism);
+        if (invalid.isPresent()) {
+            return BuiltinResult.value(new MapValue(Map.of(
+                    StringValue.of("error"), ErrorValue.E_INVIND,
+                    StringValue.of("message"), StringValue.of(invalid.orElseThrow()))));
         }
-        final byte[] hash;
-        try {
-            hash =
-                    argon2Hash(
-                            password,
-                            salt,
-                            settings.iterations(),
-                            settings.memoryKiB(),
-                            settings.parallelism(),
-                            32);
-        } catch (IllegalArgumentException error) {
-            return BuiltinResult.error(ErrorValue.E_INVIND);
-        }
+        byte[] hash = argon2Hash(password, salt, iterations, memoryKiB, parallelism, 32);
         Base64.Encoder encoder = Base64.getEncoder().withoutPadding();
         String encoded =
                 "$argon2id$v=19$m="
-                        + settings.memoryKiB()
+                        + memoryKiB
                         + ",t="
-                        + settings.iterations()
+                        + iterations
                         + ",p="
-                        + settings.parallelism()
+                        + parallelism
                         + "$"
                         + encoder.encodeToString(salt)
                         + "$"
@@ -236,11 +230,34 @@ public final class CryptoBuiltins {
         return BuiltinResult.value(StringValue.of(encoded));
     }
 
-    private static Argon2Settings argon2Settings(List<MooValue> arguments) {
-        return new Argon2Settings(
-                optionalPositiveInt(arguments, 2, 3),
-                optionalPositiveInt(arguments, 3, 4096),
-                optionalPositiveInt(arguments, 4, 1));
+    /** libargon2 core.c validate_inputs and argon2_error_message, in its check order. */
+    private static Optional<String> argon2Invalid(
+            int saltLength, int iterations, int memoryKiB, int parallelism) {
+        if (saltLength < 8) {
+            return Optional.of("Salt is too short");
+        }
+        if (Integer.compareUnsigned(memoryKiB, 8) < 0
+                || Integer.compareUnsigned(memoryKiB, 8 * parallelism) < 0) {
+            return Optional.of("Memory cost is too small");
+        }
+        if (iterations == 0) {
+            return Optional.of("Time cost is too small");
+        }
+        if (iterations < 0) {
+            // libargon2 would accept this many passes; Bouncy Castle counts them in an int.
+            return Optional.of("Time cost is too large");
+        }
+        if (parallelism == 0) {
+            return Optional.of("Too few lanes");
+        }
+        if (Integer.compareUnsigned(parallelism, 0xFFFFFF) > 0) {
+            return Optional.of("Too many lanes");
+        }
+        // libargon2 reports a failed malloc; the blocks here come from the Java heap.
+        if (Integer.toUnsignedLong(memoryKiB) > Runtime.getRuntime().maxMemory() / 1024) {
+            return Optional.of("Memory allocation error");
+        }
+        return Optional.empty();
     }
 
     static BuiltinResult argon2Verify(
@@ -329,16 +346,9 @@ public final class CryptoBuiltins {
         return output;
     }
 
-    private static int optionalPositiveInt(
-            List<MooValue> arguments, int index, int defaultValue) {
-        if (arguments.size() <= index) {
-            return defaultValue;
-        }
-        long value = ((IntegerValue) arguments.get(index)).value();
-        if (value <= 0) {
-            throw new IllegalArgumentException("argon2 parameter must be positive");
-        }
-        return Math.toIntExact(value);
+    private static int optionalInt(List<MooValue> arguments, int index, int defaultValue) {
+        return arguments.size() <= index
+                ? defaultValue : (int) ((IntegerValue) arguments.get(index)).value();
     }
 
     private static byte[] cStringBytes(StringValue value) {
@@ -433,9 +443,6 @@ public final class CryptoBuiltins {
             result.append("0123456789ABCDEF".charAt(value & 15));
         }
         return BuiltinResult.value(StringValue.of(result.toString()));
-    }
-
-    private record Argon2Settings(int iterations, int memoryKiB, int parallelism) {
     }
 
     @FunctionalInterface

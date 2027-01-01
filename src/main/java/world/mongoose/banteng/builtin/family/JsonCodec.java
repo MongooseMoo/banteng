@@ -47,7 +47,18 @@ final class JsonCodec {
    * checked, and anything after the first complete value is never read.
    */
   static MooValue parse(StringValue source, Mode mode, int maxDepth) {
-    return new Parser(source.bytes(), mode, maxDepth).parseValue();
+    return new Parser(source.bytes(), mode, maxDepth, true).parseValue();
+  }
+
+  /** The strict form of json_parse_string: no comments, and only whitespace after the value. */
+  static MooValue parseStrict(StringValue source, Mode mode, int maxDepth) {
+    Parser parser = new Parser(source.bytes(), mode, maxDepth, false);
+    MooValue value = parser.parseValue();
+    parser.skipWhitespace();
+    if (!parser.atEnd()) {
+      throw new IllegalArgumentException("text after the JSON value");
+    }
+    return value;
   }
 
   private static void generateValue(
@@ -233,13 +244,15 @@ final class JsonCodec {
     private final byte[] input;
     private final Mode mode;
     private final int maxDepth;
+    private final boolean comments;
     private int position;
     private int depth;
 
-    Parser(byte[] input, Mode mode, int maxDepth) {
+    Parser(byte[] input, Mode mode, int maxDepth, boolean comments) {
       this.input = input.clone();
       this.mode = mode;
       this.maxDepth = maxDepth;
+      this.comments = comments;
     }
 
     MooValue parseValue() {
@@ -652,7 +665,7 @@ final class JsonCodec {
     private void skipWhitespace() {
       while (!atEnd()) {
         int current = peek();
-        if (current == '/') {
+        if (current == '/' && comments) {
           skipComment();
           continue;
         }

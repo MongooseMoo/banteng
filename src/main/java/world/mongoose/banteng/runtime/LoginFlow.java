@@ -14,6 +14,7 @@ import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.vm.MooVm.RootVerbCall;
+import world.mongoose.banteng.world.CommandWords;
 import world.mongoose.banteng.world.WorldTxn.ResolvedVerb;
 import world.mongoose.banteng.vm.VmState;
 import world.mongoose.banteng.runtime.MooRuntime.AttemptContext;
@@ -123,7 +124,7 @@ final class LoginFlow {
     }
     ResolvedVerb login = context.world.resolveVerb(connection.listenerHandler, "do_login_command", true).orElseThrow();
     List<MooValue> arguments = new ArrayList<>();
-    for (String word : CommandParser.words(loginLine)) {
+    for (String word : CommandWords.split(loginLine)) {
       arguments.add(StringValue.of(word));
     }
     RootVerbCall locals =

@@ -1,5 +1,6 @@
 package world.mongoose.banteng.runtime;
 
+import world.mongoose.banteng.world.CommandWords;
 import world.mongoose.banteng.world.DurableTask;
 import world.mongoose.banteng.vm.TaskOrigin;
 import world.mongoose.banteng.vm.TaskBudget;
@@ -570,7 +571,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       return programming;
     }
 
-    List<String> words = CommandParser.words(line);
+    List<String> words = CommandWords.split(line);
 
     if (words.isEmpty()) {
       return RuntimeStep.returned(List.of());
@@ -867,7 +868,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       return RuntimeStep.returned(List.of());
     }
     List<MooValue> arguments = new ArrayList<>();
-    for (String word : CommandParser.words(command)) {
+    for (String word : CommandWords.split(command)) {
       arguments.add(StringValue.of(word));
     }
     return startStored(context,

@@ -328,11 +328,15 @@ public final class ConnectionBuiltins {
 
     private static BuiltinResult listen(Optional<ListenerControl> listenerControl, List<MooValue> arguments, WorldTxn world) {
         ObjectValue handler = (ObjectValue) arguments.getFirst();
+        if (world.object(handler.value()).isEmpty()) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
         if (!(arguments.get(1) instanceof IntegerValue descriptor)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
-        if (world.object(handler.value()).isEmpty()) {
-            return BuiltinResult.error(ErrorValue.E_INVARG);
+        if (descriptor.value() < 0) {
+            // network.cc make_listener: getaddrinfo() refuses a negative port.
+            return BuiltinResult.error(ErrorValue.E_QUOTA);
         }
         boolean printMessages =
                 arguments.size() == 3

@@ -9,8 +9,6 @@ import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
-import world.mongoose.banteng.value.MooValue.IntegerValue;
-import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.world.WorldTxn;
 
@@ -46,13 +44,8 @@ public final class JsonBuiltins {
     }
 
     /** Toast json.cc:674 server_int_option("json_max_parse_depth", JSON_MAX_PARSE_DEPTH = 1000). */
-    private static int maxParseDepth(WorldTxn world) {
-        if (world.readObjectProperty(0, "server_options").orElse(null) instanceof ObjectValue options
-                && world.readObjectProperty(options.value(), "json_max_parse_depth").orElse(null)
-                        instanceof IntegerValue configured) {
-            return (int) configured.value();
-        }
-        return 1000;
+    static int maxParseDepth(WorldTxn world) {
+        return (int) HostBuiltins.serverIntegerOption(world, "json_max_parse_depth", 1000);
     }
 
     private static BuiltinResult parseJson(List<MooValue> arguments, WorldTxn world) {

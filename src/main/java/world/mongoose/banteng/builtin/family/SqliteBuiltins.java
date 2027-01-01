@@ -36,6 +36,7 @@ import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
+import world.mongoose.banteng.world.WorldTxn;
 import org.jspecify.annotations.Nullable;
 import org.sqlite.Function;
 import org.sqlite.SQLiteConnection;
@@ -49,7 +50,7 @@ public final class SqliteBuiltins {
   private static final Set<ArgType> STRING = Set.of(ArgType.STRING);
   public void register(List<BuiltinSpec> entries) {
     BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-    registrar.builtin("sqlite_open", List.of(new CallShape(List.of(STRING), List.of(INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> open(call.arguments()));
+    registrar.builtin("sqlite_open", List.of(new CallShape(List.of(STRING), List.of(INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> open(call.arguments(), call.world()));
     registrar.builtin("sqlite_close", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> close(call.arguments()));
     registrar.builtin("sqlite_handles", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> handles());
     registrar.builtin("sqlite_info", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> info(call.arguments()));
@@ -82,9 +83,10 @@ public final class SqliteBuiltins {
     this.files = files;
   }
 
-  private synchronized BuiltinResult open(List<MooValue> arguments) {
-    if (databases.size() >= MAX_HANDLES) {
-      return BuiltinResult.error(ErrorValue.E_QUOTA);
+  private synchronized BuiltinResult open(List<MooValue> arguments, WorldTxn world) {
+    if (databases.size() >= HostBuiltins.serverIntegerOption(world, "sqlite_max_handles", MAX_HANDLES)) {
+      return BuiltinResult.raised(ErrorValue.E_QUOTA,
+          StringValue.of("Too many database connections open."), new IntegerValue(0));
     }
     String unresolved = ((StringValue) arguments.get(0)).text();
     int options =
