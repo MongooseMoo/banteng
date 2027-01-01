@@ -6,7 +6,7 @@ Plan: "Bring this up to date with the latest conformance tests, make them all pa
 - [x] Pass the unit tests of the reworked classes: `unit.sh banteng-conf-2027 'world.mongoose.banteng.runtime.*' 'world.mongoose.banteng.ArchitectureTest' 'world.mongoose.banteng.server.*'`. Done when none fails. | Evidence: 190 run, the one failure (buffered_output_length) fixed and its class rerun.
 - [x] Merge the three group branches: `git merge fix/conformance-2027-01-builtins fix/conformance-2027-01-objects fix/conformance-2027-01-values`, one at a time. Done when each is merged and the code compiles. | Evidence: all three merged, including the last commits of values; the unit tests ran on the result.
 - [x] Test client output and blocked clients: `unit.sh banteng-conf-2027 '*ConnectionOutputTest'`. Done when a client that stops reading delays nobody and is told what it lost. | Evidence: passes in the run of every unit test; one wait in the test itself was racy and is fixed.
-- [ ] Move the suite to its newest main and run all of it: `try.sh banteng-conf-2027 12`. Done when nothing fails.
+- [x] Move the suite to its newest main and run all of it: `try.sh banteng-conf-2027 12`. Done when nothing fails. | Evidence: 16392 passed, 0 failed, 21 skipped (19 need the harness provider queued_tasks, 2 a non-root user); the profile leaves out 58 tests for 32-bit builds, ToastCore or builtins a stock Toast lacks.
 - [ ] Run CI's suite with `--profile toaststunt`: edit `.github/workflows/ci.yml`. Done when the conformance job passes on the PR.
 - [ ] Run every unit test and check: `./gradlew check`. Done when it succeeds.
 - [ ] Push and open the PR: `git push`, `gh pr create`. Done when CI is green and the merge queue has merged it.
