@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Optional;
 import world.mongoose.banteng.builtin.BuiltinCatalog;
 import world.mongoose.banteng.builtin.BuiltinHosts;
+import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.vm.MooVm;
 import world.mongoose.banteng.vm.VmSnapshot;
@@ -22,7 +23,7 @@ public interface SchedulerRuntime {
   MooRuntime.RuntimeStep execute(MooRuntime.AttemptContext context,
       MooRuntime.RuntimeContinuation continuation, Optional<VmSnapshot> completedVm);
   void collectAfterAnonymousFinalization(MooRuntime.AttemptContext context,
-      AnonymousObjectValue target, List<VmSnapshot> otherTaskRoots,
+      AnonymousObjectValue target, List<MooValue> otherTaskRoots,
       boolean startNextFinalizationWave);
   VmState startBackgroundTask(MooRuntime.AttemptContext context, VmSnapshot initial);
   MooVm vm();
@@ -32,7 +33,7 @@ public interface SchedulerRuntime {
       VmSnapshot initial, VmSnapshot completed, long player, double elapsedSeconds);
   void publishVmState(MooRuntime.AttemptContext context,
       VmState task, long taskPlayer, boolean collectAfterCompletion,
-      List<VmSnapshot> otherTaskRoots);
+      List<MooValue> otherTaskRoots);
   MooRuntime.RuntimeStep startUncaughtError(MooRuntime.AttemptContext context, VmState state);
   Optional<List<String>> suspendedInputOutput(MooRuntime.AttemptContext context,
       MooRuntime.RuntimeContinuation continuation, VmState state);

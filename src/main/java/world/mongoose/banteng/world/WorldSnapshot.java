@@ -110,7 +110,8 @@ public record WorldSnapshot(
    * One record whose collectible references differ from an earlier graph: {@code holder} is the
    * anonymous object or WAIF holding them, or empty for a permanent object; {@code added} are the
    * anonymous objects and WAIFs it now references and did not before, {@code removed} those it
-   * referenced and no longer does.
+   * referenced and no longer does. An anonymous object or WAIF that was made or freed between the
+   * two graphs has an edit even if it referenced nothing.
    */
   public record CollectibleEdit(
       Optional<MooValue> holder, List<MooValue> added, List<MooValue> removed) {}
@@ -181,7 +182,8 @@ public record WorldSnapshot(
     return references;
   }
 
-  private static void collect(MooValue value, Set<MooValue> references) {
+  /** Adds the anonymous objects and WAIFs in {@code value}, through lists and maps. */
+  public static void collect(MooValue value, Set<MooValue> references) {
     if (!value.containsCollectibleReferences()) return;
     switch (value) {
       case MooValue.ListValue list -> {

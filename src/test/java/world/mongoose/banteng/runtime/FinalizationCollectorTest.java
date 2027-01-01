@@ -100,6 +100,12 @@ final class FinalizationCollectorTest {
               context(transaction), List.of());
           assertEquals(transaction.pendingFinalization(), extended, "round " + round);
           transaction.replacePendingFinalization(List.of());
+          if (random.nextInt(4) == 0) {
+            Set<WaifValue> freed = extended.stream()
+                .map(WaifValue.class::cast).collect(java.util.stream.Collectors.toSet());
+            transaction.removeWaifs(freed);
+            pool.removeAll(freed);
+          }
           assertEquals(WorldTxn.Status.COMMITTED, transaction.commit().status(), "round " + round);
         }
       }
@@ -351,7 +357,8 @@ final class FinalizationCollectorTest {
         VmState.Outcome.RUNNING, Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
         OptionalDouble.empty(), false, Optional.empty(), new IntegerValue(0), 1000, 0, 1000, 50, -1);
     try (MooRuntime runtime = runtime(world); WorldTxn transaction = world.begin()) {
-      new FinalizationCollector(runtime).queueUnreachableAnonymousObjects(context(transaction), List.of(task));
+      new FinalizationCollector(runtime).queueUnreachableAnonymousObjects(
+          context(transaction), List.copyOf(task.collectibles()));
       assertEquals(List.of(discarded), transaction.pendingFinalization());
     }
   }

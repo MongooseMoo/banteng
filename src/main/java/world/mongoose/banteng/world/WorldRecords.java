@@ -34,7 +34,7 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
   private volatile @Nullable List<MooValue> collectibleRoots;
   private final GraphVersion collectibleGraph;
 
-  /** The record writes that changed collectible edges since the previous version, newest last. */
+  /** The record writes that changed the collectible graph since the previous version, newest last. */
   static final class GraphVersion {
     // A safety bound for worlds whose collector never prunes; the collector cuts the chain behind
     // the oldest revision it caches (forgetHistoryBefore), which is what normally bounds it.
@@ -151,7 +151,7 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
           }
           overlay.put(key, value);
         }
-        if (!sameCollectibleEdges(before, value)) edgeChanges.add(new Change(key, before, value));
+        if (changesGraph(key, before, value)) edgeChanges.add(new Change(key, before, value));
       }
       if (overlaid && overlay.size() + removed.size() <= MAX_REPLACEMENTS) {
         return original.revised(original.records, overlay, List.copyOf(added),
@@ -165,7 +165,7 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
     for (K key : changed) {
       V replacement = replacements.get(key);
       V before = original.get(key);
-      if (!sameCollectibleEdges(before, replacement)) {
+      if (changesGraph(key, before, replacement)) {
         edgeChanges.add(new Change(key, before, replacement));
       }
       if (replacement == null) {
@@ -238,6 +238,12 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
     return Optional.of(List.copyOf(net.values()));
   }
 
+
+  /** Whether a write changed a record's collectible edges, or made or freed a collectible body. */
+  private static boolean changesGraph(Object key, @Nullable Object before, @Nullable Object after) {
+    return (key instanceof MooValue && (before == null) != (after == null))
+        || !sameCollectibleEdges(before, after);
+  }
 
   private static boolean sameCollectibleEdges(@Nullable Object before, @Nullable Object after) {
     if (before instanceof WorldObject previousObject && after instanceof WorldObject nextObject
