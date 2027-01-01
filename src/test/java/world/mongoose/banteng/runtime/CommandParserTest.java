@@ -68,6 +68,20 @@ final class CommandParserTest {
   }
 
   @Test
+  void readsPrepositionsLikeToastMatchPrep() {
+    // verbs.cc:143-153 and db_verbs.cc:120-181.
+    assertEquals(1, Prepositions.parse("#at"));
+    assertEquals(1, Prepositions.parse("at/zzz"));
+    assertEquals(2, Prepositions.parse("in  front  of"));
+    assertEquals(1, Prepositions.parse("\"at\""));
+    assertEquals(3, Prepositions.parse("03"));
+    for (String rejected : List.of("#15", "+3", "#", "##3", "3 ", "/with", "3/with", "at home",
+        "\"in front of\"", "#any", "none/with")) {
+      assertEquals(Integer.MIN_VALUE, Prepositions.parse(rejected), rejected);
+    }
+  }
+
+  @Test
   void matchesObjectIdentityAcrossContentsAndAliases() {
     WorldObject room = object(0, "room", -1, List.of(1L, 3L), List.of());
     WorldObject player = object(1, "player", 0, List.of(2L), List.of());

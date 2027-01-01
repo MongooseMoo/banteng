@@ -272,6 +272,51 @@ final class WorldTxnTest {
   }
 
   @Test
+  void waifReadsAndWritesConflictOnTheExactIdentity() {
+    WorldTxn root = root(new WorldObject(7, "waif class", 0, 1, -1, -1, List.of(), List.of(), List.of(),
+        List.of(new WorldProperty(":marker", new IntegerValue(0), 1, new PropertyPerms(0), false, true))));
+    WaifValue changed;
+    WaifValue untouched;
+    try (WorldTxn creator = root.begin()) {
+      changed = creator.createWaif(7, 1);
+      untouched = creator.createWaif(7, 1);
+      assertTrue(creator.commit().isCommitted());
+    }
+    WorldTxn writer = root.begin();
+    WorldTxn reader = root.begin();
+    WorldTxn disjoint = root.begin();
+    assertTrue(writer.writeWaifProperty(changed, "marker", new IntegerValue(2)).isOk());
+    assertEquals(new IntegerValue(0), reader.readWaifProperty(changed, "marker").orElseThrow());
+    assertTrue(disjoint.writeWaifProperty(untouched, "marker", new IntegerValue(3)).isOk());
+    try (WorldTxn winner = root.begin()) {
+      assertTrue(winner.writeWaifProperty(changed, "marker", new IntegerValue(1)).isOk());
+      assertTrue(winner.commit().isCommitted());
+    }
+
+    assertEquals(Set.of(changed), writer.commit().conflictingWaifs());
+    assertEquals(Set.of(changed), reader.validate().conflictingWaifs());
+    reader.close();
+    assertTrue(disjoint.commit().isCommitted());
+    try (WorldTxn view = root.begin()) {
+      assertEquals(new IntegerValue(1), view.readWaifProperty(changed, "marker").orElseThrow());
+      assertEquals(new IntegerValue(3), view.readWaifProperty(untouched, "marker").orElseThrow());
+    }
+  }
+
+  @Test
+  void commandVerbLookupSkipsVerbsWhoseArgumentsDoNotMatch() {
+    WorldVerb first = new WorldVerb("go", 0, new VerbPerms(0), ArgSpec.NONE, -1, ArgSpec.NONE, "");
+    WorldVerb second = new WorldVerb("go", 0, new VerbPerms(0), ArgSpec.ANY, -1, ArgSpec.NONE, "");
+    WorldTxn root = root(new WorldObject(0, "holder", 0, 0, -1, -1,
+        List.of(), List.of(), List.of(first, second), List.of()));
+    try (WorldTxn view = root.begin()) {
+      assertEquals(second, view.resolveCommandVerb(0, "go", verb -> verb.dobj() == ArgSpec.ANY)
+          .orElseThrow().verb());
+      assertTrue(view.resolveCommandVerb(0, "go", verb -> false).isEmpty());
+    }
+  }
+
+  @Test
   void propertyDefinitionsPropagateToAnonymousDescendants() {
     WorldTxn root = root(object(0, "parent"));
     AnonymousObjectValue identity;

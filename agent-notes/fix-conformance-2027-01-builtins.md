@@ -4,8 +4,8 @@ Plan: agent-notes/fix-conformance-2027-01-builtins.md
 
 - [x] Fix pcre_replace, curl, argon2, floatstr, prepositions, sqlite_open, listen. `try.sh banteng-conf-builtins 3 _tests/builtins/runtime_compatibility.yaml _tests/builtins/url_curl.yaml _tests/builtins/distance_unchecked_sum_of_squares.yaml _tests/builtins/sqlite_toast_parity.yaml _tests/builtins/verb_prep_spellings.yaml` Done when: only finally_suspension_discards_uncaught_report still fails (122 passed, 1 failed).
 - [x] Fix command verb selection and the command's task_local. `try.sh banteng-conf-builtins 2 _tests/server/selected_verb_metadata.yaml _tests/server/command_verb_task.yaml` Done when: both files pass.
-- [ ] Fix finally suspension, WAIF recycle of held WAIFs and lost WAIF updates. `try.sh banteng-conf-builtins 2 _tests/builtins/runtime_compatibility.yaml _tests/builtins/waif_recycle_discarded.yaml _tests/language/waif_fields_changed_by_other_tasks.yaml _tests/builtins/suspended_payload_lifetime.yaml` Done when: all pass except a test whose fix needs one of the four files this branch may not edit.
-- [ ] Add JUnit tests for each changed behaviour. `./gradlew test --tests '<Class>'` Done when: every touched test class passes.
+- [x] Fix finally suspension, WAIF recycle of held WAIFs and lost WAIF updates. `try.sh banteng-conf-builtins 2 _tests/builtins/runtime_compatibility.yaml _tests/builtins/waif_recycle_discarded.yaml _tests/language/waif_fields_changed_by_other_tasks.yaml _tests/builtins/suspended_payload_lifetime.yaml` Done when: all pass except a test whose fix needs one of the four files this branch may not edit.
+- [x] Add JUnit tests for each changed behaviour. `./gradlew test --tests '<Class>'` Done when: every touched test class passes.
 - [ ] Check for new failures. `try.sh banteng-conf-builtins 3 _tests/builtins _tests/generated_builtins _tests/command` and the waif, recycle and command server files. Done when: no failure that is absent from base-fails.txt.
 - [ ] Complete this note and commit. `git status --short` Done when: the worktree is clean.
 

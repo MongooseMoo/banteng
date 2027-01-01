@@ -201,7 +201,7 @@ public final class CryptoBuiltins {
         }
     }
 
-    private static BuiltinResult argon2(List<MooValue> arguments) {
+    static BuiltinResult argon2(List<MooValue> arguments) {
         byte[] password = cStringBytes((StringValue) arguments.get(0));
         byte[] salt = cStringBytes((StringValue) arguments.get(1));
         // argon2.cc argon2_thread_callback narrows each setting to uint32_t.
