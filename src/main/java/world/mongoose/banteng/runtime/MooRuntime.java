@@ -1065,6 +1065,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       long taskPlayer,
       boolean collectAfterCompletion,
       List<VmSnapshot> otherTaskRoots) {
+    context.otherTaskRoots = otherTaskRoots;
     if (listenerControl.isEmpty() && taskPlayer < 0) {
       context.effects.removeIf(effect -> {
         if (effect.kind() != RuntimeEffectKind.WRITE || effect.connectionId() != taskPlayer) {
@@ -1307,6 +1308,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       }
       case WAIF_BACKGROUND_FINALIZATION_RETURN -> {
         finalizationCollector.finishWaifFinalization(context, (WaifValue) continuation.finalizationControl().orElseThrow().target());
+        finalizationCollector.finalizePendingObjects(context);
         yield RuntimeStep.returned(List.of());
       }
       case TASK_TIMEOUT_START ->
@@ -1326,7 +1328,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     continuation
         .finalizationControl()
         .filter(control -> control.kind() == FinalizationKind.WAIF)
-        .ifPresent(control -> finalizationCollector.finishWaifFinalization(context, (WaifValue) control.target()));
+        .ifPresent(control -> {
+          finalizationCollector.finishWaifFinalization(context, (WaifValue) control.target());
+          finalizationCollector.finalizePendingObjects(context);
+        });
   }
 
   private List<String> formatUncaughtException(AttemptContext context, VmState state) {
@@ -2206,6 +2211,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     final List<RuntimeEffect> effects;
     final List<RuntimeStep> spawnedSteps;
     final List<ReadRegistration> readRegistrations;
+    /** The other tasks at this attempt's last VM publication, whose values are still in use. */
+    List<VmSnapshot> otherTaskRoots = List.of();
+    /** What the last finalization scan found unreachable, until the queued values are finalized. */
+    Optional<FinalizationCollector.Unreachable> unreachable = Optional.empty();
 
     AttemptContext(
         WorldTxn world,

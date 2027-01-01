@@ -284,19 +284,35 @@ public final class VmState {
     pendingError = Optional.empty();
   }
 
-  void failUncaught(MooValue error) {
-    failUncaught(error, Optional.empty());
-  }
-
   void failUncaught(MooValue error, ListValue exception) {
-    failUncaught(error, Optional.of(exception));
-  }
-
-  private void failUncaught(MooValue error, Optional<ListValue> exception) {
     pendingError = Optional.empty();
     uncaughtError = Optional.of(error);
-    returnValue = exception.map(value -> (MooValue) value);
+    returnValue = Optional.of(exception);
     outcome = Outcome.ERRORED;
+  }
+
+  /** Ends the task after an uncaught error whose report a suspension discarded. */
+  void abortSilently() {
+    pendingError = Optional.empty();
+    outcome = Outcome.KILLED;
+  }
+
+  /**
+   * Toast keeps an uncaught error's report in a variable that every run_interpreter call clears
+   * (execute.cc:3103-3106) and keeps 0 on the stack, so a finally that suspends loses the report.
+   */
+  private void discardUncaughtReports() {
+    for (Frame frame : frames) {
+      if (frame.finallyContinuations.stream().noneMatch(VmSnapshot.Uncaught.class::isInstance)) {
+        continue;
+      }
+      List<VmSnapshot.FinallyState> kept = frame.finallyContinuations.stream()
+          .map(reason -> reason instanceof VmSnapshot.Uncaught
+              ? new VmSnapshot.Uncaught(new IntegerValue(0)) : reason)
+          .toList();
+      frame.finallyContinuations.clear();
+      frame.finallyContinuations.addAll(kept);
+    }
   }
 
   void setProgrammer(long programmer) {
@@ -347,6 +363,7 @@ public final class VmState {
     suspensionDelaySeconds = delaySeconds;
     hostWork = externalWork;
     awaitingHostResult = externalWork.isPresent();
+    discardUncaughtReports();
     outcome = Outcome.SUSPENDED;
   }
 

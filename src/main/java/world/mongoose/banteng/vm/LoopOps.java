@@ -82,8 +82,7 @@ final class LoopOps {
             new ListValue(tuple.subList(1, tuple.size())),
             world);
       }
-      case VmSnapshot.Uncaught uncaught ->
-          state.failUncaught(uncaught.value());
+      case VmSnapshot.Uncaught uncaught -> ErrorOps.unwind(state, uncaught, world);
       case VmSnapshot.Return returned -> routeReturnInternal(state, returned.value(), world);
       case VmSnapshot.Exit exit -> {
         while (frame.operandStack.size() > exit.operandDepth()) {

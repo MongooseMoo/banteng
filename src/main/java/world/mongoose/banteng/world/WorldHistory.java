@@ -132,6 +132,7 @@ final class WorldHistory {
         current.revision().value(),
         conflictingRecords,
         conflictingAnonymousRecords,
+        conflictingWaifs(transaction, base, current),
         conflictingPredicates);
   }
 
@@ -142,6 +143,7 @@ final class WorldHistory {
           validation.revision(),
           validation.conflictingRecords(),
           validation.conflictingAnonymousRecords(),
+          validation.conflictingWaifs(),
           validation.conflictingPredicates());
     }
 
@@ -249,6 +251,19 @@ final class WorldHistory {
     for (AnonymousObjectValue identity : checked) {
       if (!Objects.equals(
           base.anonymousObjects().get(identity), current.anonymousObjects().get(identity))) {
+        conflicts.add(identity);
+      }
+    }
+    return conflicts;
+  }
+
+  private static Set<WaifValue> conflictingWaifs(
+      WorldTxn transaction, World base, World current) {
+    Set<WaifValue> checked = new LinkedHashSet<>(transaction.waifReads());
+    checked.addAll(transaction.waifWrites());
+    Set<WaifValue> conflicts = new LinkedHashSet<>();
+    for (WaifValue identity : checked) {
+      if (!Objects.equals(base.waifs().get(identity), current.waifs().get(identity))) {
         conflicts.add(identity);
       }
     }
