@@ -18,6 +18,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.Predicate;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import world.mongoose.banteng.bytecode.MooCompiler;
@@ -39,6 +40,7 @@ public final class WorldTxn implements AutoCloseable {
   private final Set<Long> recordWrites = new LinkedHashSet<>();
   private final Set<AnonymousObjectValue> anonymousReads = new LinkedHashSet<>();
   private final Set<AnonymousObjectValue> anonymousWrites = new LinkedHashSet<>();
+  private final Set<WaifValue> waifReads = new LinkedHashSet<>();
   private final Set<WaifValue> waifWrites = new LinkedHashSet<>();
   private final Map<WaifValue, Optional<WorldWaif>> pendingWaifEdits = new LinkedHashMap<>();
   private final Set<ScanPredicate> scanPredicates = new LinkedHashSet<>();
@@ -228,7 +230,7 @@ public final class WorldTxn implements AutoCloseable {
   /** Returns one WAIF body by reference identity. */
   public Optional<WorldWaif> waif(WaifValue identity) {
     ensureActiveTransaction();
-    Objects.requireNonNull(identity, "identity");
+    waifReads.add(Objects.requireNonNull(identity, "identity"));
     Optional<WorldWaif> edited = pendingWaifEdits.get(identity);
     return edited != null ? edited : Optional.ofNullable(working.waifs().get(identity));
   }
@@ -242,6 +244,11 @@ public final class WorldTxn implements AutoCloseable {
         waifWrites.add(identity);
       }
     }
+  }
+
+  /** Records that a WAIF's {@code :recycle} has run, so that it is not called again. */
+  public void markWaifFinalized(WaifValue identity) {
+    waif(identity).ifPresent(body -> replaceWaif(identity, new WorldWaif(body.properties(), true)));
   }
 
   /** Looks up a zero-based verb slot on an object. */
@@ -292,9 +299,21 @@ public final class WorldTxn implements AutoCloseable {
           resolution.location() instanceof Long object
               ? new ObjectValue(object) : (AnonymousObjectValue) Objects.requireNonNull(resolution.location())));
     }
-    return locatedVerb(receiver, name).map(located -> new ResolvedVerb(located.verb(),
-        located.location() instanceof Long object
-            ? new ObjectValue(object) : (AnonymousObjectValue) located.location()));
+    return locatedVerb(receiver, name, verb -> true).map(WorldTxn::resolved);
+  }
+
+  /**
+   * Toast db_verbs.cc db_find_command_verb: the first verb, in lookup order, whose name matches
+   * and whose argument specifiers {@code accepts} the command.
+   */
+  public Optional<ResolvedVerb> resolveCommandVerb(
+      long receiver, String name, Predicate<WorldVerb> accepts) {
+    return locatedVerb(receiver, name, accepts).map(WorldTxn::resolved);
+  }
+
+  private static ResolvedVerb resolved(LocatedVerb located) {
+    return new ResolvedVerb(located.verb(), located.location() instanceof Long object
+        ? new ObjectValue(object) : (AnonymousObjectValue) located.location());
   }
 
   /** Returns the defining object selected by ordered verb lookup. */
@@ -351,7 +370,7 @@ public final class WorldTxn implements AutoCloseable {
     if (requireExecutable) {
       return resolvedCallableVerb(history.findCallableVerb(this, receiver, verbName));
     }
-    return locatedVerb(receiver, verbName).map(LocatedVerb::verb);
+    return locatedVerb(receiver, verbName, verb -> true).map(LocatedVerb::verb);
   }
 
   private Optional<Object> verbLocationFor(
@@ -362,10 +381,11 @@ public final class WorldTxn implements AutoCloseable {
       replayVerbReads(resolution);
       return Optional.ofNullable(resolution.location());
     }
-    return locatedVerb(receiver, verbName).map(LocatedVerb::location);
+    return locatedVerb(receiver, verbName, verb -> true).map(LocatedVerb::location);
   }
 
-  private Optional<LocatedVerb> locatedVerb(Object receiver, String verbName) {
+  private Optional<LocatedVerb> locatedVerb(
+      Object receiver, String verbName, Predicate<WorldVerb> accepts) {
     String requestedName = verbName.toLowerCase(Locale.ROOT);
     Deque<Object> pending = new ArrayDeque<>();
     Set<Object> visited = new LinkedHashSet<>();
@@ -380,7 +400,7 @@ public final class WorldTxn implements AutoCloseable {
         continue;
       }
       for (WorldVerb verb : holder.verbs()) {
-        if (matchesVerbName(verb, requestedName)) {
+        if (matchesVerbName(verb, requestedName) && accepts.test(verb)) {
           return Optional.of(new LocatedVerb(identity, verb));
         }
       }
@@ -1179,7 +1199,7 @@ public final class WorldTxn implements AutoCloseable {
         identity.invalidateClass();
       }
       if (!body.properties().isEmpty()) {
-        replaceWaif(identity, new WorldWaif(List.of()));
+        replaceWaif(identity, body.withProperties(List.of()));
       }
       return;
     }
@@ -1189,7 +1209,7 @@ public final class WorldTxn implements AutoCloseable {
     }
     List<WorldProperty> slots = WaifPropdefs.reconcile(body.properties(), definitions);
     if (!WaifPropdefs.sameSlots(slots, body.properties())) {
-      replaceWaif(identity, new WorldWaif(slots));
+      replaceWaif(identity, body.withProperties(slots));
     }
   }
 
@@ -1243,7 +1263,7 @@ public final class WorldTxn implements AutoCloseable {
                 property.perms(),
                 false,
                 property.defined()));
-        replaceWaif(identity, new WorldWaif(properties));
+        replaceWaif(identity, body.withProperties(properties));
         return WorldResult.ok(value);
       }
     }
@@ -1910,7 +1930,8 @@ public final class WorldTxn implements AutoCloseable {
                 WaifPropdefs.of(classId, objectsBefore::get))) {
           renamed.put(
               entry.getKey(),
-              new WorldWaif(renamedSlots(entry.getValue().properties(), oldName, newName)));
+              entry.getValue().withProperties(
+                  renamedSlots(entry.getValue().properties(), oldName, newName)));
         }
       }
       replaceWaifs(renamed);
@@ -2341,6 +2362,10 @@ public final class WorldTxn implements AutoCloseable {
     return Collections.unmodifiableSet(anonymousReads);
   }
 
+  Set<WaifValue> waifReads() {
+    return Collections.unmodifiableSet(waifReads);
+  }
+
   Set<WaifValue> waifWrites() {
     return Collections.unmodifiableSet(waifWrites);
   }
@@ -2516,11 +2541,13 @@ public final class WorldTxn implements AutoCloseable {
       long revision,
       Set<Long> conflictingRecords,
       Set<AnonymousObjectValue> conflictingAnonymousRecords,
+      Set<WaifValue> conflictingWaifs,
       Set<ScanPredicate> conflictingPredicates) {
     public ValidationResult {
       conflictingRecords = Collections.unmodifiableSet(new LinkedHashSet<>(conflictingRecords));
       conflictingAnonymousRecords =
           Collections.unmodifiableSet(new LinkedHashSet<>(conflictingAnonymousRecords));
+      conflictingWaifs = Collections.unmodifiableSet(new LinkedHashSet<>(conflictingWaifs));
       conflictingPredicates =
           Collections.unmodifiableSet(new LinkedHashSet<>(conflictingPredicates));
     }
@@ -2529,6 +2556,7 @@ public final class WorldTxn implements AutoCloseable {
     public boolean isValid() {
       return conflictingRecords.isEmpty()
           && conflictingAnonymousRecords.isEmpty()
+          && conflictingWaifs.isEmpty()
           && conflictingPredicates.isEmpty();
     }
   }
@@ -2539,6 +2567,7 @@ public final class WorldTxn implements AutoCloseable {
       long revision,
       Set<Long> conflictingRecords,
       Set<AnonymousObjectValue> conflictingAnonymousRecords,
+      Set<WaifValue> conflictingWaifs,
       Set<ScanPredicate> conflictingPredicates,
       List<MooValue> effects) {
     /** Takes immutable copies of conflict evidence and published effects. */
@@ -2547,25 +2576,29 @@ public final class WorldTxn implements AutoCloseable {
       conflictingRecords = Collections.unmodifiableSet(new LinkedHashSet<>(conflictingRecords));
       conflictingAnonymousRecords =
           Collections.unmodifiableSet(new LinkedHashSet<>(conflictingAnonymousRecords));
+      conflictingWaifs = Collections.unmodifiableSet(new LinkedHashSet<>(conflictingWaifs));
       conflictingPredicates =
           Collections.unmodifiableSet(new LinkedHashSet<>(conflictingPredicates));
       effects = List.copyOf(effects);
     }
 
     static CommitResult committed(long revision, List<MooValue> effects) {
-      return new CommitResult(Status.COMMITTED, revision, Set.of(), Set.of(), Set.of(), effects);
+      return new CommitResult(
+          Status.COMMITTED, revision, Set.of(), Set.of(), Set.of(), Set.of(), effects);
     }
 
     static CommitResult conflict(
         long revision,
         Set<Long> conflictingRecords,
         Set<AnonymousObjectValue> conflictingAnonymousRecords,
+        Set<WaifValue> conflictingWaifs,
         Set<ScanPredicate> conflictingPredicates) {
       return new CommitResult(
           Status.CONFLICT,
           revision,
           conflictingRecords,
           conflictingAnonymousRecords,
+          conflictingWaifs,
           conflictingPredicates,
           List.of());
     }

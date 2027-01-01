@@ -26,13 +26,11 @@ import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
 import world.mongoose.banteng.host.Aspell;
-import world.mongoose.banteng.host.NativeCurl;
 import world.mongoose.banteng.host.PosixExec;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
-import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.world.WorldTxn;
@@ -58,7 +56,7 @@ public final class HostBuiltins {
 
     public static void registerTransferAndText(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("curl", List.of(new CallShape(List.of(STRING), List.of(ANY, INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> curl(call.arguments(), call.world(), call.threadMode()));
+        registrar.builtin("curl", List.of(new CallShape(List.of(STRING), List.of(ANY, INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(CurlBuiltin::call);
         registrar.builtin("spellcheck", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).implementation(call -> spellcheck((StringValue) call.arguments().getFirst()));
         registrar.builtin("url_encode", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).implementation(call -> urlEncode((StringValue) call.arguments().getFirst()));
         registrar.builtin("url_decode", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).implementation(call -> urlDecode((StringValue) call.arguments().getFirst()));
@@ -328,46 +326,13 @@ public final class HostBuiltins {
         });
     }
 
-    private static BuiltinResult curl(List<MooValue> arguments, WorldTxn world, boolean threadMode) {
-        long maximumTimeout = Math.max(1, serverIntegerOption(world, "curl_max_timeout", 300));
-        long defaultTimeout = Math.clamp(serverIntegerOption(world, "curl_timeout", 60), 1, maximumTimeout);
-        long requestedTimeout = arguments.size() > 2 ? ((IntegerValue) arguments.get(2)).value() : defaultTimeout;
-        if (requestedTimeout < 1 || requestedTimeout > maximumTimeout) {
-            return BuiltinResult.raised(ErrorValue.E_INVARG,
-                    StringValue.of("Timeout must be between 1 and $server_options.curl_max_timeout seconds"),
-                    new IntegerValue(requestedTimeout));
-        }
-        long configuredBytes = serverIntegerOption(world, "curl_max_response_bytes", 10 * 1024 * 1024);
-        long maximumBytes = configuredBytes < 1 ? 10 * 1024 * 1024 : Math.min(configuredBytes, 256 * 1024 * 1024);
-        String url = ((StringValue) arguments.getFirst()).text();
-        boolean includeHeaders = arguments.size() > 1 && arguments.get(1).isTruthy();
-        return threadMode
-                ? BuiltinResult.hostWork(() -> curlTransfer(url, includeHeaders, requestedTimeout, maximumBytes))
-                : curlTransfer(url, includeHeaders, requestedTimeout, maximumBytes);
-    }
-
-    private static long serverIntegerOption(WorldTxn world, String name, long fallback) {
+    /** Toast server_int_option: $server_options.name when it is an integer. */
+    static long serverIntegerOption(WorldTxn world, String name, long fallback) {
         if (world.readObjectProperty(0, "server_options").orElse(null) instanceof ObjectValue options
                 && world.readObjectProperty(options.value(), name).orElse(null) instanceof IntegerValue integer) {
             return integer.value();
         }
         return fallback;
-    }
-
-    private static BuiltinResult curlTransfer(String url, boolean headers, long timeout, long maximumBytes) {
-        try {
-            NativeCurl.Result result = NativeCurl.get(url, headers, timeout, maximumBytes);
-            if (result.status() == 0) return BuiltinResult.value(StringValue.of(result.body()).encodeBinary());
-            return curlError(result.overflowed() || result.status() == -1 ? ErrorValue.E_QUOTA : ErrorValue.E_INVARG,
-                    result.overflowed() ? "Response exceeded the maximum allowed size" : result.message());
-        } catch (IllegalStateException | LinkageError failure) {
-            return curlError(ErrorValue.E_INVARG, "Could not perform curl transfer");
-        }
-    }
-
-    private static BuiltinResult curlError(ErrorValue error, String message) {
-        return BuiltinResult.value(new MapValue(Map.of(
-                StringValue.of("error"), error, StringValue.of("message"), StringValue.of(message))));
     }
 
     private static BuiltinResult spellcheck(StringValue value) {

@@ -625,7 +625,9 @@ final class VmSnapshotTest {
     VmState uncaught = new VmState(new TaskOrigin(java.util.Map.of(), 0, new world.mongoose.banteng.value.MooValue.ObjectValue(-1),
         "", "", true), new TaskBudget(60_000, 5, 50));
     uncaught.ensureRoot(terminalProgram);
-    uncaught.currentFrame().finallyContinuations.push(new VmSnapshot.Uncaught(ErrorValue.E_QUOTA));
+    uncaught.currentFrame().finallyContinuations.push(new VmSnapshot.Uncaught(
+        new ListValue(List.of(
+            ErrorValue.E_QUOTA, text("full"), new IntegerValue(0), new ListValue(List.of())))));
     VmState restoredUncaught = VmState.restore(uncaught.snapshot(0));
     new PureVmFixture().execute(terminalProgram, restoredUncaught);
     assertEquals(VmState.Outcome.ERRORED, restoredUncaught.outcome());

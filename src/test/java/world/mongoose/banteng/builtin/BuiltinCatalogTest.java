@@ -4396,6 +4396,17 @@ final class BuiltinCatalogTest {
                   transaction,
                   1)
               ));
+      for (var exact : Map.of(0.1, "0.10000000000000000555", -0.0, "-0.00000000000000000000")
+          .entrySet()) {
+        assertEquals(
+            Optional.of(string(exact.getValue())),
+            value(invoke(catalog, catalog.spec("floatstr").orElseThrow(),
+                List.of(new FloatValue(exact.getKey()), new IntegerValue(20)), transaction, 1)));
+      }
+      assertEquals(
+          Optional.of(string("-0.00")),
+          value(invoke(catalog, catalog.spec("floatstr").orElseThrow(),
+              List.of(new FloatValue(-0.001), new IntegerValue(2)), transaction, 1)));
       assertEquals(
           Optional.of(string("2e+00")),
           value(invoke(

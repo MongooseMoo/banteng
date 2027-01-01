@@ -1,4 +1,5 @@
 package world.mongoose.banteng.builtin.family;
+import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
@@ -334,7 +335,9 @@ public final class MathBuiltins {
         DecimalFormat formatter = new DecimalFormat(pattern.toString(), symbols);
         formatter.setGroupingUsed(false);
         formatter.setRoundingMode(RoundingMode.HALF_EVEN);
-        String formatted = formatter.format(value);
+        // DecimalFormat rounds a double's shortest decimal form; printf prints its exact value.
+        String formatted = Double.isFinite(value) && value != 0.0
+                ? formatter.format(new BigDecimal(value)) : formatter.format(value);
         if (scientific) {
             int exponent = formatted.indexOf('E');
             char sign = exponent + 1 < formatted.length() ? formatted.charAt(exponent + 1) : '+';

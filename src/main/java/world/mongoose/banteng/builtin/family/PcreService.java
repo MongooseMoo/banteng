@@ -25,7 +25,6 @@ import org.jspecify.annotations.Nullable;
 /** Toast-compatible PCRE surface backed by Java's bounded regular-expression engine. */
 final class PcreService {
   private static final int MAX_CACHE_ENTRIES = 20;
-  private static final int MAX_REPLACEMENT_REFERENCES = 32;
   private static final int MAX_QUANTIFIER_COUNT = 65_535;
   private static final Pattern COUNTED_QUANTIFIER = Pattern.compile("\\{([0-9]+)(?:,([0-9]*))?\\}");
   private final LinkedHashMap<CacheKey, CacheEntry> cache = new LinkedHashMap<>();
@@ -96,98 +95,77 @@ final class PcreService {
     return 1_000;
   }
 
+  /** pcre_moo.cc bf_pcre_replace over dependencies/pcrs.c. */
   synchronized BuiltinResult replace(List<MooValue> arguments) {
     String subject = ((StringValue) arguments.get(0)).text();
-    Substitution substitution =
-        Substitution.parse(((StringValue) arguments.get(1)).text());
+    PcreSubstitution substitution =
+        PcreSubstitution.parse(((StringValue) arguments.get(1)).text());
     if (substitution == null) {
-      return invalidArgument();
+      return compileError("Syntax error while parsing command (-301)");
     }
     final Pattern pattern;
     final Translation translation;
     try {
-      translation = translatePattern(substitution.pattern);
-      pattern =
-          Pattern.compile(
-              translation.source(),
-              substitution.insensitive
-                  ? Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
-                  : 0);
+      translation = translatePattern(substitution.pattern());
+      pattern = Pattern.compile(translation.source(), substitution.flags());
     } catch (PatternSyntaxException failure) {
       return invalidArgument();
     }
-    Matcher matcher = pattern.matcher(subject);
-    List<Object> replacement =
-        translateReplacement(substitution.replacement, translation.captureCount());
+    List<Object> replacement = substitution.replacement(translation.captureCount());
     if (replacement == null) {
-      return invalidArgument();
+      return compileError("Backreference out of range (-304)");
     }
-    java.util.function.Function<java.util.regex.MatchResult, String> expand =
-        result -> {
-          StringBuilder text = new StringBuilder();
-          for (Object part : replacement) {
-            if (part instanceof Integer group) {
-              int javaGroup = translation.participating(result, group);
-              if (javaGroup >= 0) {
-                text.append(result.group(javaGroup));
-              }
-            } else {
-              text.append((String) part);
-            }
+
+    // pcrs_execute: each search starts at the end of the last match, and only an empty match at
+    // the search start moves it on, so an empty match after other text is found twice.
+    Matcher matcher = pattern.matcher(subject);
+    StringBuilder result = new StringBuilder();
+    int copied = 0;
+    int offset = 0;
+    while (matcher.find(offset)) {
+      result.append(subject, copied, matcher.start());
+      for (Object part : replacement) {
+        if (part instanceof Integer group) {
+          int javaGroup = translation.participating(matcher, group);
+          if (javaGroup >= 0) {
+            result.append(matcher.group(javaGroup));
           }
-          return Matcher.quoteReplacement(text.toString());
-        };
-    final String replaced;
-    try {
-      replaced = substitution.global ? matcher.replaceAll(expand) : matcher.replaceFirst(expand);
-    } catch (IllegalArgumentException failure) {
-      return invalidArgument();
+        } else {
+          result.append((String) part);
+        }
+      }
+      copied = matcher.end();
+      if (!substitution.global()) {
+        break;
+      }
+      if (matcher.end() != offset) {
+        offset = matcher.end();
+      } else if (offset < subject.length()) {
+        offset++;
+      } else {
+        break;
+      }
     }
-    return BuiltinResult.value(StringValue.of(replaced));
+    result.append(subject, copied, subject.length());
+    return BuiltinResult.value(StringValue.of(printable(result)));
   }
 
-  /**
-   * Splits a replacement template into literal strings and PCRE group numbers (Integer); null
-   * when it is invalid.
-   */
-  private static @Nullable List<Object> translateReplacement(String source, int groupCount) {
-    List<Object> parts = new ArrayList<>();
-    StringBuilder translated = new StringBuilder(source.length());
-    int references = 0;
-    for (int index = 0; index < source.length(); index++) {
-      char current = source.charAt(index);
-      if (current == '\\' && index + 1 < source.length()) {
-        translated.append(source.charAt(++index));
-        continue;
+  /** bf_pcre_replace blanks what isprint() refuses; the C string ends at its first NUL. */
+  private static String printable(StringBuilder text) {
+    int end = text.indexOf("\0");
+    StringBuilder printable = new StringBuilder(end < 0 ? text : text.substring(0, end));
+    for (int index = 0; index < printable.length(); index++) {
+      char character = printable.charAt(index);
+      if (character < ' ' || character > '~') {
+        printable.setCharAt(index, ' ');
       }
-      if (current == '$' && index + 1 < source.length()) {
-        char next = source.charAt(index + 1);
-        long group = switch (next) {
-          case '&' -> 0;
-          case '+' -> groupCount;
-          default -> -1;
-        };
-        if (isDecimalDigit(next)) {
-          group = 0;
-          while (index + 1 < source.length() && isDecimalDigit(source.charAt(index + 1))) {
-            group = 10 * group + source.charAt(++index) - '0';
-            if (group > groupCount) return null;
-          }
-        } else if (group >= 0) {
-          index++;
-        }
-        if (group >= 0) {
-          if (++references > MAX_REPLACEMENT_REFERENCES) return null;
-          parts.add(translated.toString());
-          translated.setLength(0);
-          parts.add((int) group);
-          continue;
-        }
-      }
-      translated.append(current);
     }
-    parts.add(translated.toString());
-    return parts;
+    return printable.toString();
+  }
+
+  private static BuiltinResult compileError(String problem) {
+    return BuiltinResult.raised(ErrorValue.E_INVARG,
+        StringValue.of("Compile error:  (pcrs:) " + problem), new IntegerValue(0));
   }
 
   private static boolean isDecimalDigit(char value) {
@@ -560,48 +538,6 @@ final class PcreService {
       for (int javaGroup : javaGroups.get(group)) {
         if (result.start(javaGroup) >= 0) {
           return javaGroup;
-        }
-      }
-      return -1;
-    }
-  }
-
-  private record Substitution(
-      String pattern, String replacement, boolean global, boolean insensitive) {
-    private static @Nullable Substitution parse(String command) {
-      if (command.length() < 4 || command.charAt(0) != 's') {
-        return null;
-      }
-      char delimiter = command.charAt(1);
-      int patternEnd = findDelimiter(command, 2, delimiter);
-      if (patternEnd < 0) {
-        return null;
-      }
-      int replacementEnd = findDelimiter(command, patternEnd + 1, delimiter);
-      if (replacementEnd < 0) {
-        return null;
-      }
-      String flags = command.substring(replacementEnd + 1);
-      if (!flags.chars().allMatch(flag -> flag == 'g' || flag == 'i')) {
-        return null;
-      }
-      return new Substitution(
-          command.substring(2, patternEnd),
-          command.substring(patternEnd + 1, replacementEnd),
-          flags.indexOf('g') >= 0,
-          flags.indexOf('i') >= 0);
-    }
-
-    private static int findDelimiter(String command, int start, char delimiter) {
-      boolean escaped = false;
-      for (int index = start; index < command.length(); index++) {
-        char current = command.charAt(index);
-        if (escaped) {
-          escaped = false;
-        } else if (current == '\\') {
-          escaped = true;
-        } else if (current == delimiter) {
-          return index;
         }
       }
       return -1;

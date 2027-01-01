@@ -5,6 +5,7 @@ import java.util.List;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
+import world.mongoose.banteng.world.CommandWords;
 import world.mongoose.banteng.world.Prepositions;
 import world.mongoose.banteng.world.WorldObject;
 import world.mongoose.banteng.world.WorldTxn;
@@ -12,36 +13,6 @@ import world.mongoose.banteng.world.WorldTxn;
 /** Read-only command parsing, following ToastStunt parse_cmd.cc and match.cc. */
 public final class CommandParser {
   private CommandParser() {}
-
-  /** Port of parse_into_words: only spaces delimit, and escaping consumes the next character. */
-  public static List<String> words(String input) {
-    List<String> words = new ArrayList<>();
-    boolean inQuotes = false;
-    int index = 0;
-    while (index < input.length() && input.charAt(index) == ' ') {
-      index++;
-    }
-    while (index < input.length()) {
-      StringBuilder word = new StringBuilder();
-      while (index < input.length() && (inQuotes || input.charAt(index) != ' ')) {
-        char character = input.charAt(index++);
-        if (character == '"') {
-          inQuotes = !inQuotes;
-        } else if (character == '\\') {
-          if (index < input.length()) {
-            word.append(input.charAt(index++));
-          }
-        } else {
-          word.append(character);
-        }
-      }
-      while (index < input.length() && input.charAt(index) == ' ') {
-        index++;
-      }
-      words.add(word.toString());
-    }
-    return List.copyOf(words);
-  }
 
   public record ParsedCommand(
       String verb, String argstr, List<String> words,
@@ -63,7 +34,7 @@ public final class CommandParser {
     List<String> words;
     if (verb != null) {
       argstr = line.substring(start + 1);
-      words = words(verb + " " + argstr);
+      words = CommandWords.split(verb + " " + argstr);
     } else {
       int end = start;
       boolean quoted = false;
@@ -79,7 +50,7 @@ public final class CommandParser {
         end++;
       }
       argstr = line.substring(end);
-      words = words(line);
+      words = CommandWords.split(line);
     }
     if (words.isEmpty()) {
       return new ParsedCommand("", argstr, words, "", "", "", -1);
@@ -91,7 +62,7 @@ public final class CommandParser {
     for (int index = 1; index < words.size(); index++) {
       for (int code = 0; code < Prepositions.ALIASES.size(); code++) {
         for (String alias : Prepositions.ALIASES.get(code)) {
-          List<String> phrase = words(alias);
+          List<String> phrase = CommandWords.split(alias);
           if (index + phrase.size() > words.size()) {
             continue;
           }

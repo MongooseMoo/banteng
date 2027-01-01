@@ -1,7 +1,6 @@
 package world.mongoose.banteng.world;
 
 import java.util.List;
-import java.util.Locale;
 
 /** Persistent preposition codes, in ToastStunt db_verbs.cc order. Never reorder. */
 public final class Prepositions {
@@ -18,34 +17,40 @@ public final class Prepositions {
     return code == -1 ? "none" : code == -2 ? "any" : String.join("/", ALIASES.get(code));
   }
 
+  /**
+   * verbs.cc match_prep_spec: the code of a preposition argument, -1 for none, -2 for any, or
+   * {@link Integer#MIN_VALUE} when it names no preposition.
+   */
   public static int parse(String text) {
-    String normalized = text.toLowerCase(Locale.ROOT);
-    int slash = normalized.indexOf('/');
-    if (slash >= 0) {
-      normalized = normalized.substring(0, slash);
-    }
-    if (normalized.equals("none")) {
+    if (text.equalsIgnoreCase("none")) {
       return -1;
     }
-    if (normalized.equals("any")) {
+    if (text.equalsIgnoreCase("any")) {
       return -2;
     }
+    String name = text.startsWith("#") ? text.substring(1) : text;
+    if (!name.isEmpty() && name.chars().allMatch(c -> c >= '0' && c <= '9')) {
+      return number(name);
+    }
+    int slash = name.indexOf('/');
+    List<String> words = CommandWords.split(slash < 0 ? name : name.substring(0, slash));
     for (int code = 0; code < ALIASES.size(); code++) {
-      if (ALIASES.get(code).contains(normalized)) {
-        return code;
+      for (String alias : ALIASES.get(code)) {
+        if (alias.equalsIgnoreCase(String.join(" ", words))
+            && CommandWords.split(alias).size() == words.size()) {
+          return code;
+        }
       }
     }
-    String numeric = normalized.startsWith("#") ? normalized.substring(1) : normalized;
-    if (numeric.isEmpty()
-        || numeric.chars().anyMatch(character -> character < '0' || character > '9')) {
-      return Integer.MIN_VALUE;
-    }
+    return Integer.MIN_VALUE;
+  }
+
+  private static int number(String digits) {
     try {
-      int code = Integer.parseInt(numeric);
-      return code >= 0 && code < ALIASES.size() ? code : Integer.MIN_VALUE;
-    } catch (NumberFormatException ignored) {
+      int code = Integer.parseInt(digits);
+      return code < ALIASES.size() ? code : Integer.MIN_VALUE;
+    } catch (NumberFormatException tooLarge) {
       return Integer.MIN_VALUE;
     }
   }
 }
-

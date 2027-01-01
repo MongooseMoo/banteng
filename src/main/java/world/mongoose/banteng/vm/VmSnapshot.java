@@ -541,7 +541,10 @@ public record VmSnapshot(
     }
   }
 
-  /** Continue unwinding an already-recorded uncaught exception. */
+  /**
+   * Continue unwinding an uncaught exception: the four-element tuple to report, or 0, as in a
+   * ToastStunt database, once a suspension has discarded the report.
+   */
   public record Uncaught(MooValue value) implements FinallyState {
     public Uncaught {
       Objects.requireNonNull(value, "value");

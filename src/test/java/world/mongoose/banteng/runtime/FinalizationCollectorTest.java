@@ -28,12 +28,15 @@ import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
 import world.mongoose.banteng.vm.VmSnapshot;
 import world.mongoose.banteng.vm.VmState;
+import world.mongoose.banteng.world.ArgSpec;
 import world.mongoose.banteng.world.PropertyPerms;
+import world.mongoose.banteng.world.VerbPerms;
 import world.mongoose.banteng.world.WorldAnonymousObject;
 import world.mongoose.banteng.world.WorldObject;
 import world.mongoose.banteng.world.WorldProperty;
 import world.mongoose.banteng.world.WorldSnapshot;
 import world.mongoose.banteng.world.WorldTxn;
+import world.mongoose.banteng.world.WorldVerb;
 import world.mongoose.banteng.world.WorldWaif;
 
 final class FinalizationCollectorTest {
@@ -257,6 +260,78 @@ final class FinalizationCollectorTest {
   }
 
   @Test
+  void freeingAWaifKeepsWhatIsStillHeldElsewhere() {
+    WaifValue outer = waif();
+    WaifValue inner = waif();
+    WaifValue shared = waif();
+    WorldObject root = new WorldObject(0, "root", 0, 0, -1, List.of(), List.of(), List.of(),
+        List.of(), List.of(property(shared, true)));
+    WorldTxn world = new WorldTxn(List.of(), List.of(root), Map.of(), Map.of(
+        outer, new WorldWaif(List.of(property(new ListValue(List.of(inner, shared)), true))),
+        inner, new WorldWaif(List.of()), shared, new WorldWaif(List.of())), List.of(), 0);
+    try (MooRuntime runtime = runtime(world); WorldTxn transaction = world.begin()) {
+      var context = context(transaction);
+      FinalizationCollector collector = new FinalizationCollector(runtime);
+      collector.queueUnreachableAnonymousObjects(context, List.of());
+      collector.finalizePendingObjects(context);
+      assertEquals(Set.of(shared), transaction.snapshot().waifs().keySet());
+    }
+  }
+
+  @Test
+  void eachWaifsRecycleRunsOnceOutermostFirst() {
+    WaifValue outer = waif();
+    WaifValue inner = waif();
+    WorldTxn world = worldWithWaifRecycle(Map.of(
+        outer, new WorldWaif(List.of(property(inner, true))), inner, new WorldWaif(List.of())));
+    try (MooRuntime runtime = runtime(world); WorldTxn transaction = world.begin()) {
+      var context = context(transaction);
+      FinalizationCollector collector = new FinalizationCollector(runtime);
+      collector.queueUnreachableAnonymousObjects(context, List.of());
+      collector.finalizePendingObjects(context);
+      assertEquals(List.of(outer), transaction.pendingFinalization());
+      assertEquals(1, context.spawnedSteps.size());
+
+      collector.finishWaifFinalization(context, outer);
+      collector.finalizePendingObjects(context);
+      assertEquals(List.of(inner), transaction.pendingFinalization());
+      assertEquals(2, context.spawnedSteps.size());
+      assertEquals(Set.of(inner), transaction.snapshot().waifs().keySet());
+
+      collector.finishWaifFinalization(context, inner);
+      collector.finalizePendingObjects(context);
+      assertTrue(transaction.pendingFinalization().isEmpty());
+      assertTrue(transaction.snapshot().waifs().isEmpty());
+      assertEquals(2, context.spawnedSteps.size());
+    }
+  }
+
+  @Test
+  void aWaifItsRecycleStoredLivesAndIsNotRecycledAgain() {
+    WaifValue stored = waif();
+    WorldTxn world = worldWithWaifRecycle(Map.of(stored, new WorldWaif(List.of())));
+    try (MooRuntime runtime = runtime(world); WorldTxn transaction = world.begin()) {
+      var context = context(transaction);
+      FinalizationCollector collector = new FinalizationCollector(runtime);
+      collector.queueUnreachableAnonymousObjects(context, List.of());
+      collector.finalizePendingObjects(context);
+      assertEquals(1, context.spawnedSteps.size());
+
+      assertTrue(transaction.addProperty(0, "keeper", stored, 0, new PropertyPerms(0)).isOk());
+      collector.finishWaifFinalization(context, stored);
+      collector.finalizePendingObjects(context);
+      assertTrue(transaction.waif(stored).isPresent());
+      assertTrue(transaction.pendingFinalization().isEmpty());
+
+      assertTrue(transaction.writeObjectProperty(0, "keeper", new IntegerValue(0)).isOk());
+      collector.queueUnreachableAnonymousObjects(context, List.of());
+      collector.finalizePendingObjects(context);
+      assertTrue(transaction.waif(stored).isEmpty());
+      assertEquals(1, context.spawnedSteps.size());
+    }
+  }
+
+  @Test
   void evaluatedHandlerSelectorIsATaskRoot() {
     AnonymousObjectValue retained = new AnonymousObjectValue();
     AnonymousObjectValue discarded = new AnonymousObjectValue();
@@ -328,6 +403,14 @@ final class FinalizationCollectorTest {
     WorldObject root = new WorldObject(0, "root", 0, 0, -1,
         List.of(), List.of(), List.of(), List.of(), List.of());
     return new WorldTxn(List.of(), List.of(root), anonymous, waifs, List.of(), 0);
+  }
+
+  private static WorldTxn worldWithWaifRecycle(Map<WaifValue, WorldWaif> waifs) {
+    WorldVerb recycle = new WorldVerb(
+        ":recycle", 0, new VerbPerms(12), ArgSpec.THIS, -1, ArgSpec.THIS, "return 0;");
+    WorldObject root = new WorldObject(0, "root", 0, 0, -1,
+        List.of(), List.of(), List.of(), List.of(recycle), List.of());
+    return new WorldTxn(List.of(), List.of(root), Map.of(), waifs, List.of(), 0);
   }
 
   private static MooRuntime runtime(WorldTxn world) {
