@@ -317,8 +317,7 @@ public final class LambdaMooV4Reader implements DbCodec {
       for (int index = 0; index < raw.verbs().size(); index++) {
         RawVerb rawVerb = raw.verbs().get(index);
         String source = programs.get(new ProgramSlot(raw.id(), index));
-        if (source == null) source = "";
-        verbs.add(verbCompiler.compile(raw.id(), rawVerb, source));
+        verbs.add(verbCompiler.compile(raw.id(), rawVerb, source, 4));
       }
       objects.add(
           new WorldObject(

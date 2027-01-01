@@ -22,6 +22,7 @@ import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
+import world.mongoose.banteng.value.MooValue.NoneValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 
@@ -155,7 +156,7 @@ public final class VmState {
 
   public void ensureRoot(BytecodeProgram program) {
     if (frames.isEmpty()) {
-      MooValue receiver = origin.locals().getOrDefault("this", new ObjectValue(-1));
+      MooValue receiver = origin.receiver();
       pushFrame(program, origin.locals(), new FrameOrigin(
           ReturnMode.ROOT, origin.programmer(), receiver, origin.verbLocation(),
           origin.calledVerb(), origin.fullVerbName(), Optional.empty(), OptionalLong.empty(),
@@ -346,7 +347,7 @@ public final class VmState {
     // The compiler emits the fork's named binding immediately after FORK.
     var binding = frame.program.instructions().get(frame.instructionPointer);
     if (binding.opcode() == BytecodeProgram.Opcode.STORE_LOCAL) {
-      childLocals.put(frame.program.variableNames().get(Math.toIntExact(binding.operand().orElseThrow())), taskId);
+      childLocals.put(frame.program.variableSpellings().get(Math.toIntExact(binding.operand().orElseThrow())), taskId);
     }
     forkRequest = Optional.empty();
     currentFrame().operandStack.push(taskId);
@@ -594,7 +595,7 @@ public final class VmState {
     frame.temporary = snapshot.temporary();
     Map<String, MooValue> normalized = normalizedLocals(snapshot.locals());
     for (int slot = 0; slot < frame.locals.length; slot++) {
-      frame.locals[slot] = normalized.get(frame.program.variableNames().get(slot));
+      frame.locals[slot] = normalized.getOrDefault(frame.program.variableNames().get(slot), NoneValue.NONE);
     }
     frame.operandStack.addAll(snapshot.operandStack());
     for (VmSnapshot.IndexState index : snapshot.indexCollections()) {
@@ -638,16 +639,17 @@ public final class VmState {
     Map<String, MooValue> constants = new LinkedHashMap<>();
     for (int slot = 0; slot < Frame.CONSTANT_VALUES.length; slot++) {
       MooValue value = Frame.CONSTANT_VALUES[slot];
-      if (value != null) constants.put(program.variableNames().get(slot), value);
+      if (value != NoneValue.NONE) constants.put(program.variableSpellings().get(slot), value);
     }
     return constants;
   }
 
   static final class Frame {
-    private static final @org.jspecify.annotations.Nullable MooValue[] CONSTANT_VALUES = constantValues();
+    private static final MooValue[] CONSTANT_VALUES = constantValues();
 
-    private static @org.jspecify.annotations.Nullable MooValue[] constantValues() {
-      @org.jspecify.annotations.Nullable MooValue[] values = new MooValue[24];
+    private static MooValue[] constantValues() {
+      MooValue[] values = new MooValue[24];
+      java.util.Arrays.fill(values, NoneValue.NONE);
       int[] slots = {0, 1, 2, 3, 4, 16, 17, 18, 19, 20, 21};
       MooValue.Type[] types = {MooValue.Type.INTEGER, MooValue.Type.OBJECT,
           MooValue.Type.STRING, MooValue.Type.LIST, MooValue.Type.ERROR, MooValue.Type.INTEGER,
@@ -664,7 +666,8 @@ public final class VmState {
     final BytecodeProgram program;
     final Deque<MooValue> operandStack = new ArrayDeque<>();
     final Deque<IndexContext> indexCollections = new ArrayDeque<>();
-    final @org.jspecify.annotations.Nullable MooValue[] locals;
+    /** One value per slot of the program; {@link NoneValue#NONE} is an unassigned variable. */
+    final MooValue[] locals;
     final Deque<ActiveHandler> handlers = new ArrayDeque<>();
     final Deque<VmSnapshot.FinallyState> finallyContinuations = new ArrayDeque<>();
     final Map<Integer, LoopCursor> loops = new LinkedHashMap<>();
@@ -697,14 +700,14 @@ public final class VmState {
 
     MooValue localOrDefault(int slot, MooValue fallback) {
       MooValue value = locals[slot];
-      return value == null ? fallback : value;
+      return value == NoneValue.NONE ? fallback : value;
     }
 
     Map<String, MooValue> namedLocals() {
       Map<String, MooValue> named = new LinkedHashMap<>();
       for (int slot = 0; slot < locals.length; slot++) {
         MooValue value = locals[slot];
-        if (value != null) named.put(program.variableNames().get(slot), value);
+        if (value != NoneValue.NONE) named.put(program.variableSpellings().get(slot), value);
       }
       return named;
     }
@@ -763,7 +766,11 @@ public final class VmState {
         boolean threadMode, long player) {
       this.player = player;
       this.program = program;
-      this.locals = java.util.Arrays.copyOf(CONSTANT_VALUES, program.variableNames().size());
+      int slots = program.variableNames().size();
+      this.locals = new MooValue[slots];
+      int constants = Math.min(slots, CONSTANT_VALUES.length);
+      System.arraycopy(CONSTANT_VALUES, 0, this.locals, 0, constants);
+      java.util.Arrays.fill(this.locals, constants, slots, NoneValue.NONE);
       Map<String, MooValue> normalized = normalizedLocals(locals);
       for (int slot = 0; slot < this.locals.length; slot++) {
         String name = program.variableNames().get(slot);

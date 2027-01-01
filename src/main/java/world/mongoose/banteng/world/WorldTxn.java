@@ -1081,7 +1081,8 @@ public final class WorldTxn implements AutoCloseable {
                 verb.preposition(),
                 verb.iobj(),
                 verb.programSource(),
-                verb.program()));
+                verb.program(),
+                verb.languageVersion()));
       }
     }
     return changed ? result : verbs;
@@ -1789,7 +1790,7 @@ public final class WorldTxn implements AutoCloseable {
             verb.dobj(),
             verb.preposition(),
             verb.iobj(),
-            programSource, program));
+            programSource, program, WorldVerb.CURRENT_VERSION));
     replacePropertyHolder(
         identity,
         copyPropertyHolder(holder, holder.name(), holder.owner(), verbs, holder.properties()));
@@ -1809,13 +1810,13 @@ public final class WorldTxn implements AutoCloseable {
     verbs.set(
         verbIndex,
         new WorldVerb(
-            names,
+            StringValue.of(names),
             owner,
             permissions,
             verb.dobj(),
             verb.preposition(),
             verb.iobj(),
-            verb.programSource(), verb.program()));
+            verb.programSource(), verb.program(), verb.languageVersion()));
     replaceObject(
         new WorldObject(
             object.id(),
@@ -1850,7 +1851,7 @@ public final class WorldTxn implements AutoCloseable {
             direct,
             preposition,
             indirect,
-            verb.programSource(), verb.program()));
+            verb.programSource(), verb.program(), verb.languageVersion()));
     replaceObject(
         new WorldObject(
             object.id(),

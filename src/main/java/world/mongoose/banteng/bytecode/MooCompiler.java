@@ -325,7 +325,7 @@ public final class MooCompiler {
     }
     clearLastReads(code);
     return new BytecodeProgram(code, program.forkVectors().stream()
-        .map(fork -> slotProgram(fork, names, spellings)).toList(), program.source(), names);
+        .map(fork -> slotProgram(fork, names, spellings)).toList(), program.source(), names, spellings);
   }
 
   /** Toast's reverse basic-block pass: only definite replacement/end makes a read clearable. */

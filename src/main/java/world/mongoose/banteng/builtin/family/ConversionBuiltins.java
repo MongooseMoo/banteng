@@ -16,6 +16,7 @@ import world.mongoose.banteng.value.MooValue.FloatValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
+import world.mongoose.banteng.value.MooValue.NoneValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
@@ -63,6 +64,8 @@ public final class ConversionBuiltins {
                         case ErrorValue error -> errorDescription(error);
                         case ListValue _ -> "{list}";
                         case MapValue _ -> "[map]";
+                        // Toast list.cc stream_add_tostr panics for this value.
+                        case NoneValue none -> none.toLiteral();
                     });
         }
         return BuiltinResult.value(StringValue.of(text.toString()));
@@ -95,6 +98,9 @@ public final class ConversionBuiltins {
         if (argument instanceof StringValue string) {
             return parseToastFloat(string.text());
         }
+        if (argument instanceof NoneValue) {
+            return BuiltinResult.value(new FloatValue(0.0));
+        }
         return BuiltinResult.error(ErrorValue.E_TYPE);
     }
 
@@ -119,6 +125,9 @@ public final class ConversionBuiltins {
         }
         if (argument instanceof StringValue string) {
             return BuiltinResult.value(new IntegerValue(parseToastNumber(string.text(), 0, true)));
+        }
+        if (argument instanceof NoneValue) {
+            return BuiltinResult.value(new IntegerValue(0));
         }
         return BuiltinResult.error(ErrorValue.E_TYPE);
     }
@@ -148,6 +157,9 @@ public final class ConversionBuiltins {
         }
         if (argument instanceof StringValue string) {
             return BuiltinResult.value(new ObjectValue(parseToastObjectId(string.text())));
+        }
+        if (argument instanceof NoneValue) {
+            return BuiltinResult.value(new ObjectValue(0));
         }
         return BuiltinResult.error(ErrorValue.E_TYPE);
     }

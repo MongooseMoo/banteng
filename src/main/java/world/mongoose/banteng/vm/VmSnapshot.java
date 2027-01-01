@@ -329,6 +329,7 @@ public record VmSnapshot(
     return switch (value) {
       case IntegerValue ignored -> Byte.BYTES + Long.BYTES;
       case BooleanValue ignored -> Byte.BYTES + Byte.BYTES;
+      case MooValue.NoneValue ignored -> Byte.BYTES;
       case FloatValue ignored -> Byte.BYTES + Double.BYTES;
       case StringValue string -> add(Byte.BYTES + Integer.BYTES, string.length());
       case ObjectValue ignored -> Byte.BYTES + Long.BYTES;

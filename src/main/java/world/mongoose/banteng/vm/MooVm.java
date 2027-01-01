@@ -604,8 +604,7 @@ public final class MooVm {
     ListValue arguments = call.arguments();
     MooValue thisValue = frame.locals[6];
     MooValue verbValue = frame.locals[8];
-    if (thisValue == null
-        || (!(thisValue instanceof ObjectValue)
+    if ((!(thisValue instanceof ObjectValue)
             && !(thisValue instanceof AnonymousObjectValue)
             && primitivePrototypeProperty(thisValue).isEmpty())
         || !(verbValue instanceof StringValue verbNameValue)) {

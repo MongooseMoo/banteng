@@ -29,7 +29,8 @@ public sealed interface MooValue
         MooValue.WaifValue,
         MooValue.ErrorValue,
         MooValue.ListValue,
-        MooValue.MapValue {
+        MooValue.MapValue,
+        MooValue.NoneValue {
 
   /** Returns the persisted MOO type tag. */
   Type type();
@@ -79,6 +80,7 @@ public sealed interface MooValue
     STRING(2),
     ERROR(3),
     LIST(4),
+    NONE(6),
     FLOAT(9),
     MAP(10),
     ANONYMOUS(12),
@@ -109,6 +111,7 @@ public sealed interface MooValue
       return switch (this) {
         case ANONYMOUS -> "anonymous object";
         case BOOLEAN -> "bool";
+        case NONE -> "unknown type";
         default -> name().toLowerCase(java.util.Locale.ROOT);
       };
     }
@@ -172,6 +175,34 @@ public sealed interface MooValue
     @Override
     public String toLiteral() {
       return value ? "true" : "false";
+    }
+
+    @Override
+    public String toString() {
+      return toLiteral();
+    }
+  }
+
+  /**
+   * Toast's TYPE_NONE: what {@code ^} and {@code $} yield for an empty map (execute.cc EOP_FIRST,
+   * EOP_LAST), and the content of a local variable that holds no value.
+   */
+  enum NoneValue implements MooValue {
+    NONE;
+
+    @Override
+    public Type type() {
+      return Type.NONE;
+    }
+
+    @Override
+    public boolean isTruthy() {
+      return false;
+    }
+
+    @Override
+    public String toLiteral() {
+      return ">>Unknown value<<";
     }
 
     @Override
@@ -807,7 +838,7 @@ public sealed interface MooValue
       }
 
       private boolean remember(MooValue key) {
-        requireScalarKey(key);
+        requireInsertableKey(key);
         if (key instanceof FloatValue floating && Double.isNaN(floating.value())) {
           return true;
         } else {
@@ -864,14 +895,25 @@ public sealed interface MooValue
 
     }
 
-    /** Creates a map by taking an immutable insertion-preserving snapshot of {@code entries}. */
+    /**
+     * Creates a map by inserting each of {@code entries}, which are then kept in key order. NaN
+     * keys have no order, so a map with one keeps the order given.
+     */
     public MapValue(Map<? extends MooValue, ? extends MooValue> entries) {
       LinkedHashMap<MooValue, MooValue> owned = new LinkedHashMap<>();
       MapNode root = null;
+      boolean ordered = true;
       for (Map.Entry<? extends MooValue, ? extends MooValue> entry : entries.entrySet()) {
-        requireScalarKey(entry.getKey());
-        owned.put(entry.getKey(), entry.getValue());
+        requireInsertableKey(entry.getKey());
+        ordered &= !(entry.getKey() instanceof FloatValue key && Double.isNaN(key.value()));
         root = insertLookupNode(root, entry.getKey(), entry.getValue());
+      }
+      if (ordered) {
+        for (Map.Entry<MooValue, MooValue> entry : orderedEntries(root)) {
+          owned.put(entry.getKey(), entry.getValue());
+        }
+      } else {
+        owned.putAll(entries);
       }
       this.entries = Collections.unmodifiableMap(owned);
       this.lookupRoot = root;
@@ -908,16 +950,20 @@ public sealed interface MooValue
       return new Size(references, bytes);
     }
 
-    /** Returns the immutable insertion-preserving entry snapshot. */
+    /** Returns the immutable entry snapshot in key order. */
     public Map<MooValue, MooValue> entries() {
       return entries;
     }
 
     /** Returns the existing lookup tree's in-order entry traversal, as Toast mapforeach does. */
     public List<Map.Entry<MooValue, MooValue>> orderedEntries() {
+      return List.copyOf(orderedEntries(lookupRoot));
+    }
+
+    private static List<Map.Entry<MooValue, MooValue>> orderedEntries(@Nullable MapNode root) {
       List<Map.Entry<MooValue, MooValue>> ordered = new ArrayList<>();
       List<MapNode> pending = new ArrayList<>();
-      MapNode current = lookupRoot;
+      MapNode current = root;
       while (current != null || !pending.isEmpty()) {
         while (current != null) {
           pending.add(current);
@@ -927,7 +973,7 @@ public sealed interface MooValue
         ordered.add(Map.entry(node.key, node.value));
         current = node.right;
       }
-      return List.copyOf(ordered);
+      return ordered;
     }
 
     /** Returns the number of entries. */
@@ -967,7 +1013,7 @@ public sealed interface MooValue
 
     /** Returns an immutable map with {@code key} bound to {@code value}. */
     public MapValue with(MooValue key, MooValue value) {
-      requireScalarKey(key);
+      requireInsertableKey(key);
       LinkedHashMap<MooValue, MooValue> replacement = new LinkedHashMap<>();
       boolean inserted = false;
       for (Map.Entry<MooValue, MooValue> entry : entries.entrySet()) {
@@ -1031,6 +1077,14 @@ public sealed interface MooValue
     private static void requireScalarKey(MooValue key) {
       if (key instanceof ListValue || key instanceof MapValue) {
         throw new IllegalArgumentException("MOO map keys must be scalar");
+      }
+    }
+
+    /** Toast map.cc mapinsert panics for a none key; it is refused here like a collection. */
+    private static void requireInsertableKey(MooValue key) {
+      requireScalarKey(key);
+      if (key == NoneValue.NONE) {
+        throw new IllegalArgumentException("MOO map keys must have a value");
       }
     }
 
