@@ -735,20 +735,33 @@ public sealed interface MooValue
 
     /** Returns this list followed by every element of {@code other}. */
     public ListValue concatenate(ListValue other) {
-      List<MooValue> concatenated = new ArrayList<>(elements.size() + other.elements.size());
-      concatenated.addAll(elements);
-      concatenated.addAll(other.elements);
-      return new ListValue(concatenated, referenceKinds | other.referenceKinds,
+      MooValue[] concatenated = elements.toArray(new MooValue[elements.size() + other.elements.size()]);
+      System.arraycopy(other.elements.toArray(), 0, concatenated, elements.size(), other.elements.size());
+      return new ListValue(List.of(concatenated), referenceKinds | other.referenceKinds,
           valueBytes + other.valueBytes - 32);
     }
 
     /** Returns this list with {@code value} appended. */
     public ListValue append(MooValue value) {
-      List<MooValue> appended = new ArrayList<>(elements.size() + 1);
-      appended.addAll(elements);
-      appended.add(value);
-      return new ListValue(appended, referenceKinds | value.referenceKinds(),
+      MooValue[] appended = elements.toArray(new MooValue[elements.size() + 1]);
+      appended[elements.size()] = value;
+      return new ListValue(List.of(appended), referenceKinds | value.referenceKinds(),
           valueBytes + value.valueBytesWithoutWaifProperties());
+    }
+
+    /** Returns this list with the element at a zero-based index replaced. */
+    public ListValue with(int index, MooValue value) {
+      MooValue[] replaced = elements.toArray(new MooValue[0]);
+      MooValue previous = replaced[index];
+      replaced[index] = value;
+      List<MooValue> updated = List.of(replaced);
+      // Another element may still hold the kinds of reference the replaced one held.
+      if (previous.referenceKinds() != 0) {
+        return new ListValue(updated);
+      }
+      return new ListValue(updated, referenceKinds | value.referenceKinds(),
+          valueBytes - previous.valueBytesWithoutWaifProperties()
+              + value.valueBytesWithoutWaifProperties());
     }
 
     @Override
@@ -791,8 +804,13 @@ public sealed interface MooValue
 
   /** An immutable MOO map whose entry traversal follows Toast map insertion topology. */
   final class MapValue implements MooValue {
-    private final Map<MooValue, MooValue> entries;
+    // In key order. A map whose keys all have an order makes this from its tree when first asked;
+    // threads that race here make equal immutable maps.
+    private @Nullable Map<MooValue, MooValue> entries;
     private final @Nullable MapNode lookupRoot;
+    private final int size;
+    // Whether every key has an order, which NaN has not.
+    private final boolean ordered;
     private final int referenceKinds;
     private final long valueBytes;
 
@@ -802,12 +820,13 @@ public sealed interface MooValue
           new TreeSet<>((left, right) -> ValueSemantics.STANDARD.compare(left, right, false));
       private final List<Map.Entry<MooValue, MooValue>> floatBindings = new ArrayList<>();
       private @Nullable MapNode root;
+      private boolean hasNan;
 
       /** Inserts a key, returning false for an existing Toast-comparison-equal key. */
       public boolean add(MooValue key, MooValue value) {
         if (!remember(key)) return false;
         if (key instanceof FloatValue) floatBindings.add(Map.entry(key, value));
-        root = insertLookupNode(root, key, value);
+        root = insertLookupNode(root, key, value, false);
         return true;
       }
 
@@ -823,23 +842,19 @@ public sealed interface MooValue
       public Optional<Map.Entry<MooValue, MooValue>> replace(MooValue key, MooValue value) {
         Map.@Nullable Entry<MooValue, MooValue> previous =remember(key) ? null : binding(key);
         if (key instanceof FloatValue) floatBindings.add(Map.entry(key, value));
-        root = insertLookupNode(root, key, value);
+        root = insertLookupNode(root, key, value, false);
         return Optional.ofNullable(previous);
       }
 
       private Map.@Nullable Entry<MooValue, MooValue> binding(MooValue key) {
-        @Nullable MapNode current = root;
-        while (current != null) {
-          int comparison = ValueSemantics.STANDARD.compare(current.key, key, false);
-          if (comparison == 0) return Map.entry(current.key, current.value);
-          current = comparison < 0 ? current.right : current.left;
-        }
-        return null;
+        MapNode node = find(root, key);
+        return node == null ? null : Map.entry(node.key, node.value);
       }
 
       private boolean remember(MooValue key) {
         requireInsertableKey(key);
-        if (key instanceof FloatValue floating && Double.isNaN(floating.value())) {
+        if (isNan(key)) {
+          hasNan = true;
           return true;
         } else {
           return scalarKeys.add(key);
@@ -868,7 +883,7 @@ public sealed interface MooValue
           }
           current = node.right;
         }
-        MapValue result = new MapValue(entries, root);
+        MapValue result = new MapValue(entries, root, !hasNan);
         root = null;
         scalarKeys.clear();
         floatBindings.clear();
@@ -905,8 +920,8 @@ public sealed interface MooValue
       boolean ordered = true;
       for (Map.Entry<? extends MooValue, ? extends MooValue> entry : entries.entrySet()) {
         requireInsertableKey(entry.getKey());
-        ordered &= !(entry.getKey() instanceof FloatValue key && Double.isNaN(key.value()));
-        root = insertLookupNode(root, entry.getKey(), entry.getValue());
+        ordered &= !isNan(entry.getKey());
+        root = insertLookupNode(root, entry.getKey(), entry.getValue(), false);
       }
       if (ordered) {
         for (Map.Entry<MooValue, MooValue> entry : orderedEntries(root)) {
@@ -915,19 +930,31 @@ public sealed interface MooValue
       } else {
         owned.putAll(entries);
       }
-      this.entries = Collections.unmodifiableMap(owned);
-      this.lookupRoot = root;
-      Size size = measure(owned);
-      this.referenceKinds = size.referenceKinds();
-      this.valueBytes = size.bytes();
+      this(owned, root, ordered);
     }
 
-    private MapValue(Map<MooValue, MooValue> entries, @Nullable MapNode lookupRoot) {
+    private MapValue(
+        Map<MooValue, MooValue> entries, @Nullable MapNode lookupRoot, boolean ordered) {
       this.entries = Collections.unmodifiableMap(entries);
       this.lookupRoot = lookupRoot;
-      Size size = measure(entries);
-      this.referenceKinds = size.referenceKinds();
-      this.valueBytes = size.bytes();
+      this.size = entries.size();
+      this.ordered = ordered;
+      Size measured = measure(entries);
+      this.referenceKinds = measured.referenceKinds();
+      this.valueBytes = measured.bytes();
+    }
+
+    /** A map of ordered keys whose size and contents are already measured. */
+    private MapValue(MapNode lookupRoot, int size, int referenceKinds, long valueBytes) {
+      this.lookupRoot = lookupRoot;
+      this.size = size;
+      this.ordered = true;
+      this.referenceKinds = referenceKinds;
+      this.valueBytes = valueBytes;
+    }
+
+    private static boolean isNan(MooValue key) {
+      return key instanceof FloatValue floating && Double.isNaN(floating.value());
     }
 
     private record Size(int referenceKinds, long bytes) {}
@@ -952,7 +979,16 @@ public sealed interface MooValue
 
     /** Returns the immutable entry snapshot in key order. */
     public Map<MooValue, MooValue> entries() {
-      return entries;
+      Map<MooValue, MooValue> made = entries;
+      if (made == null) {
+        LinkedHashMap<MooValue, MooValue> inOrder = new LinkedHashMap<>();
+        for (Map.Entry<MooValue, MooValue> entry : orderedEntries(lookupRoot)) {
+          inOrder.put(entry.getKey(), entry.getValue());
+        }
+        made = Collections.unmodifiableMap(inOrder);
+        entries = made;
+      }
+      return made;
     }
 
     /** Returns the existing lookup tree's in-order entry traversal, as Toast mapforeach does. */
@@ -978,7 +1014,7 @@ public sealed interface MooValue
 
     /** Returns the number of entries. */
     public int size() {
-      return entries.size();
+      return size;
     }
 
     /** Returns the value for an equal scalar key, if present. */
@@ -990,7 +1026,7 @@ public sealed interface MooValue
     public Optional<MooValue> get(MooValue key, boolean caseMatters) {
       requireScalarKey(key);
       if (key instanceof AnonymousObjectValue || key instanceof WaifValue) {
-        for (Map.Entry<MooValue, MooValue> entry : entries.entrySet()) {
+        for (Map.Entry<MooValue, MooValue> entry : entries().entrySet()) {
           if (ValueSemantics.STANDARD.equal(entry.getKey(), key, false)) {
             return Optional.of(entry.getValue());
           }
@@ -1014,9 +1050,12 @@ public sealed interface MooValue
     /** Returns an immutable map with {@code key} bound to {@code value}. */
     public MapValue with(MooValue key, MooValue value) {
       requireInsertableKey(key);
+      if (ordered && !isNan(key)) {
+        return withOrderedKey(key, value);
+      }
       LinkedHashMap<MooValue, MooValue> replacement = new LinkedHashMap<>();
       boolean inserted = false;
-      for (Map.Entry<MooValue, MooValue> entry : entries.entrySet()) {
+      for (Map.Entry<MooValue, MooValue> entry : entries().entrySet()) {
         int comparison = ValueSemantics.STANDARD.compare(entry.getKey(), key, false);
         if (!inserted && comparison >= 0) {
           replacement.put(key, value);
@@ -1029,8 +1068,41 @@ public sealed interface MooValue
       if (!inserted) {
         replacement.put(key, value);
       }
-      MapNode root = insertLookupNode(copyLookupTree(lookupRoot), key, value);
-      return new MapValue(replacement, root);
+      return new MapValue(replacement, insertLookupNode(lookupRoot, key, value, true), false);
+    }
+
+    private MapValue withOrderedKey(MooValue key, MooValue value) {
+      MapNode previous = find(lookupRoot, key);
+      MapNode root = insertLookupNode(lookupRoot, key, value, true);
+      // Another entry may still hold the kinds of reference the replaced one held.
+      if (previous != null
+          && (previous.key.referenceKinds() | previous.value.referenceKinds()) != 0) {
+        LinkedHashMap<MooValue, MooValue> replacement = new LinkedHashMap<>();
+        for (Map.Entry<MooValue, MooValue> entry : orderedEntries(root)) {
+          replacement.put(entry.getKey(), entry.getValue());
+        }
+        return new MapValue(replacement, root, true);
+      }
+      long bytes = valueBytes + key.valueBytesWithoutWaifProperties()
+          + value.valueBytesWithoutWaifProperties();
+      if (previous == null) {
+        bytes += MAP_ENTRY_OVERHEAD_BYTES;
+      } else {
+        bytes -= previous.key.valueBytesWithoutWaifProperties()
+            + previous.value.valueBytesWithoutWaifProperties();
+      }
+      return new MapValue(root, previous == null ? size + 1 : size,
+          referenceKinds | key.referenceKinds() | value.referenceKinds(), bytes);
+    }
+
+    private static @Nullable MapNode find(@Nullable MapNode root, MooValue key) {
+      MapNode current = root;
+      while (current != null) {
+        int comparison = ValueSemantics.STANDARD.compare(current.key, key, false);
+        if (comparison == 0) return current;
+        current = comparison < 0 ? current.right : current.left;
+      }
+      return null;
     }
 
     @Override
@@ -1040,14 +1112,14 @@ public sealed interface MooValue
 
     @Override
     public boolean isTruthy() {
-      return !entries.isEmpty();
+      return size != 0;
     }
 
     @Override
     public String toLiteral() {
       StringBuilder literal = new StringBuilder("[");
       int index = 0;
-      for (Map.Entry<MooValue, MooValue> entry : entries.entrySet()) {
+      for (Map.Entry<MooValue, MooValue> entry : entries().entrySet()) {
         if (index++ != 0) {
           literal.append(", ");
         }
@@ -1061,12 +1133,12 @@ public sealed interface MooValue
 
     @Override
     public boolean equals(Object other) {
-      return this == other || (other instanceof MapValue map && entries.equals(map.entries));
+      return this == other || (other instanceof MapValue map && entries().equals(map.entries()));
     }
 
     @Override
     public int hashCode() {
-      return entries.hashCode();
+      return entries().hashCode();
     }
 
     @Override
@@ -1088,19 +1160,12 @@ public sealed interface MooValue
       }
     }
 
-    private static @Nullable MapNode copyLookupTree(@Nullable MapNode node) {
-      if (node == null) {
-        return null;
-      }
-      MapNode copy = new MapNode(node.key, node.value);
-      copy.red = node.red;
-      copy.left = copyLookupTree(node.left);
-      copy.right = copyLookupTree(node.right);
-      return copy;
-    }
-
+    /**
+     * Toast's map.cc mapinsert. When another map shares the tree, the nodes the insertion changes
+     * are copied first, which are only those beside its path, and the rest stay shared.
+     */
     private static MapNode insertLookupNode(
-        @Nullable MapNode root, MooValue key, MooValue value) {
+        @Nullable MapNode root, MooValue key, MooValue value, boolean shared) {
       if (root == null) {
         MapNode inserted = new MapNode(key, value);
         inserted.red = false;
@@ -1110,9 +1175,9 @@ public sealed interface MooValue
       MapNode head = new MapNode(key, value);
       @Nullable MapNode grandparent = null;
       @Nullable MapNode parent = null;
-      @Nullable MapNode iterator = root;
+      @Nullable MapNode iterator = shared ? new MapNode(root) : root;
       MapNode greatGrandparent = head;
-      head.right = root;
+      head.right = iterator;
       int direction = 0;
       int lastDirection = 0;
 
@@ -1123,6 +1188,10 @@ public sealed interface MooValue
           Objects.requireNonNull(parent).setLink(direction, iterator);
         } else if (isRed(iterator.left) && isRed(iterator.right)) {
           iterator.red = true;
+          if (shared) {
+            iterator.left = new MapNode(Objects.requireNonNull(iterator.left));
+            iterator.right = new MapNode(Objects.requireNonNull(iterator.right));
+          }
           Objects.requireNonNull(iterator.left).red = false;
           Objects.requireNonNull(iterator.right).red = false;
         }
@@ -1156,6 +1225,10 @@ public sealed interface MooValue
         grandparent = parent;
         parent = iterator;
         iterator = iterator.link(direction);
+        if (shared && iterator != null) {
+          iterator = new MapNode(iterator);
+          parent.setLink(direction, iterator);
+        }
       }
 
       root = head.right;
@@ -1193,6 +1266,14 @@ public sealed interface MooValue
       private MapNode(MooValue key, MooValue value) {
         this.key = key;
         this.value = value;
+      }
+
+      private MapNode(MapNode original) {
+        key = original.key;
+        value = original.value;
+        red = original.red;
+        left = original.left;
+        right = original.right;
       }
 
       private @Nullable MapNode link(int direction) {

@@ -10,6 +10,7 @@ Plan: "Bring this up to date with the latest conformance tests, make them all pa
 - [x] Run CI's suite with `--profile toaststunt`: edit `.github/workflows/ci.yml`. Done when the conformance job passes on the PR. | Evidence: the MOO conformance suite job passed on the PR.
 - [x] Run every unit test and check: `./gradlew check`. Done when it succeeds. | Evidence: check, fuzzTest, schedulerStress, jcstress and jmh succeeded on 4 processors, and the PR's static analysis and tests job passed.
 - [x] Push and open the PR: `git push`, `gh pr create`. Done when CI is green and the merge queue has merged it. | Evidence: PR 144 merged through the queue with every check green.
+- [ ] Measure Mongoose with `mbench.py banteng look 20` and fix what is slowest, step by step in `agent-notes/perf-task-slices.md`. Done when that note's PR has merged.
 - [ ] Measure and fix performance on a new branch from master: JFR on the Mongoose database. Done when before and after numbers show the speedup.
 
 ## Goal

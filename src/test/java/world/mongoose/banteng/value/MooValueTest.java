@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Random;
 import java.util.Map;
 import java.util.Set;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
@@ -355,6 +356,67 @@ final class MooValueTest {
     assertEquals(List.copyOf(incremental.entries().entrySet()),
         List.copyOf(built.entries().entrySet()));
     assertEquals(incremental.orderedEntries(), built.orderedEntries());
+  }
+
+  @Test
+  void changedCollectionsMatchRebuiltOnesAndLeaveTheirOriginalsAlone() {
+    Random random = new Random(20270101);
+    List<MooValue> pool = new ArrayList<>(List.of(StringValue.of("a"), StringValue.of("A"),
+        StringValue.of("b"), new FloatValue(0.0), new FloatValue(-0.0), new FloatValue(2.5),
+        BooleanValue.TRUE, new ObjectValue(3), ErrorValue.E_PERM,
+        new AnonymousObjectValue(), new WaifValue(new ObjectValue(0), new ObjectValue(0))));
+    for (int number = 0; number < 40; number++) {
+      pool.add(new IntegerValue(number));
+    }
+    for (int round = 0; round < 60; round++) {
+      MapValue map = new MapValue(Map.of());
+      MapValue.Builder rebuilt = new MapValue.Builder();
+      List<Map.Entry<MooValue, MooValue>> puts = new ArrayList<>();
+      for (int step = 0; step < 80; step++) {
+        MooValue key = pool.get(random.nextInt(pool.size()));
+        MooValue value = pool.get(random.nextInt(pool.size()));
+        MapValue before = map;
+        String literal = before.toLiteral();
+        List<Map.Entry<MooValue, MooValue>> entries = before.orderedEntries();
+        map = before.with(key, value);
+        puts.add(Map.entry(key, value));
+        assertEquals(literal, before.toLiteral());
+        assertEquals(entries, before.orderedEntries());
+      }
+      puts.forEach(put -> rebuilt.put(put.getKey(), put.getValue()));
+      MapValue expected = rebuilt.build();
+      assertEquals(expected.orderedEntries(), map.orderedEntries());
+      assertEquals(
+          List.copyOf(expected.entries().entrySet()), List.copyOf(map.entries().entrySet()));
+      assertEquals(expected.size(), map.size());
+      assertEquals(
+          expected.valueBytesWithoutWaifProperties(), map.valueBytesWithoutWaifProperties());
+      assertEquals(expected.containsWaifReferences(), map.containsWaifReferences());
+      assertEquals(
+          expected.containsCollectibleReferences(), map.containsCollectibleReferences());
+      for (MooValue key : pool) {
+        assertEquals(expected.get(key), map.get(key));
+        assertEquals(expected.get(key, true), map.get(key, true));
+      }
+
+      ListValue list = new ListValue(pool);
+      List<MooValue> model = new ArrayList<>(pool);
+      for (int step = 0; step < 80; step++) {
+        int index = random.nextInt(model.size());
+        MooValue value = pool.get(random.nextInt(pool.size()));
+        ListValue before = list;
+        list = before.with(index, value);
+        assertEquals(model, before.elements());
+        model.set(index, value);
+      }
+      ListValue copied = new ListValue(model);
+      assertEquals(copied, list);
+      assertEquals(
+          copied.valueBytesWithoutWaifProperties(), list.valueBytesWithoutWaifProperties());
+      assertEquals(copied.containsWaifReferences(), list.containsWaifReferences());
+      assertEquals(
+          copied.containsCollectibleReferences(), list.containsCollectibleReferences());
+    }
   }
 
   @Test

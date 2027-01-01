@@ -25,6 +25,16 @@ public record ValueSemantics(boolean promoteNumbers) {
   // Toast listequal (list.cc:359) and mapequal (map.cc:766) test collection identity first.
   @SuppressWarnings("ReferenceEquality")
   public boolean equal(MooValue left, MooValue right, boolean caseMatters) {
+    // The commonest kinds first: the test below asks each value for its type.
+    if (left instanceof IntegerValue a && right instanceof IntegerValue b) {
+      return a.value() == b.value();
+    }
+    if (left instanceof ObjectValue a && right instanceof ObjectValue b) {
+      return a.value() == b.value();
+    }
+    if (left instanceof StringValue a && right instanceof StringValue b) {
+      return a.length() == b.length() && compareStrings(a, b, caseMatters) == 0;
+    }
     if (left.type() != right.type()) {
       if (left instanceof BooleanValue bool && right instanceof IntegerValue integer) {
         return integer.value() == (bool.value() ? 1 : 0);
