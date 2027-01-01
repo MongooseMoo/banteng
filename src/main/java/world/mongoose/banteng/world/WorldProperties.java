@@ -7,6 +7,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.RandomAccess;
 import org.jspecify.annotations.Nullable;
+import world.mongoose.banteng.value.MooValue;
+import world.mongoose.banteng.value.MooValue.ListValue;
+import world.mongoose.banteng.value.MooValue.StringValue;
 
 /** Immutable property slots and their collectible-bearing subset. */
 final class WorldProperties extends AbstractList<WorldProperty> implements RandomAccess {
@@ -14,6 +17,7 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
   private final List<WorldProperty> collectibleProperties;
   private final int definitionCount;
   private volatile @Nullable Map<String, WorldProperty> propertiesByName;
+  private volatile @Nullable ListValue definedNames;
   // The distinct slot owners, computed when a recycle first asks.
   private volatile long @Nullable [] owners;
 
@@ -58,6 +62,20 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
     }
     unclearedBytesWithoutWaifs = bytes;
     return bytes;
+  }
+
+  /** The names of the slots the holder defines, as properties() returns them. */
+  ListValue definedNames() {
+    ListValue names = definedNames;
+    if (names == null) {
+      List<MooValue> defined = new ArrayList<>();
+      for (WorldProperty property : properties) {
+        if (property.defined()) defined.add(StringValue.of(property.name()));
+      }
+      names = new ListValue(defined);
+      definedNames = names;
+    }
+    return names;
   }
 
   /** The number of the holder's own definitions, which come before its inherited slots. */

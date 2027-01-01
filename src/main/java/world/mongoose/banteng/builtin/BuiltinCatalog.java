@@ -164,7 +164,8 @@ public final class BuiltinCatalog {
 
   /** Finds one canonical builtin contract case-insensitively. */
   public Optional<BuiltinSpec> spec(String name) {
-    return Optional.ofNullable(specs.get(name.toLowerCase(Locale.ROOT)));
+    BuiltinSpec spec = specs.get(name);
+    return Optional.ofNullable(spec != null ? spec : specs.get(name.toLowerCase(Locale.ROOT)));
   }
 
   /** Validates and invokes one exact manifest entry. */

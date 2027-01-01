@@ -26,7 +26,7 @@ public record WorldObject(
     parents = List.copyOf(parents);
     contents = List.copyOf(contents);
     children = List.copyOf(children);
-    verbs = List.copyOf(verbs);
+    verbs = WorldVerbs.copyOf(verbs);
     properties = WorldProperties.copyOf(properties);
   }
 

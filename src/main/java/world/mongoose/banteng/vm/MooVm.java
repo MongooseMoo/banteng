@@ -179,6 +179,7 @@ public final class MooVm {
     state.ensureRoot(program);
     while (state.outcome() == VmState.Outcome.RUNNING) {
       Frame frame = state.currentFrame();
+      FastOps.run(frame, state.budget(), valueSemantics);
       if (frame.instructionPointer >= frame.program.instructions().size()) {
         LoopOps.routeReturn(state, new IntegerValue(0), world);
         continue;
@@ -241,13 +242,13 @@ public final class MooVm {
         frame.instructionPointer++;
       }
       case DUP -> {
-        frame.operandStack.push(frame.operandStack.getFirst());
+        frame.operandStack.push(frame.operandStack.top());
         frame.instructionPointer++;
       }
       case DUP_PAIR -> {
-        MooValue first = frame.operandStack.removeFirst();
-        MooValue second = frame.operandStack.getFirst();
-        frame.operandStack.addFirst(first);
+        MooValue first = frame.operandStack.pop();
+        MooValue second = frame.operandStack.top();
+        frame.operandStack.push(first);
         frame.operandStack.push(second);
         frame.operandStack.push(first);
         frame.instructionPointer++;
@@ -260,7 +261,7 @@ public final class MooVm {
       case SET_PROPERTY -> PropertyOps.setProperty(frame, state, world);
       case ENTER_INDEX -> {
         frame.indexCollections.push(new VmState.IndexContext(
-            frame.operandStack.getFirst(), Optional.empty(), frame.operandStack.size()));
+            frame.operandStack.top(), Optional.empty(), frame.operandStack.size()));
         frame.instructionPointer++;
       }
       case INDEX -> IndexOps.index(frame, state, world, Math.toIntExact(instruction.operand().orElse(0)));
@@ -271,7 +272,7 @@ public final class MooVm {
           instruction.opcode() == BytecodeProgram.Opcode.SET_PARENT_INDEX);
       case SET_RANGE -> IndexOps.setRange(frame, state, world);
       case PUT_TEMP -> {
-        frame.temporary = Optional.of(frame.operandStack.getFirst());
+        frame.temporary = Optional.of(frame.operandStack.top());
         frame.instructionPointer++;
       }
       case PUSH_TEMP -> {
@@ -380,7 +381,7 @@ public final class MooVm {
       case ITERATE -> LoopOps.iterate(instruction, frame, state, world);
       case ITERATE_RANGE -> LoopOps.iterateRange(instruction, frame, state, world);
       case LEAVE_LOOP -> {
-        frame.loops.remove(Math.toIntExact(instruction.operand().orElseThrow()));
+        frame.endLoop(Math.toIntExact(instruction.operand().orElseThrow()));
         frame.instructionPointer++;
       }
       case SCATTER -> LoopOps.scatter(instruction, frame, state, world);

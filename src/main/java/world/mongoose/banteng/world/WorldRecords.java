@@ -21,11 +21,14 @@ import world.mongoose.banteng.value.MooValue;
 
 /** Owned immutable ordered records, shared by world revisions and their snapshots. */
 final class WorldRecords<K, V> extends AbstractMap<K, V> {
-  private static final int MAX_REPLACEMENTS = 128;
+  /** Past this many replaced records the base is copied, so that reads seldom need two lookups. */
+  private static final int MAX_REPLACEMENTS = 4096;
+  /** Past this many new and removed keys it is copied too: each change copies their lists. */
+  private static final int MAX_KEY_CHANGES = 128;
   private final Map<K, V> records;
   // Replacements of base records and records new to this revision; ADDED lists the new keys in
   // insertion order, iterated after the base, as a LinkedHashMap orders a newly put key.
-  private final Map<K, V> replacements;
+  private final SharingMap<K, V> replacements;
   private final List<K> added;
   // Base keys this revision removed; they are skipped by every read and iteration.
   private final Set<K> removed;
@@ -60,7 +63,7 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
   record Change(Object key, @Nullable Object before, @Nullable Object after) {}
 
   private WorldRecords(
-      Map<K, V> owned, Map<K, V> replacements, List<K> added, Set<K> removed,
+      Map<K, V> owned, SharingMap<K, V> replacements, List<K> added, Set<K> removed,
       long greatestObjectId, @Nullable List<MooValue> collectibleRoots,
       GraphVersion collectibleGraph) {
     records = Collections.unmodifiableMap(owned);
@@ -80,11 +83,21 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
       if (key instanceof Long id) greatest = Math.max(greatest, id);
     }
     return new WorldRecords<>(
-        copy, Map.of(), List.of(), Set.of(), greatest, null, new GraphVersion(null, List.of()));
+        copy, SharingMap.empty(), List.of(), Set.of(), greatest, null, new GraphVersion(null, List.of()));
   }
 
   static <K, V> WorldRecords<K, V> with(Map<K, V> records, K key, V value) {
-    return updated(records, Set.of(key), Map.of(key, value));
+    WorldRecords<K, V> original = copyOf(records);
+    V before = original.get(key);
+    // Replacing a record leaves the keys and their order alone.
+    if (before != null && original.replacements.size() < MAX_REPLACEMENTS) {
+      return original.revised(
+          original.records, original.replacements.with(key, value), original.added, original.removed,
+          original.greatestObjectId,
+          changesGraph(key, before, value)
+              ? List.of(new Change(key, before, value)) : List.of());
+    }
+    return updated(original, Set.of(key), Map.of(key, value));
   }
 
   static long greatestObjectId(Map<Long, WorldObject> records) {
@@ -121,7 +134,7 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
     WorldRecords<K, V> original = copyOf(records);
     if (changed.isEmpty()) return original;
     if (changed.size() <= MAX_REPLACEMENTS) {
-      Map<K, V> overlay = new HashMap<>(original.replacements);
+      SharingMap<K, V> overlay = original.replacements;
       List<K> added = new ArrayList<>(original.added);
       Set<K> removed = new HashSet<>(original.removed);
       long greatest = original.greatestObjectId;
@@ -137,7 +150,7 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
             overlaid = false;
             break;
           }
-          overlay.remove(key);
+          overlay = overlay.without(key);
           if (!added.remove(key)) removed.add(key);
         } else {
           if (before == null) {
@@ -149,11 +162,12 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
             added.add(key);
             if (key instanceof Long id) greatest = Math.max(greatest, id);
           }
-          overlay.put(key, value);
+          overlay = overlay.with(key, value);
         }
         if (changesGraph(key, before, value)) edgeChanges.add(new Change(key, before, value));
       }
-      if (overlaid && overlay.size() + removed.size() <= MAX_REPLACEMENTS) {
+      if (overlaid && overlay.size() <= MAX_REPLACEMENTS
+          && added.size() + removed.size() <= MAX_KEY_CHANGES) {
         return original.revised(original.records, overlay, List.copyOf(added),
             Set.copyOf(removed), greatest, edgeChanges);
       }
@@ -182,10 +196,10 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
         if (key instanceof Long id) greatest = Math.max(greatest, id);
       }
     }
-    return original.revised(copy, Map.of(), List.of(), Set.of(), greatest, edgeChanges);
+    return original.revised(copy, SharingMap.empty(), List.of(), Set.of(), greatest, edgeChanges);
   }
 
-  private WorldRecords<K, V> revised(Map<K, V> base, Map<K, V> overlay, List<K> addedKeys,
+  private WorldRecords<K, V> revised(Map<K, V> base, SharingMap<K, V> overlay, List<K> addedKeys,
       Set<K> removedKeys, long greatest, List<Change> edgeChanges) {
     if (!edgeChanges.isEmpty()) {
       return new WorldRecords<>(base, overlay, addedKeys, removedKeys, greatest, null,
@@ -289,7 +303,7 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
 
   @Override
   public Set<Entry<K, V>> entrySet() {
-    if (replacements.isEmpty() && removed.isEmpty()) return records.entrySet();
+    if (replacements.size() == 0 && removed.isEmpty()) return records.entrySet();
     return Collections.unmodifiableSet(new AbstractSet<>() {
       @Override
       public Iterator<Entry<K, V>> iterator() {
@@ -336,7 +350,7 @@ final class WorldRecords<K, V> extends AbstractMap<K, V> {
 
   @Override
   public @Nullable V get(@Nullable Object key) {
-    V replacement = replacements.isEmpty() ? null : replacements.get(key);
+    V replacement = replacements.get(key);
     if (replacement != null) return replacement;
     return !removed.isEmpty() && removed.contains(key) ? null : records.get(key);
   }

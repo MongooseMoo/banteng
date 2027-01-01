@@ -246,6 +246,7 @@ public record BytecodeProgram(
 
     private final Opcode opcode;
     private final OptionalLong operand;
+    private final int intOperand;
     private final Optional<String> text;
     private final Optional<HandlerSpec> handler;
     private final int sourceLine;
@@ -263,6 +264,11 @@ public record BytecodeProgram(
 
     public OptionalLong operand() {
       return operand;
+    }
+
+    /** The operand when it is a slot or a position, else -1. */
+    public int intOperand() {
+      return intOperand;
     }
 
     public Optional<String> text() {
@@ -435,6 +441,8 @@ public record BytecodeProgram(
       }
       this.opcode = opcode;
       this.operand = operand;
+      intOperand = operand.isPresent() && operand.orElseThrow() >= 0
+          && operand.orElseThrow() <= Integer.MAX_VALUE ? (int) operand.orElseThrow() : -1;
       this.text = text;
       this.handler = handler;
       this.sourceLine = sourceLine;

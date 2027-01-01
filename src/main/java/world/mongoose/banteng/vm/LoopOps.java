@@ -105,7 +105,7 @@ final class LoopOps {
 
   static void iterate(Instruction instruction, Frame frame, VmState state, WorldTxn world) {
     int instructionIndex = frame.instructionPointer;
-    LoopCursor cursor = frame.loops.get(instructionIndex);
+    LoopCursor cursor = frame.loopAt(instructionIndex);
     if (cursor == null) {
       MooValue iterable = frame.operandStack.pop();
       if (iterable instanceof ListValue list) {
@@ -132,7 +132,7 @@ final class LoopOps {
             MooValue.Type.STRING, MooValue.Type.LIST, MooValue.Type.MAP);
         return;
       }
-      frame.loops.put(instructionIndex, cursor);
+      frame.startLoop(instructionIndex, cursor);
     }
     if (!(cursor instanceof CollectionCursor collection)) {
       throw new IllegalStateException("collection instruction restored with a range cursor");
@@ -143,7 +143,7 @@ final class LoopOps {
     }
     Optional<CollectionElement> next = nextCollectionElement(collection);
     if (next.isEmpty()) {
-      frame.loops.remove(instructionIndex);
+      frame.endLoop(instructionIndex);
       frame.instructionPointer = target(instruction);
       return;
     }
@@ -189,7 +189,7 @@ final class LoopOps {
   static void iterateRange(
       Instruction instruction, Frame frame, VmState state, WorldTxn world) {
     int instructionIndex = frame.instructionPointer;
-    LoopCursor cursor = frame.loops.get(instructionIndex);
+    LoopCursor cursor = frame.loopAt(instructionIndex);
     if (cursor == null) {
       MooValue endValue = frame.operandStack.pop();
       MooValue startValue = frame.operandStack.pop();
@@ -211,7 +211,7 @@ final class LoopOps {
             MooValue.Type.INTEGER, MooValue.Type.OBJECT);
         return;
       }
-      frame.loops.put(instructionIndex, cursor);
+      frame.startLoop(instructionIndex, cursor);
     }
     if (!(cursor instanceof RangeCursor range)) {
       throw new IllegalStateException("range instruction restored with a collection cursor");
@@ -219,7 +219,7 @@ final class LoopOps {
     long next = scalar(range.next);
     long end = scalar(range.end);
     if (next > end) {
-      frame.loops.remove(instructionIndex);
+      frame.endLoop(instructionIndex);
       frame.instructionPointer = target(instruction);
       return;
     }
@@ -251,7 +251,7 @@ final class LoopOps {
 
   static void scatter(Instruction instruction, Frame frame, VmState state, WorldTxn world) {
     int done = Math.toIntExact(instruction.operand().orElseThrow());
-    MooValue source = frame.operandStack.getFirst();
+    MooValue source = frame.operandStack.top();
     if (!(source instanceof ListValue list)) {
       frame.operandStack.pop();
       ErrorOps.typeMismatch(state, source.type(), world, MooValue.Type.LIST);

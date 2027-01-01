@@ -425,9 +425,11 @@ public final class WorldTxn implements AutoCloseable {
       if (holder == null) {
         continue;
       }
-      for (WorldVerb verb : holder.verbs()) {
-        if (matchesVerbName(verb, requestedName) && accepts.test(verb)) {
-          return Optional.of(new LocatedVerb(identity, verb));
+      WorldVerbs verbs = WorldVerbs.copyOf(holder.verbs());
+      for (int index = verbs.find(requestedName, 0); index >= 0;
+          index = verbs.find(requestedName, index + 1)) {
+        if (accepts.test(verbs.get(index))) {
+          return Optional.of(new LocatedVerb(identity, verbs.get(index)));
         }
       }
       prependParents(pending, holder.parents());
@@ -441,57 +443,16 @@ public final class WorldTxn implements AutoCloseable {
   @SuppressWarnings("ReferenceEquality") // the descriptor's own names value matches by identity
   public static int definedVerbIndex(List<WorldVerb> verbs, StringValue descriptor) {
     String requestedName = descriptor.text().toLowerCase(Locale.ROOT);
-    for (int index = 0; index < verbs.size(); index++) {
-      WorldVerb verb = verbs.get(index);
-      if (verb.namesValue() == descriptor || matchesVerbName(verb, requestedName)) {
+    int found = WorldVerbs.copyOf(verbs).find(requestedName, 0);
+    if (requestedName.indexOf(' ') < 0 && requestedName.indexOf('*') < 0) {
+      return found;
+    }
+    for (int index = 0; index < (found < 0 ? verbs.size() : found); index++) {
+      if (verbs.get(index).namesValue() == descriptor) {
         return index;
       }
     }
-    return -1;
-  }
-
-  /**
-   * Toast utils.cc verbcasecmp, in place over the verb's names: every '*' in a name is an
-   * abbreviation point (the name matches once the word ends after one), and a '*' ending a
-   * name accepts any suffix.
-   */
-  private static boolean matchesVerbName(WorldVerb verb, String word) {
-    StringValue names = verb.namesValue();
-    int length = names.length();
-    int words = word.length();
-    int v = 0;
-    while (v < length) {
-      int w = 0;
-      boolean starSeen = false;
-      boolean starAtEnd = false;
-      while (true) {
-        while (v < length && names.byteAt(v) == '*') {
-          v++;
-          starSeen = true;
-          starAtEnd = v >= length || names.byteAt(v) == ' ';
-        }
-        if (v >= length
-            || names.byteAt(v) == ' '
-            || w >= words
-            || lowerLatin1(names.byteAt(v)) != word.charAt(w)) {
-          break;
-        }
-        w++;
-        v++;
-      }
-      boolean nameEnded = v >= length || names.byteAt(v) == ' ';
-      if (w >= words ? starSeen || nameEnded : starAtEnd) {
-        return true;
-      }
-      while (v < length && names.byteAt(v) != ' ') v++;
-      while (v < length && names.byteAt(v) == ' ') v++;
-    }
-    return false;
-  }
-
-  /** The Locale.ROOT lowercase of one Latin-1 character, as String.toLowerCase gives it. */
-  private static char lowerLatin1(int code) {
-    return code < 0x80 ? (char) ValueSemantics.foldAscii(code) : Character.toLowerCase((char) code);
+    return found;
   }
 
   /** Returns one immutable snapshot of the shared callable-verb cache counters. */
@@ -579,9 +540,10 @@ public final class WorldTxn implements AutoCloseable {
       if (holder == null) {
         continue;
       }
-      for (int index = 0; index < holder.verbs().size(); index++) {
-        WorldVerb verb = holder.verbs().get(index);
-        if (matchesVerbName(verb, requestedName) && verb.perms().executable()) {
+      WorldVerbs verbs = WorldVerbs.copyOf(holder.verbs());
+      for (int index = verbs.find(requestedName, 0); index >= 0;
+          index = verbs.find(requestedName, index + 1)) {
+        if (verbs.get(index).perms().executable()) {
           return new VerbCache.Resolution(candidate, index, permanent, anonymous);
         }
       }
@@ -644,7 +606,22 @@ public final class WorldTxn implements AutoCloseable {
 
   private Optional<WorldProperty> propertyFor(Object identity, String propertyName) {
     Objects.requireNonNull(propertyName, "propertyName");
-    return propertyFor(identity, propertyName, new HashSet<>());
+    Object current = identity;
+    // Up a line of single parents no ancestor can come twice.
+    while (true) {
+      PropertyHolder holder = propertyHolder(current).orElse(null);
+      if (holder == null) {
+        return Optional.empty();
+      }
+      Optional<WorldProperty> local = localProperty(holder, propertyName);
+      if (local.isPresent() || holder.parents().isEmpty()) {
+        return local;
+      }
+      if (holder.parents().size() > 1) {
+        return propertyFor(current, propertyName, new HashSet<>());
+      }
+      current = holder.parents().getFirst();
+    }
   }
 
   /** Depth-first over parents, expanding each ancestor once as Toast's lookups do. */

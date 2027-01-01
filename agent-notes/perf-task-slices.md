@@ -79,6 +79,23 @@ Basic operations, in nanoseconds per pass:
 - Some tasks of `#0:server_started` and `#9655:wake` run for 3 seconds on Banteng, the whole limit.
 - Two reads of the thread CPU time made up most of the 3 microseconds of every builtin call.
 
+- The long waits of the first two minutes are turns of `#0:server_started`, which pauses by ticks, not
+  by time. Each turn is a fixed amount of work, so only a faster interpreter shortens it. Measured
+  from 120 s after start on the first part, the worst look was 0.48 s and the median 0.07 s.
+- The scheduler lets results out one at a time, in order, so a finished early run of `look` still
+  waits for the turn in progress. ToastStunt makes it wait too.
+- An ahead-of-time cache (`-XX:AOTCacheOutput`, trained on one Mongoose run) took 2.4 s off the load
+  and 3.9 s off the greeting in one run.
+
+## Second part, on `perf/property-writes`
+
+- A stack frame keeps what `callers()` shows for it, an object indexes its verbs' names when it has
+  six or more, and `properties()` keeps its list. These took a third of some long turns.
+- Changed records are kept in `SharingMap`, which copies one path per change, instead of a hash
+  table copied whole. The world's whole table is copied every 4096 changed objects, not every 128.
+- Property write 764 ns (was 1131). Load 13.1 s and 13.5 s (was 15.1 s and 14.9 s), greeting 15.8 s
+  and 16.1 s, look median 0.06 s and 0.08 s, worst 2.9 s both times.
+
 ## Next step
 
 Property writes, at twelve times ToastStunt. Then the tasks that still run for 3 seconds, startup,

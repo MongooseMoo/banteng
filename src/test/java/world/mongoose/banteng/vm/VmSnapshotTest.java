@@ -677,7 +677,7 @@ final class VmSnapshotTest {
     new PureVmFixture().execute(program, restored);
 
     assertEquals(new IntegerValue(42), restored.returnValue().orElseThrow());
-    assertEquals(List.of(new IntegerValue(1)), List.copyOf(restored.currentFrame().operandStack));
+    assertEquals(List.of(new IntegerValue(1)), restored.currentFrame().operandStack.topDown());
     assertTrue(restored.currentFrame().loops.isEmpty());
   }
 
