@@ -615,7 +615,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       connection.suffix.ifPresent(output::add);
       return RuntimeStep.returned(output);
     }
-    return dispatchCommand(context, connectionId, connection, player, line, output);
+    return dispatchCommand(context, connectionId, connection, player, line, output,
+        completedDoCommand.map(VmState::taskLocal));
   }
 
   @Nullable RuntimeStep executeProgrammingOrOutputControl(AttemptContext context,
@@ -741,13 +742,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   }
 
   RuntimeStep dispatchCommand(AttemptContext context,
-      long connectionId, ConnectionState connection, long player, String line, List<String> output) {
+      long connectionId, ConnectionState connection, long player, String line, List<String> output,
+      Optional<MooValue> taskLocal) {
     CommandParser.ParsedCommand parsed = CommandParser.parse(line);
     List<String> words = parsed.words();
     if (!words.isEmpty()) {
       long room = context.world.object(player).orElseThrow().location();
-      Optional<ResolvedVerb> playerCommandVerb = context.world.resolveVerb(player, words.getFirst(), false);
-      Optional<ResolvedVerb> roomCommandVerb = context.world.resolveVerb(room, words.getFirst(), false);
       long huhReceiver = room;
       MooValue serverOptions = context.world.readObjectProperty(0, "server_options").orElse(null);
       if (serverOptions instanceof ObjectValue options
@@ -770,40 +770,14 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         long indirectObject = CommandParser.matchObject(player, indirectObjectString, context.world);
         ResolvedVerb selectedVerb = null;
         long thisObject = -1;
-        if (playerCommandVerb.isPresent()) {
-          ResolvedVerb candidate = playerCommandVerb.orElseThrow();
-          if (commandArgumentsMatch(candidate, player, directObject, preposition, indirectObject)) {
-            selectedVerb = candidate;
-            thisObject = player;
-          }
-        }
-        if (selectedVerb == null && roomCommandVerb.isPresent()) {
-          ResolvedVerb candidate = roomCommandVerb.orElseThrow();
-          if (commandArgumentsMatch(candidate, room, directObject, preposition, indirectObject)) {
-            selectedVerb = candidate;
-            thisObject = room;
-          }
-        }
-        if (selectedVerb == null && directObject >= 0) {
-          Optional<ResolvedVerb> directCommandVerb =
-              context.world.resolveVerb(directObject, words.getFirst(), false);
-          if (directCommandVerb.isPresent()) {
-            ResolvedVerb candidate = directCommandVerb.orElseThrow();
-            if (commandArgumentsMatch(candidate, directObject, directObject, preposition, indirectObject)) {
-              selectedVerb = candidate;
-              thisObject = directObject;
-            }
-          }
-        }
-        if (selectedVerb == null && indirectObject >= 0) {
-          Optional<ResolvedVerb> indirectCommandVerb =
-              context.world.resolveVerb(indirectObject, words.getFirst(), false);
-          if (indirectCommandVerb.isPresent()) {
-            ResolvedVerb candidate = indirectCommandVerb.orElseThrow();
-            if (commandArgumentsMatch(candidate, indirectObject, directObject, preposition, indirectObject)) {
-              selectedVerb = candidate;
-              thisObject = indirectObject;
-            }
+        // tasks.cc do_command_task: the player, its location, the direct and the indirect object.
+        for (long receiver : new long[] {player, room, directObject, indirectObject}) {
+          selectedVerb = context.world.resolveCommandVerb(receiver, words.getFirst(), verb ->
+              commandArgumentsMatch(verb, receiver, directObject, preposition, indirectObject))
+              .orElse(null);
+          if (selectedVerb != null) {
+            thisObject = receiver;
+            break;
           }
         }
         if (selectedVerb == null) {
@@ -830,7 +804,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
                 output,
                 0,
                 0,
-                false));
+                false),
+            taskLocal);
       }
     }
     connection.suffix.ifPresent(output::add);
@@ -838,12 +813,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   }
 
   static boolean commandArgumentsMatch(
-      ResolvedVerb candidate, long receiver, long directObject, int preposition, long indirectObject) {
+      WorldVerb verb, long receiver, long directObject, int preposition, long indirectObject) {
     ArgSpec direct = directObject == receiver ? ArgSpec.THIS : directObject == -1 ? ArgSpec.NONE : ArgSpec.ANY;
     ArgSpec indirect = indirectObject == receiver ? ArgSpec.THIS : indirectObject == -1 ? ArgSpec.NONE : ArgSpec.ANY;
-    return (candidate.verb().dobj() == ArgSpec.ANY || candidate.verb().dobj() == direct)
-        && (candidate.verb().preposition() == -2 || candidate.verb().preposition() == preposition)
-        && (candidate.verb().iobj() == ArgSpec.ANY || candidate.verb().iobj() == indirect);
+    return (verb.dobj() == ArgSpec.ANY || verb.dobj() == direct)
+        && (verb.preposition() == -2 || verb.preposition() == preposition)
+        && (verb.iobj() == ArgSpec.ANY || verb.iobj() == indirect);
   }
 
   RuntimeStep continueLineAfterDoCommand(AttemptContext context,
@@ -1026,6 +1001,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
 
   RuntimeStep startStored(AttemptContext context,
       ResolvedVerb resolution, RootVerbCall call, RuntimeContinuation continuation) {
+    return startStored(context, resolution, call, continuation, Optional.empty());
+  }
+
+  /** Starts a verb in a new task, or in one whose task_local() value is already set. */
+  private RuntimeStep startStored(AttemptContext context, ResolvedVerb resolution,
+      RootVerbCall call, RuntimeContinuation continuation, Optional<MooValue> taskLocal) {
     MooValue serverOptions = context.world.readObjectProperty(0, "server_options").orElse(null);
     long foregroundTicks = DEFAULT_FOREGROUND_TICKS;
     long foregroundSeconds = DEFAULT_FOREGROUND_SECONDS;
@@ -1046,6 +1027,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     }
     VmState root = new VmState(new TaskOrigin(Map.of(), resolution.verb().owner(), resolution.location(),
         call.verb(), resolution.verb().names(), resolution.verb().perms().debug()), new TaskBudget(foregroundTicks, foregroundSeconds, maxStackDepth));
+    taskLocal.ifPresent(root::setTaskLocal);
     if (!MooVm.callVerb(root, call.receiver(), resolution, call.arguments(), call.verb(),
         MooVm.VerbCallKind.ROOT, Optional.empty(), Optional.empty(), Optional.of(call), context.world)) {
       throw new IllegalStateException("root verb exceeds empty task stack");

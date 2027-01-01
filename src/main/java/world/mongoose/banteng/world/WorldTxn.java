@@ -18,6 +18,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.Predicate;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import world.mongoose.banteng.bytecode.MooCompiler;
@@ -292,9 +293,21 @@ public final class WorldTxn implements AutoCloseable {
           resolution.location() instanceof Long object
               ? new ObjectValue(object) : (AnonymousObjectValue) Objects.requireNonNull(resolution.location())));
     }
-    return locatedVerb(receiver, name).map(located -> new ResolvedVerb(located.verb(),
-        located.location() instanceof Long object
-            ? new ObjectValue(object) : (AnonymousObjectValue) located.location()));
+    return locatedVerb(receiver, name, verb -> true).map(WorldTxn::resolved);
+  }
+
+  /**
+   * Toast db_verbs.cc db_find_command_verb: the first verb, in lookup order, whose name matches
+   * and whose argument specifiers {@code accepts} the command.
+   */
+  public Optional<ResolvedVerb> resolveCommandVerb(
+      long receiver, String name, Predicate<WorldVerb> accepts) {
+    return locatedVerb(receiver, name, accepts).map(WorldTxn::resolved);
+  }
+
+  private static ResolvedVerb resolved(LocatedVerb located) {
+    return new ResolvedVerb(located.verb(), located.location() instanceof Long object
+        ? new ObjectValue(object) : (AnonymousObjectValue) located.location());
   }
 
   /** Returns the defining object selected by ordered verb lookup. */
@@ -351,7 +364,7 @@ public final class WorldTxn implements AutoCloseable {
     if (requireExecutable) {
       return resolvedCallableVerb(history.findCallableVerb(this, receiver, verbName));
     }
-    return locatedVerb(receiver, verbName).map(LocatedVerb::verb);
+    return locatedVerb(receiver, verbName, verb -> true).map(LocatedVerb::verb);
   }
 
   private Optional<Object> verbLocationFor(
@@ -362,10 +375,11 @@ public final class WorldTxn implements AutoCloseable {
       replayVerbReads(resolution);
       return Optional.ofNullable(resolution.location());
     }
-    return locatedVerb(receiver, verbName).map(LocatedVerb::location);
+    return locatedVerb(receiver, verbName, verb -> true).map(LocatedVerb::location);
   }
 
-  private Optional<LocatedVerb> locatedVerb(Object receiver, String verbName) {
+  private Optional<LocatedVerb> locatedVerb(
+      Object receiver, String verbName, Predicate<WorldVerb> accepts) {
     String requestedName = verbName.toLowerCase(Locale.ROOT);
     Deque<Object> pending = new ArrayDeque<>();
     Set<Object> visited = new LinkedHashSet<>();
@@ -380,7 +394,7 @@ public final class WorldTxn implements AutoCloseable {
         continue;
       }
       for (WorldVerb verb : holder.verbs()) {
-        if (matchesVerbName(verb, requestedName)) {
+        if (matchesVerbName(verb, requestedName) && accepts.test(verb)) {
           return Optional.of(new LocatedVerb(identity, verb));
         }
       }

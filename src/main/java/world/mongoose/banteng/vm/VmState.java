@@ -126,11 +126,13 @@ public final class VmState {
     return frame == null ? origin.programmer() : frame.programmer;
   }
 
-  MooValue taskLocal() {
+  /** Returns the value set_task_local() stored for this task. */
+  public MooValue taskLocal() {
     return taskLocal;
   }
 
-  void setTaskLocal(MooValue value) {
+  /** Replaces the value task_local() returns. */
+  public void setTaskLocal(MooValue value) {
     taskLocal = value;
   }
 
