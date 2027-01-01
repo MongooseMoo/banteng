@@ -1,10 +1,12 @@
 package world.mongoose.banteng.runtime;
 
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -110,6 +112,18 @@ public final class SchedulerTestHarness implements AutoCloseable {
   void connectWizard(long connectionId) {
     runtime.openConnection(connectionId, 0, true, new MapValue(Map.of()));
     runtime.executeLine(connectionId, "connect Wizard");
+  }
+
+  /**
+   * Waits for the scheduler to be between turns with no ticket outstanding. A reply arrives just
+   * before the turn that made it ends.
+   */
+  static void awaitIdle(PublicationScheduler scheduler) {
+    assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+      while (scheduler.nextTicket() != scheduler.nextPublicationTicket()) {
+        Thread.onSpinWait();
+      }
+    });
   }
 
   CompletableFuture<List<String>> lineAsync(long connectionId, String source) {

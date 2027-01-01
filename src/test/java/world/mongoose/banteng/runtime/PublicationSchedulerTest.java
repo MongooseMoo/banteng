@@ -686,6 +686,7 @@ final class PublicationSchedulerTest {
       assertEquals(first + 1, second);
       assertEquals(second + 1, third);
       assertEquals(third + 1, after);
+      SchedulerTestHarness.awaitIdle(harness.scheduler);
       assertEquals(after, harness.scheduler.nextPublicationTicket());
     }
   }
@@ -1159,7 +1160,7 @@ final class PublicationSchedulerTest {
             scenario.initialCompletionTickets);
         assertTrue(scenario.laterTicket > scenario.earlierTicket);
         assertEquals(2, harness.counter());
-        assertEquals(harness.scheduler.nextTicket(), harness.scheduler.nextPublicationTicket());
+        SchedulerTestHarness.awaitIdle(harness.scheduler);
       }
     }
   }

@@ -3,7 +3,6 @@ package world.mongoose.banteng.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -32,13 +31,8 @@ final class ConcurrentSchedulerStressTest {
       // Drain polls admitted before login publication before capturing the idle ticket counts.
       assertTrue(harness.runtime.executeLine(connectionId, "; return 0;").contains("{1, 0}"));
       long generation = connectionGeneration(harness, connectionId);
+      SchedulerTestHarness.awaitIdle(harness.scheduler);
       long ticket = harness.scheduler.nextTicket();
-      // The reply arrives just before the scheduler ends the turn that made it.
-      assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
-        while (harness.scheduler.nextPublicationTicket() != ticket) {
-          Thread.onSpinWait();
-        }
-      });
       assertInstanceOf(MooRuntime.LoginTimeoutResult.Done.class,
           harness.scheduler.submitLoginTimeout(MooRuntime.RuntimeRequest.timeout(connectionId, generation)));
       assertInstanceOf(MooRuntime.LoginTimeoutResult.Done.class,
@@ -148,7 +142,7 @@ final class ConcurrentSchedulerStressTest {
           attemptsByTicket.values().stream().allMatch(attempts -> attempts <= taskCount + 1L),
           attemptsByTicket.toString());
       assertEquals(0, harness.readySize());
-      assertEquals(harness.scheduler.nextTicket(), harness.scheduler.nextPublicationTicket());
+      SchedulerTestHarness.awaitIdle(harness.scheduler);
     }
   }
 
