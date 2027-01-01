@@ -2,6 +2,7 @@ package world.mongoose.banteng.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -83,7 +84,12 @@ final class MooServerTest {
       writeLine(output, "; return dump_database();");
       assertEquals(
           List.of(CONNECTION_PREFIX, "{1, 0}", CONNECTION_SUFFIX), readLines(input, 3));
-      // The reply to dump_database() may come before the file is written, as from Toast.
+      // The reply to dump_database() comes before the file is written, as from Toast.
+      assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+        while (!Files.exists(checkpoint)) {
+          Thread.sleep(10);
+        }
+      });
       writeLine(output, "; return db_disk_size();");
       List<String> size = readLines(input, 3);
       assertEquals(
