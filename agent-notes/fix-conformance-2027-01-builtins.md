@@ -6,8 +6,8 @@ Plan: agent-notes/fix-conformance-2027-01-builtins.md
 - [x] Fix command verb selection and the command's task_local. `try.sh banteng-conf-builtins 2 _tests/server/selected_verb_metadata.yaml _tests/server/command_verb_task.yaml` Done when: both files pass.
 - [x] Fix finally suspension, WAIF recycle of held WAIFs and lost WAIF updates. `try.sh banteng-conf-builtins 2 _tests/builtins/runtime_compatibility.yaml _tests/builtins/waif_recycle_discarded.yaml _tests/language/waif_fields_changed_by_other_tasks.yaml _tests/builtins/suspended_payload_lifetime.yaml` Done when: all pass except a test whose fix needs one of the four files this branch may not edit.
 - [x] Add JUnit tests for each changed behaviour. `./gradlew test --tests '<Class>'` Done when: every touched test class passes.
-- [ ] Check for new failures. `try.sh banteng-conf-builtins 3 _tests/builtins _tests/generated_builtins _tests/command` and the waif, recycle and command server files. Done when: no failure that is absent from base-fails.txt.
-- [ ] Complete this note and commit. `git status --short` Done when: the worktree is clean.
+- [x] Check for new failures. `try.sh banteng-conf-builtins 3 _tests/builtins _tests/generated_builtins _tests/command` and the waif, recycle and command server files. Done when: no failure that is absent from base-fails.txt.
+- [x] Complete this note and commit. `git status --short` Done when: the worktree is clean.
 
 ## Goal
 
@@ -15,7 +15,9 @@ Make Banteng match ToastStunt in the ten conformance files named for this branch
 
 ## State
 
-See the plan. Runs are made with try.sh in the Linux copy.
+Nine of the ten files pass. In suspended_payload_lifetime one test still fails: resume_value_keeps_nested_anonymous_and_waif_references_live. Its cause is in PublicationScheduler, which this branch may not edit. `resumeTask` (PublicationScheduler.java:326-371) moves the resumed value into `checkpointingWork` and a ready `Entry`, but `taskRoots` (PublicationScheduler.java:821) collects only `taskRegistry.snapshotsExcluding` (TaskRegistry.java:265), so a publication between the resume and the wake finds the anonymous object unreachable and finalizes it. The wake results held in `checkpointingWork`, `timedWork` and `ready` must be finalization roots too.
+
+The run of _tests/builtins, generated_builtins, command, language, fork, objects, features, vm and nine server files has no failure that is absent from base-fails.txt or from a run of the unchanged build. base-fails.txt does not cover _tests/vm.
 
 ## Decisions and why
 
@@ -36,6 +38,8 @@ See the plan. Runs are made with try.sh in the Linux copy.
 - glibc's getaddrinfo keeps the low 16 bits of a port above 65535; Banteng answers E_INVARG instead.
 - Freeing a WAIF without a `:recycle` also freed every WAIF it referred to, even ones still in use elsewhere.
 
+- A `break` or `continue` inside a try never runs the finally: MooCompiler compiles it to a plain jump and nothing creates a `VmSnapshot.Exit`. The unchanged build fails 113 tests of vm/leaving_blocks.yaml, most of them for this, and 38 of vm/callback_endings.yaml. Neither file was assigned to this branch.
+
 ## Next step
 
-Work the first open plan step.
+Make the resumed value a finalization root in PublicationScheduler, then run suspended_payload_lifetime.yaml.
