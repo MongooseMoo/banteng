@@ -51,14 +51,14 @@ public final class SqliteBuiltins {
     BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
     registrar.builtin("sqlite_open", List.of(new CallShape(List.of(STRING), List.of(INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> open(call.arguments()));
     registrar.builtin("sqlite_close", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> close(call.arguments()));
-    registrar.builtin("sqlite_handles", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> handles());
-    registrar.builtin("sqlite_info", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> info(call.arguments()));
+    registrar.builtin("sqlite_handles", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> handles());
+    registrar.builtin("sqlite_info", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> info(call.arguments()));
     registrar.builtin("sqlite_query", List.of(new CallShape(List.of(INTEGER, STRING), List.of(ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> query(call.arguments(), call.threadMode()));
     registrar.builtin("sqlite_execute", List.of(new CallShape(
     List.of(INTEGER, STRING, Set.of(ArgType.LIST)),
     List.of(),
     Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> execute(call.arguments(), call.threadMode()));
-    registrar.builtin("sqlite_last_insert_row_id", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> lastInsertRowId(call.arguments()));
+    registrar.builtin("sqlite_last_insert_row_id", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> lastInsertRowId(call.arguments()));
     registrar.builtin("sqlite_limit", List.of(new CallShape(List.of(INTEGER, ANY, INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> limit(call.arguments()));
     registrar.builtin("sqlite_interrupt", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> interrupt(call.arguments()));
   }
@@ -69,6 +69,8 @@ public final class SqliteBuiltins {
   private static final int SANITIZE_STRINGS = 8;
   private static final Map<String, Integer> LIMIT_CATEGORIES = limitCategories();
   private static final Pattern DECIMAL_INTEGER = Pattern.compile("[+-]?[0-9]+");
+  /** The spellings strtod reads as a NaN. */
+  private static final Pattern NOT_A_NUMBER = Pattern.compile("[+-]?nan(\\([a-z0-9_]*\\))?");
   private static final Pattern DECIMAL_REAL = Pattern.compile(
       "[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:e[+-]?[0-9]+)?");
   private static final Pattern HEX_REAL = Pattern.compile(
@@ -453,6 +455,9 @@ public final class SqliteBuiltins {
     }
     if (number.equals("-inf") || number.equals("-infinity")) {
       return new FloatValue(Double.NEGATIVE_INFINITY);
+    }
+    if (NOT_A_NUMBER.matcher(number).matches()) {
+      return new FloatValue(Double.NaN);
     }
     if (DECIMAL_REAL.matcher(number).matches()) {
       return new FloatValue(Double.parseDouble(number));

@@ -76,8 +76,8 @@ public final class ConnectionBuiltins {
                                         .map(ObjectValue::new)
                                         .map(MooValue.class::cast)
                                         .toList())));
-        registrar.builtin("idle_seconds", List.of(new CallShape(List.of(OBJECT), List.of(), Optional.empty()))).implementation(call -> call.hosts().idleSeconds().invoke(call));
-        registrar.builtin("connected_seconds", List.of(new CallShape(List.of(OBJECT), List.of(), Optional.empty()))).implementation(call -> call.hosts().connectedSeconds().invoke(call));
+        registrar.builtin("idle_seconds", List.of(new CallShape(List.of(OBJECT), List.of(), Optional.empty()))).irrevocable().implementation(call -> call.hosts().idleSeconds().invoke(call));
+        registrar.builtin("connected_seconds", List.of(new CallShape(List.of(OBJECT), List.of(), Optional.empty()))).irrevocable().implementation(call -> call.hosts().connectedSeconds().invoke(call));
         registrar.builtin("buffered_output_length", List.of(new CallShape(List.of(), List.of(OBJECT), Optional.empty()))).implementation(call ->
                 call.arguments().isEmpty()
                         ? BuiltinResult.value(new IntegerValue(outputCapacity.getAsLong()))
@@ -102,7 +102,7 @@ public final class ConnectionBuiltins {
         registrar.builtin("listen", List.of(
                 new CallShape(
                         List.of(OBJECT, ANY), List.of(Set.of(ArgType.MAP)), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> listen(listenerControl, call.arguments(), call.world()));
-        registrar.builtin("listeners", List.of(new CallShape(List.of(), List.of(ANY), Optional.empty()))).implementation(call -> listeners(listenerControl, call.arguments()));
+        registrar.builtin("listeners", List.of(new CallShape(List.of(), List.of(ANY), Optional.empty()))).irrevocable().implementation(call -> listeners(listenerControl, call.arguments()));
         registrar.builtin("unlisten", List.of(new CallShape(List.of(ANY), List.of(ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> unlisten(listenerControl, call.arguments()));
         registrar.builtin("open_network_connection", List.of(
                 new CallShape(

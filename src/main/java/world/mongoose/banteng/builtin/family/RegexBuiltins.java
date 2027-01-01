@@ -34,7 +34,7 @@ public final class RegexBuiltins {
                 new CallShape(
                         List.of(STRING, STRING), List.of(FLAG, FLAG), Optional.empty()))).irrevocable().implementation(pcre::match);
         registrar.builtin("pcre_replace", List.of(new CallShape(List.of(STRING, STRING), List.of(), Optional.empty()))).implementation(call -> pcre.replace(call.arguments()));
-        registrar.builtin("pcre_cache_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> pcre.cacheStats());
+        registrar.builtin("pcre_cache_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> pcre.cacheStats());
     }
 
     private static BuiltinResult toastMatch(ToastRegexService toastRegex, List<MooValue> arguments, boolean reverse) {

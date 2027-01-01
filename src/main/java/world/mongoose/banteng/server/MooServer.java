@@ -151,10 +151,8 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
       connectionOutput.writeLines(initialOutput);
       ByteArrayOutputStream line = new ByteArrayOutputStream();
       boolean afterCarriageReturn = false;
-      boolean afterIac = false;
-      int negotiationCommand = -1;
-      ByteArrayOutputStream subnegotiation = null;
-      boolean afterSubnegotiationIac = false;
+      TelnetState telnet = TelnetState.NORMAL;
+      ByteArrayOutputStream command = new ByteArrayOutputStream();
       byte[] inputBuffer = new byte[1024];
       while (true) {
         int inputCount = input.read(inputBuffer);
@@ -171,85 +169,43 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
                   StringValue.of(inputBuffer, 0, inputCount).encodeBinary().text()));
           continue;
         }
+        // Toast network.cc process_telnet_byte. The commands of one read are one out-of-band line.
+        StringBuilder outOfBand = new StringBuilder();
         for (int inputIndex = 0; inputIndex < inputCount; inputIndex++) {
           int inputByte = Byte.toUnsignedInt(inputBuffer[inputIndex]);
-          if (subnegotiation != null) {
-            if (subnegotiation.size() >= MAX_LINE_BYTES) {
-              logInputLimit(socket, "exceeded MAX_LINE_BYTES in telnet command!", subnegotiation.size());
-              return;
+          if (command.size() >= MAX_LINE_BYTES) {
+            logInputLimit(socket, "exceeded MAX_LINE_BYTES in telnet command!", command.size());
+            return;
+          }
+          if (telnet != TelnetState.NORMAL) {
+            command.write(inputByte);
+            telnet = telnet.after(inputByte);
+            if (telnet == TelnetState.COMPLETE) {
+              outOfBand.append(StringValue.of(command.toByteArray()).encodeBinary().text());
+              telnet = TelnetState.NORMAL;
             }
-            subnegotiation.write(inputByte);
-            if (afterSubnegotiationIac) {
-              afterSubnegotiationIac = false;
-              if (inputByte == 0xF0) {
-                StringBuilder encodedCommand = new StringBuilder();
-                for (byte commandByte : subnegotiation.toByteArray()) {
-                  int unsignedByte = Byte.toUnsignedInt(commandByte);
-                  if (unsignedByte != '~'
-                      && (unsignedByte == ' ' || (unsignedByte >= 33 && unsignedByte <= 126))) {
-                    encodedCommand.append((char) unsignedByte);
-                  } else {
-                    encodedCommand.append("~%02X".formatted(unsignedByte));
-                  }
-                }
-                subnegotiation = null;
-                runtime.get().receiveOutOfBand(connectionId, encodedCommand.toString());
-              }
-            } else if (inputByte == 0xFF) {
-              afterSubnegotiationIac = true;
+          } else if (inputByte == TelnetState.IAC) {
+            telnet = TelnetState.COMMAND;
+            command.reset();
+            command.write(inputByte);
+          } else {
+            if ((inputByte >= ' ' && inputByte < 0x7F) || inputByte == '\t') {
+              line.write(inputByte);
+            } else if ((inputByte == '\b' || inputByte == 0x7F) && line.size() > 0) {
+              byte[] kept = line.toByteArray();
+              line.reset();
+              line.write(kept, 0, kept.length - 1);
+            } else if (inputByte == '\r' || (inputByte == '\n' && !afterCarriageReturn)) {
+              connectionOutput.writeLines(
+                  runtime.get().receiveLine(connectionId, line.toString(StringValue.charset())));
+              line.reset();
             }
-            continue;
-          }
-          if (negotiationCommand >= 0) {
-            int completedCommand = negotiationCommand;
-            negotiationCommand = -1;
-            runtime.get().receiveOutOfBand(
-                connectionId, "~FF~%02X~%02X".formatted(completedCommand, inputByte));
-            continue;
-          }
-          if (afterIac) {
-            afterIac = false;
-            if (inputByte >= 0xFB && inputByte <= 0xFE) {
-              negotiationCommand = inputByte;
-            } else if (inputByte == 0xFA) {
-              subnegotiation = new ByteArrayOutputStream();
-              subnegotiation.write(0xFF);
-              subnegotiation.write(0xFA);
-            } else if (inputByte == 0xF1) {
-              runtime.get().receiveOutOfBand(connectionId, "~FF~F1");
-            }
-            continue;
-          }
-          if (inputByte == 0xFF) {
-            afterIac = true;
-            continue;
-          }
-          if (inputByte == '\r') {
-            connectionOutput.writeLines(
-                runtime.get().receiveLine(connectionId, line.toString(StringValue.charset())));
-            line.reset();
-            afterCarriageReturn = true;
-            continue;
-          }
-          if (inputByte == '\n') {
-            if (afterCarriageReturn) {
-              afterCarriageReturn = false;
-              continue;
-            }
-            connectionOutput.writeLines(
-                runtime.get().receiveLine(connectionId, line.toString(StringValue.charset())));
-            line.reset();
-            continue;
-          }
-          afterCarriageReturn = false;
-          if (inputByte < 0x80) {
-            line.write(inputByte);
+            afterCarriageReturn = inputByte == '\r';
           }
         }
-      }
-      if (line.size() > 0) {
-        connectionOutput.writeLines(
-            runtime.get().receiveLine(connectionId, line.toString(StringValue.charset())));
+        if (!outOfBand.isEmpty()) {
+          runtime.get().receiveOutOfBand(connectionId, outOfBand.toString());
+        }
       }
     } catch (IOException error) {
       if (!closed.get() && !socket.isClosed()) {
@@ -262,6 +218,29 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
       outputs.remove(connectionId);
       binaryConnections.remove(connectionId);
       connections.remove(connectionId, socket);
+    }
+  }
+
+  /** Where a connection's input is within a telnet command. */
+  private enum TelnetState {
+    NORMAL, COMMAND, OPTION, SUBNEGOTIATION, SUBNEGOTIATION_IAC, COMPLETE;
+
+    private static final int IAC = 0xFF;
+    private static final int SUBNEGOTIATION_END = 0xF0;
+    private static final int SUBNEGOTIATION_BEGIN = 0xFA;
+    private static final int WILL = 0xFB;
+    private static final int DONT = 0xFE;
+
+    private TelnetState after(int input) {
+      return switch (this) {
+        case COMMAND -> input == IAC ? NORMAL
+            : input == SUBNEGOTIATION_BEGIN ? SUBNEGOTIATION
+            : input >= WILL && input <= DONT ? OPTION : COMPLETE;
+        case OPTION -> COMPLETE;
+        case SUBNEGOTIATION -> input == IAC ? SUBNEGOTIATION_IAC : SUBNEGOTIATION;
+        case SUBNEGOTIATION_IAC -> input == SUBNEGOTIATION_END ? COMPLETE : SUBNEGOTIATION;
+        case NORMAL, COMPLETE -> throw new IllegalStateException("not in a telnet command");
+      };
     }
   }
 

@@ -22,7 +22,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Queue;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -143,7 +142,7 @@ final class PublicationSchedulerTest {
                 assertInstanceOf(BuiltinResult.Value.class, queuedResult).value());
         ListValue row = assertInstanceOf(ListValue.class, rows.elements().getFirst());
         assertEquals(string("tick pulse"), row.elements().get(6));
-        assertEquals(new IntegerValue(37), row.elements().get(7));
+        assertEquals(new IntegerValue(1), row.elements().get(7));
         MapValue variables = assertInstanceOf(MapValue.class, row.elements().get(10));
         assertEquals(3, variables.size());
         assertEquals(Optional.empty(), variables.get(string("unset")));
@@ -655,17 +654,10 @@ final class PublicationSchedulerTest {
         long first = harness.scheduler.nextTicket();
         harness.scheduler.restoreTasks(timers);
         harness.scheduler.activateRestoredTasks();
-        Queue<?> dueTimers = field(harness.scheduler, "dueTimers", Queue.class);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-        while (true) {
-          synchronized (harness.scheduler) {
-            if (dueTimers.size() == timers.size() - 1) break;
-          }
-          assertTrue(System.nanoTime() < deadline);
-          Thread.onSpinWait();
-        }
         assertEquals(first + 1, harness.scheduler.nextTicket());
-        assertEquals(timers.size(), harness.scheduler.durableTasks().size());
+        // The first timer has its turn. The others wait behind the line, which is another player's.
+        assertEquals(timers.size() - 1, harness.scheduler.durableTasks().size());
         var input = harness.lineAsync("; return #0.scheduler_counter;");
         while (harness.scheduler.nextTicket() != first + 2) {
           assertTrue(System.nanoTime() < deadline);
@@ -711,7 +703,6 @@ final class PublicationSchedulerTest {
       assertEquals(3, executor.getCorePoolSize());
       assertEquals(3, executor.getMaximumPoolSize());
       assertInstanceOf(ArrayBlockingQueue.class, executor.getQueue());
-      assertEquals(12, scheduler.queueCapacity());
       assertEquals(12, executor.getQueue().remainingCapacity());
       assertEquals(
           1,
@@ -724,30 +715,83 @@ final class PublicationSchedulerTest {
   }
 
   @Test
-  void threadPoolReconfiguresTheExistingExecutorAndZeroRejectsHostWork() throws Exception {
+  void threadPoolSizesHostWorkAloneAndZeroRejectsIt() throws Exception {
     try (Harness harness = Harness.open(3, new RecordingListener())) {
       List<String> result =
           harness.line(
               "; thread_pool(\"INIT\", \"MAIN\", 0); "
                   + "try all_members(\"a\", {\"A\"}); "
                   + "except (E_QUOTA) "
-                  + "thread_pool(\"INIT\", \"MAIN\", 2); return 1; "
+                  + "thread_pool(\"INIT\", \"MAIN\", 2); "
+                  + "return all_members(\"a\", {\"b\", \"A\"}); "
                   + "endtry");
-      ThreadPoolExecutor executor =
-          field(harness.scheduler, "executor", ThreadPoolExecutor.class);
 
-      assertTrue(result.contains("{1, 1}"), result.toString());
-      assertEquals(2, harness.scheduler.workers());
-      assertEquals(2, executor.getCorePoolSize());
-      assertEquals(2, executor.getMaximumPoolSize());
+      assertTrue(result.contains("{1, {2}}"), result.toString());
+      assertEquals(3, harness.scheduler.workers());
       assertEquals(
-          executor.getQueue().size() + executor.getQueue().remainingCapacity(),
-          harness.scheduler.queueCapacity());
-      assertEquals(
-          1,
-          List.of(PublicationScheduler.class.getDeclaredFields()).stream()
-              .filter(field -> field.getType() == ThreadPoolExecutor.class)
-              .count());
+          3, field(harness.scheduler, "executor", ThreadPoolExecutor.class).getCorePoolSize());
+    }
+  }
+
+  @Test
+  void blockedHostWorkTakesNoThreadFromTasks() throws Exception {
+    try (Harness harness = Harness.open(1, new RecordingListener())) {
+      HostPool hostPool = field(harness.scheduler, "hostPool", HostPool.class);
+      CountDownLatch release = new CountDownLatch(1);
+      try {
+        for (int index = 0; index < 8; index++) {
+          assertTrue(hostPool.execute(new FutureTask<>(() -> awaitRelease(release), 0)));
+        }
+        assertTrue(harness.lineAsync("; return 7;").get(3, TimeUnit.SECONDS).contains("{1, 7}"));
+      } finally {
+        release.countDown();
+      }
+    }
+  }
+
+  @Test
+  void oneTaskFailingInsideTheServerLeavesTheOthersRunning() throws Exception {
+    RecordingListener listener = new RecordingListener();
+    try (Harness harness = Harness.open(1, listener)) {
+      listener.failsToSetBinary = true;
+      assertThrows(
+          IllegalStateException.class,
+          () -> harness.line("; set_connection_option(player, \"binary\", 1); return 1;"));
+      assertTrue(harness.lineAsync(SECOND_CONNECTION_ID, "; return 7;").get(3, TimeUnit.SECONDS).contains("{1, 7}"));
+    }
+  }
+
+  @Test
+  void hugeDelaysWrapAsToastsClockDoes() throws Exception {
+    try (Harness harness = Harness.open(1, new RecordingListener())) {
+      assertTrue(
+          harness.lineAsync("; suspend(1e300); return 7;").get(3, TimeUnit.SECONDS)
+              .contains("{1, 7}"));
+      assertTrue(
+          harness.lineAsync(
+              "; fork id (9000000000000000000) endfork r = kill_task(id); return r;")
+              .get(3, TimeUnit.SECONDS).contains("{1, 0}"));
+    }
+  }
+
+  @Test
+  void runsATaskThatCannotBeUndoneOnlyOnce() throws Exception {
+    Path eventFile = Files.createTempFile("banteng-once-", ".jfr");
+    try (Harness harness = Harness.open(1, new RecordingListener());
+        Recording events = new Recording()) {
+      events.enable(TaskSegmentEvent.class).withoutThreshold();
+      events.start();
+      assertTrue(harness.line("; time(); random(); return 7;").contains("{1, 7}"));
+      events.stop();
+      events.dump(eventFile);
+      List<Long> tickets =
+          RecordingFile.readAllEvents(eventFile).stream()
+              .filter(event -> event.getEventType().getName().equals("world.mongoose.banteng.TaskSegment"))
+              .map(event -> event.getLong("ticket")).toList();
+      assertFalse(tickets.isEmpty());
+      assertEquals(tickets.stream().distinct().toList(), tickets);
+    } finally {
+      Files.delete(eventFile);
     }
   }
 
@@ -1014,62 +1058,6 @@ final class PublicationSchedulerTest {
       assertEquals(2, harness.counter());
       assertEquals(0, registry.size());
       assertTrue(harness.line("; return 7;").contains("{1, 7}"));
-    }
-  }
-
-  @Test
-  void mapsRejectedHostSubmissionToCatchableQuotaError() throws Exception {
-    try (Harness harness = Harness.open(1, new RecordingListener())) {
-      ThreadPoolExecutor original =
-          field(harness.scheduler, "executor", ThreadPoolExecutor.class);
-      original.shutdown();
-      assertTrue(original.awaitTermination(3, TimeUnit.SECONDS));
-      CountDownLatch release = new CountDownLatch(1);
-      ThreadPoolExecutor executor =
-          new ThreadPoolExecutor(
-              1, 1, 0, TimeUnit.MILLISECONDS,
-              new ArrayBlockingQueue<>(original.getQueue().remainingCapacity()),
-              Thread.ofPlatform().name("moo-vm-rejection-test-", 0).factory(),
-              original.getRejectedExecutionHandler()) {
-            @Override
-            public void execute(Runnable command) {
-              if (command instanceof FutureTask<?>) {
-                // Host work is submitted by the active VM worker. Saturate its queue
-                // here so ingress and irrevocable reruns cannot race the setup.
-                synchronized (harness.scheduler) {
-                  assertEquals(1, getActiveCount());
-                  while (getQueue().remainingCapacity() > 0) {
-                    super.execute(() -> awaitRelease(release));
-                  }
-                  super.execute(command);
-                }
-                return;
-              }
-              super.execute(command);
-            }
-          };
-      Field executorField = PublicationScheduler.class.getDeclaredField("executor");
-      executorField.setAccessible(true);
-      executorField.set(harness.scheduler, executor);
-      CompletableFuture<List<String>> result =
-          harness.lineAsync(
-              "; try return all_members(1, {1}); "
-                  + "except (E_QUOTA) return \"quota\"; endtry");
-
-      try {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-        while (readySize(harness.scheduler) == 0 && System.nanoTime() < deadline) {
-          Thread.onSpinWait();
-        }
-        assertTrue(readySize(harness.scheduler) > 0);
-      } finally {
-        release.countDown();
-      }
-      while (executor.getActiveCount() != 0 || !executor.getQueue().isEmpty()) {
-        Thread.onSpinWait();
-      }
-      harness.line("; return 1;");
-      assertTrue(result.get(3, TimeUnit.SECONDS).contains("{1, \"quota\"}"));
     }
   }
 
@@ -1531,9 +1519,7 @@ final class PublicationSchedulerTest {
   }
 
   private static int readySize(PublicationScheduler scheduler) {
-    synchronized (scheduler) {
-      return field(scheduler, "ready", Queue.class).size();
-    }
+    return SchedulerTestHarness.readySize(scheduler);
   }
 
   private static int retainedRevisionCount(WorldTxn root) {
@@ -1893,6 +1879,7 @@ final class PublicationSchedulerTest {
     private Optional<Path> expectedPanicDump = Optional.empty();
     private boolean panicCalled;
     private boolean panicDumpPresentAtCall;
+    private boolean failsToSetBinary;
 
     @Override
     public int listen(
@@ -1932,7 +1919,11 @@ final class PublicationSchedulerTest {
     public void bootConnection(long connectionId, List<String> output) {}
 
     @Override
-    public void setConnectionBinary(long connectionId, boolean binary) {}
+    public void setConnectionBinary(long connectionId, boolean binary) {
+      if (failsToSetBinary) {
+        throw new IllegalStateException("the host cannot set this connection to binary");
+      }
+    }
 
     @Override
     public long bufferedOutputLength(long connectionId) {

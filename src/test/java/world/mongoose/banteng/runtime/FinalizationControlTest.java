@@ -222,7 +222,7 @@ final class FinalizationControlTest {
   }
 
   @Test
-  void ordinaryZeroDelayWakeWaitsForActiveAnonymousFinalizer() throws Exception {
+  void ordinaryZeroDelayWakeRunsWhileAnAnonymousFinalizerReads() throws Exception {
     WorldTxn world = new LambdaMooV4Reader(new LambdaMooV17Codec()).read(FIXTURE).world();
     try (MooRuntime runtime = connectedRuntime(world)) {
       connect(runtime, SECOND_CONNECTION_ID);
@@ -277,7 +277,7 @@ final class FinalizationControlTest {
       assertContains(
           runtime.executeLine(
               THIRD_CONNECTION_ID,
-              "; return {#"
+              "; suspend(0); suspend(0); return {#"
                   + anonymousClass
                   + ".observer_entered, #"
                   + anonymousClass
@@ -286,7 +286,7 @@ final class FinalizationControlTest {
                   + ".observer_saw_finished, #"
                   + anonymousClass
                   + ".recycle_finished, threads()};"),
-          "{1, {1, 0, -1, 0, {}}}");
+          "{1, {1, 1, 0, 0, {}}}");
       assertFalse(world.snapshot().pendingFinalization().isEmpty());
 
       assertEquals(List.of(), runtime.executeLine(CONNECTION_ID, "release"));
@@ -295,7 +295,7 @@ final class FinalizationControlTest {
               THIRD_CONNECTION_ID,
               "; while (#"
                   + anonymousClass
-                  + ".observer_woke == 0) suspend(0); endwhile "
+                  + ".recycle_finished == 0) suspend(0); endwhile "
                   + "return {#"
                   + anonymousClass
                   + ".recycle_finished, #"
@@ -303,7 +303,7 @@ final class FinalizationControlTest {
                   + ".observer_woke, #"
                   + anonymousClass
                   + ".observer_saw_finished};"),
-          "{1, {1, 1, 1}}");
+          "{1, {1, 1, 0}}");
       assertTrue(world.snapshot().pendingFinalization().isEmpty());
     }
   }

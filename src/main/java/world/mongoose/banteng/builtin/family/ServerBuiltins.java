@@ -61,21 +61,21 @@ public final class ServerBuiltins {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
         registrar.builtin("server_log", List.of(new CallShape(List.of(STRING), List.of(ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> serverLog(call.arguments(), serverLog));
         registrar.builtin("log_cache_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> logCacheStats(call.world(), serverLog));
-        registrar.builtin("verb_cache_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> verbCacheStats(call.world()));
-        registrar.builtin("usage", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> usage());
-        registrar.builtin("memory_usage", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).implementation(call -> memoryUsage());
+        registrar.builtin("verb_cache_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> verbCacheStats(call.world()));
+        registrar.builtin("usage", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> usage());
+        registrar.builtin("memory_usage", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).irrevocable().implementation(call -> memoryUsage());
         registrar.builtin("load_server_options", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> {
             catalog.reloadServerOptions(call.world());
             return BuiltinResult.value(new IntegerValue(0));
         });
         registrar.builtin("run_gc", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> BuiltinResult.value(new IntegerValue(0)));
-        registrar.builtin("gc_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> gcStats());
+        registrar.builtin("gc_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> gcStats());
     }
 
     public static void registerShutdownAndDatabase(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
         registrar.builtin("shutdown", List.of(new CallShape(List.of(), List.of(STRING, ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> shutdown(call.arguments()));
-        registrar.builtin("db_disk_size", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).implementation(call -> call.hosts().dbDiskSize().invoke(call));
+        registrar.builtin("db_disk_size", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).irrevocable().implementation(call -> call.hosts().dbDiskSize().invoke(call));
         registrar.builtin("dump_database", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(ServerBuiltins::dumpDatabase);
     }
 

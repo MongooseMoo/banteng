@@ -217,8 +217,7 @@ final class ConnectionIo {
     source.switched = oldPlayer;
     if (destinationId.isPresent()) {
       long redirectedId = destinationId.orElseThrow();
-      ConnectionState redirected = context.sessions.remove(redirectedId);
-      context.connections.closeConnection(redirectedId);
+      ConnectionState redirected = runtime.removeSession(context, redirectedId);
       source.switched = newPlayer;
       if (!silent && redirected != null && redirected.printMessages) {
         context.effects.add(RuntimeEffect.write(redirectedId,
@@ -387,8 +386,7 @@ final class ConnectionIo {
       if (connection.printMessages) {
         lines.addAll(runtime.serverMessage(context, listenerHandler, "boot_msg", "*** Disconnected ***"));
       }
-      context.sessions.remove(connectionId);
-      context.connections.closeConnection(connectionId);
+      runtime.removeSession(context, connectionId);
       Optional<ResolvedVerb> disconnected = context.world.resolveVerb(listenerHandler, "user_disconnected", true);
       if (disconnected.isPresent()) {
         context.spawnedSteps
@@ -432,8 +430,7 @@ final class ConnectionIo {
       }
 
       ConnectionState connection = entry.getValue();
-      context.sessions.remove(connectionId);
-      context.connections.closeConnection(connectionId);
+      runtime.removeSession(context, connectionId);
       List<String> lines = new ArrayList<>();
       if (connection.printMessages) {
         lines.addAll(

@@ -105,7 +105,8 @@ final class ConcurrentSchedulerStressTest {
       while (harness.readySize() == 0 && System.nanoTime() < saturationDeadline) {
         Thread.onSpinWait();
       }
-      assertEquals(harness.scheduler.queueCapacity(), executor.getQueue().size());
+      // One task has its turn and one runs early; the rest wait in the task queues.
+      assertTrue(executor.getQueue().size() <= 2, executor.getQueue().toString());
       assertTrue(harness.readySize() > 0);
       release.countDown();
 

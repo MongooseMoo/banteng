@@ -338,6 +338,6 @@ final class FinalizationCollectorTest {
 
   private static MooRuntime.AttemptContext context(WorldTxn world) {
     return new MooRuntime.AttemptContext(world, 1, new LinkedHashMap<>(), new ConnectionRegistry(), 0,
-        new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+        true);
   }
 }

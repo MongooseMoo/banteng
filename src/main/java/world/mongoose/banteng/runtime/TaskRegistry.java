@@ -82,7 +82,7 @@ public final class TaskRegistry {
       Start now = now();
       double whole = Math.floor(delaySeconds);
       if (!(whole >= -0x1p63 && whole < 0x1p63)) {
-        return new Start(now.seconds + Long.MIN_VALUE, now.micros);
+        return new Start(now.seconds + Long.MIN_VALUE, 0);
       }
       int micros = now.micros + (int) (1_000_000.0 * (delaySeconds - whole));
       long carry = micros >= 1_000_000 ? 1 : 0;
@@ -468,6 +468,7 @@ public final class TaskRegistry {
     queue.flushCommand = flushCommand;
     queue.lastInputTaskId = taskId;
     byConnection.put(connectionId, queue);
+    ensureUsage(queue);
   }
 
   /** Closes a connection. Its lines stay, and so does its reader, to be told (free_task_queue). */
@@ -943,7 +944,9 @@ public final class TaskRegistry {
       variables = snapshot.initialLocals();
       location = snapshot.initialVerbLocation();
       verb = snapshot.initialFullVerbName();
-      line = task.work.program().instructions().isEmpty() ? 1 : task.work.program().sourceLine(0);
+      // Toast lists a fork from a database at line 1: its program is new (program.cc new_program).
+      line = task.saved.isPresent() || task.work.program().instructions().isEmpty() ? 1
+          : task.work.program().sourceLine(0);
       receiver = variables.getOrDefault("this", location);
       bytes = 0;
     } else {
@@ -1026,8 +1029,7 @@ public final class TaskRegistry {
     info.put(StringValue.of("input_suspended"), MooValue.BooleanValue.of(queue.inputSuspended));
     info.put(StringValue.of("usage"), new IntegerValue(queue.usage));
     info.put(StringValue.of("num_bg_tasks"), new IntegerValue(queue.background));
-    // Toast fills hold_input from usage.
-    info.put(StringValue.of("hold_input"), MooValue.BooleanValue.of(queue.usage != 0));
+    info.put(StringValue.of("hold_input"), MooValue.BooleanValue.of(queue.holdInput));
     info.put(StringValue.of("disable_oob"), MooValue.BooleanValue.of(queue.disableOutOfBand));
     info.put(StringValue.of("reading"), MooValue.BooleanValue.of(queue.reading != null));
     info.put(StringValue.of("parsing"),

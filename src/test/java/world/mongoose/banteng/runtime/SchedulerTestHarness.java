@@ -154,8 +154,14 @@ public final class SchedulerTestHarness implements AutoCloseable {
   }
 
   int readySize() {
+    return readySize(scheduler);
+  }
+
+  /** How many tasks and lines could run now. */
+  static int readySize(PublicationScheduler scheduler) {
     synchronized (scheduler) {
-      return field(scheduler, "ready", Queue.class).size();
+      return field(scheduler, "system", Queue.class).size()
+          + field(scheduler, "taskRegistry", TaskRegistry.class).peek(100).size();
     }
   }
 

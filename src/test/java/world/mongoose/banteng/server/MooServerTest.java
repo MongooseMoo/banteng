@@ -83,11 +83,13 @@ final class MooServerTest {
       writeLine(output, "; return dump_database();");
       assertEquals(
           List.of(CONNECTION_PREFIX, "{1, 0}", CONNECTION_SUFFIX), readLines(input, 3));
+      // The reply to dump_database() may come before the file is written, as from Toast.
       writeLine(output, "; return db_disk_size();");
+      List<String> size = readLines(input, 3);
       assertEquals(
           List.of(
               CONNECTION_PREFIX, "{1, " + Files.size(checkpoint) + "}", CONNECTION_SUFFIX),
-          readLines(input, 3));
+          size);
     } finally {
       first.close();
       firstServing.join(Duration.ofSeconds(5));

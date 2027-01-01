@@ -1601,7 +1601,7 @@ final class BuiltinCatalogTest {
               transaction,
               1);
       assertEquals(
-          new BuiltinResult.ForceInput(-2, "audit-queue-login"), negative);
+          new BuiltinResult.ForceInput(-2, "audit-queue-login", false), negative);
 
       BuiltinResult self =
           invoke(
@@ -1610,7 +1610,7 @@ final class BuiltinCatalogTest {
               List.of(new ObjectValue(2), string("auditq"), new IntegerValue(1)),
               transaction,
               2);
-      assertEquals(new BuiltinResult.ForceInput(2, "auditq"), self);
+      assertEquals(new BuiltinResult.ForceInput(2, "auditq", false), self);
       assertEquals(
           Optional.of(ErrorValue.E_PERM),
           error(invoke(

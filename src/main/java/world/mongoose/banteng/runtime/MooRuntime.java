@@ -391,11 +391,26 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       context.effects.add(RuntimeEffect.startTimeout(connectionId, connection.generation));
       return loginFlow.executeLogin(context, connectionId, "");
     } catch (RuntimeException | Error failure) {
-      context.sessions.remove(connectionId);
-      context.connections.closeConnection(connectionId);
+      removeSession(context, connectionId);
       taskRegistry.disconnect(connectionId, null);
       throw failure;
     }
+  }
+
+  /** The player a connection belongs to, as of the last task that took effect. */
+  synchronized OptionalLong connectionPlayer(long connectionId) {
+    return publishedConnectionRegistry.connectionPlayer(connectionId);
+  }
+
+  /** Ends a connection for this attempt; its queue hears of it when the attempt takes effect. */
+  @Nullable ConnectionState removeSession(AttemptContext context, long connectionId) {
+    ConnectionState state = context.sessions.remove(connectionId);
+    if (state != null) {
+      context.closed.add(new ClosedConnection(connectionId,
+          context.connections.connectionPlayer(connectionId).orElse(connectionId), state));
+    }
+    context.connections.closeConnection(connectionId);
+    return state;
   }
 
   private static String defaultFlushCommand(AttemptContext context) {
@@ -427,8 +442,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   private RuntimeStep closeConnectionNow(AttemptContext context, long connectionId) {
     ConnectionState connection = context.sessions.get(connectionId);
     OptionalLong disconnectedPlayer = context.connections.connectionPlayer(connectionId);
-    context.sessions.remove(connectionId);
-    context.connections.closeConnection(connectionId);
+    removeSession(context, connectionId);
     if (connection != null && disconnectedPlayer.isPresent()) {
       long player = disconnectedPlayer.orElseThrow();
       Optional<ResolvedVerb> disconnected =
@@ -530,12 +544,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     synchronized (this) {
       connection = publishedConnectionRegistry.connectionId(player);
     }
-    Long closing = context.closedPlayers.get(player);
     if (connection.isPresent()) {
       writeConnectionOutput(connection.orElseThrow(), output);
-    } else if (closing != null) {
-      writeConnectionOutput(closing, output);
+      return;
     }
+    context.closed.stream().filter(closed -> closed.player == player).findFirst()
+        .ifPresent(closed -> writeConnectionOutput(closed.connectionId, output));
   }
 
   @Override
@@ -1629,13 +1643,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         }
       }
       nameRewrites.clear();
-      publishedConnections.forEach((id, state) -> {
-        if (!context.sessions.containsKey(id)) {
-          context.closedPlayers.put(
-              publishedConnectionRegistry.connectionPlayer(id).orElse(id), id);
-          taskRegistry.disconnect(id, state);
-        }
-      });
+      context.closed.forEach(
+          closed -> taskRegistry.disconnect(closed.connectionId, closed.state));
       if (context.leftInput != null) {
         taskRegistry.updateClosed(context.leftInput.queue, context.leftInput.connection);
       }
@@ -2269,8 +2278,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     final boolean irrevocableAuthorized;
     /** Connections to close when the task stops. */
     final Set<Long> disconnecting = new LinkedHashSet<>();
-    /** The connection of each player whose connection this attempt closed. */
-    final Map<Long, Long> closedPlayers = new LinkedHashMap<>();
+    /** The connections this attempt closed. */
+    final List<ClosedConnection> closed = new ArrayList<>();
     /** What happens only after the task's output is written and its suspension is queued. */
     final List<RuntimeEffect> deferredEffects = new ArrayList<>();
     @Nullable LeftInput leftInput;
@@ -2290,6 +2299,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       this.irrevocableAuthorized = irrevocableAuthorized;
     }
   }
+
+  record ClosedConnection(long connectionId, long player, ConnectionState state) {}
 
   /** A line left by a closed connection, and what the connection was like. */
   record LeftInput(TaskRegistry.TaskQueue queue, ConnectionState connection) {}

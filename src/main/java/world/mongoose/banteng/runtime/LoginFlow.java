@@ -218,8 +218,7 @@ final class LoginFlow {
           context.effects.add(RuntimeEffect.write(connectionId, newLines));
           context.effects.add(RuntimeEffect.boot(redirectedConnectionId, List.of()));
         }
-        context.sessions.remove(existingConnectionId);
-        context.connections.closeConnection(existingConnectionId);
+        runtime.removeSession(context, existingConnectionId);
 
         if (sameListener) {
           Optional<ResolvedVerb> userReconnected =
@@ -455,8 +454,7 @@ final class LoginFlow {
     if (listenerControl.isPresent()) {
       context.effects.add(RuntimeEffect.boot(connectionId, lines));
     }
-    context.sessions.remove(connectionId);
-    context.connections.closeConnection(connectionId);
+    runtime.removeSession(context, connectionId);
     return RuntimeStep.loginTimeout(new LoginTimeoutResult.TimedOut(lines), List.of());
   }
 

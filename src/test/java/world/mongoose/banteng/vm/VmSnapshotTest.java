@@ -167,7 +167,7 @@ final class VmSnapshotTest {
     state.effects().stageConnectionOptionRequest(
         new ConnectionBuiltins.ConnectionOptionRequest(41, ConnectionBuiltins.ConnectionOption.HOLD_INPUT, new IntegerValue(1)));
     state.effects().stageBootPlayerTarget(43);
-    state.effects().stageForcedInputRequest(new ConnectionBuiltins.ForcedInputRequest(47, "look"));
+    state.effects().stageForcedInputRequest(new ConnectionBuiltins.ForcedInputRequest(47, "look", false));
     state.effects().stageNotificationRequest(new ConnectionBuiltins.NotificationRequest(-7, "abc", true, true));
     AnonymousObjectValue deferred = new AnonymousObjectValue();
     state.effects().deferAnonymousCollection(List.of(deferred));
