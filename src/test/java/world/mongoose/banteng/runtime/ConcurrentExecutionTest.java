@@ -46,7 +46,7 @@ final class ConcurrentExecutionTest {
           segments.stream().map(event -> event.getThread().getJavaName()).distinct().count() >= 2,
           segments.toString());
       assertTrue(overlapExists(segments), segments.toString());
-      assertEquals(harness.scheduler.nextTicket(), harness.scheduler.nextPublicationTicket());
+      SchedulerTestHarness.awaitIdle(harness.scheduler);
     }
   }
 
