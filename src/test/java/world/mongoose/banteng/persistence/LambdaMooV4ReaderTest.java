@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Objects;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import world.mongoose.banteng.bytecode.MooCompiler;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
@@ -128,7 +129,7 @@ final class LambdaMooV4ReaderTest {
                   List.of(),
                   List.of(),
                   List.of(
-                      new WorldVerb(
+                      verbFromV4(
                           "do_login_command",
                           3,
                           new VerbPerms(13),
@@ -136,7 +137,7 @@ final class LambdaMooV4ReaderTest {
                           -1,
                           ArgSpec.THIS,
                           LOGIN_SOURCE),
-                      new WorldVerb(
+                      verbFromV4(
                           "handle_uncaught_error",
                           3,
                           new VerbPerms(12),
@@ -144,7 +145,7 @@ final class LambdaMooV4ReaderTest {
                           -1,
                           ArgSpec.THIS,
                           UNCAUGHT_SOURCE),
-                      new WorldVerb(
+                      verbFromV4(
                           "handle_task_timeout",
                           3,
                           new VerbPerms(12),
@@ -179,7 +180,7 @@ final class LambdaMooV4ReaderTest {
                   1,
                   List.of(3L, 4L),
                   List.of(),
-                  List.of(new WorldVerb(
+                  List.of(verbFromV4(
                       "eval",
                       3,
                       new VerbPerms(8),
@@ -201,7 +202,7 @@ final class LambdaMooV4ReaderTest {
                   1,
                   List.of(),
                   List.of(),
-                  List.of(new WorldVerb(
+                  List.of(verbFromV4(
                       "new",
                       3,
                       new VerbPerms(13),
@@ -327,5 +328,11 @@ final class LambdaMooV4ReaderTest {
         assertThrows(IOException.class, () -> new LambdaMooV4Reader(new LambdaMooV17Codec()).read(database).world());
     String actualMessage = Objects.requireNonNull(error.getMessage());
     assertTrue(actualMessage.contains(message), actualMessage);
+  }
+
+  private static WorldVerb verbFromV4(String names, long owner, VerbPerms perms, ArgSpec direct,
+      int preposition, ArgSpec indirect, String source) {
+    return new WorldVerb(StringValue.of(names), owner, perms, direct, preposition, indirect, source,
+        new MooCompiler().compile(source), 4);
   }
 }

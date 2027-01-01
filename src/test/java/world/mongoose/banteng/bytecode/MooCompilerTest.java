@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.IntStream;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import world.mongoose.banteng.persistence.LambdaMooV17Codec;
 import world.mongoose.banteng.persistence.LambdaMooV4Reader;
@@ -698,5 +700,30 @@ final class MooCompilerTest {
     }
 
     assertEquals(5, compiled);
+  }
+
+  /** The size differences builtins/object_bytes_sizes.yaml expects of set_verb_code. */
+  @Test
+  void programBytesMatchToast() {
+    Map<String, Long> sizes = new LinkedHashMap<>();
+    sizes.put("", 428L);
+    sizes.put("return 97;", 430L);
+    sizes.put("return 98;", 447L);
+    sizes.put("return {-10, -11, -(-5)};", 452L);
+    sizes.put("return {1.5, 1.5, 0.0, -0.0};", 489L);
+    sizes.put("return {1 &. 2, 1 |. 2, 1 ^. 2, 1 << 2, 8 >> 1, ~1, 2 ^ 3};", 463L);
+    sizes.put("fork t (0) fork (1) \"inner\"; endfork endfork", 520L);
+    sizes.forEach((source, bytes) ->
+        assertEquals(bytes, new LayoutCompiler(source, 17).programBytes(), source));
+    // Format version 4 has neither MAP, ANON, WAIF, BOOL, true nor false in its name table.
+    assertEquals(428L - 78, new LayoutCompiler("", 4).programBytes());
+  }
+
+  @Test
+  void decompiledVariablesTakeTheirFirstSpelling() {
+    assertEquals("Foo = 1;\nreturn Foo + INT + true;",
+        new MooCompiler().compile("Foo = 1; return foo + int + TRUE;").source());
+    assertEquals("Foo = 2;",
+        new MooCompiler().compile("Foo = 1; fork (0) FOO = 2; endfork").forkVectors().getFirst().source());
   }
 }
