@@ -7,6 +7,7 @@ import com.google.errorprone.annotations.concurrent.GuardedBy;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,13 +15,12 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
-import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -44,32 +44,34 @@ import world.mongoose.banteng.vm.VmSnapshot;
 import world.mongoose.banteng.vm.VmState;
 import world.mongoose.banteng.world.WorldTxn;
 
-/** The sole deterministic execution, validation, retry, and publication owner. */
+/**
+ * Runs tasks one at a time in the order {@link TaskRegistry} gives, each as one world transaction.
+ *
+ * <p>The task whose turn it is runs directly. Spare threads run the tasks likely to come next
+ * early, without side effects; such a run counts only if, when its turn comes, nothing it read has
+ * changed.
+ */
 public final class PublicationScheduler implements AutoCloseable {
-  private static final long INDEFINITE_SUSPEND_EPOCH_MILLIS =
-      Math.multiplyExact((long) Integer.MAX_VALUE, 1_000L);
   private final WorldTxn committedWorld;
   private final java.util.function.Supplier<? extends SchedulerRuntime> runtime;
   private final TaskRegistry taskRegistry;
-  private volatile int workers;
-  private volatile int backgroundWorkers;
+  private final int workers;
   private final ThreadPoolExecutor executor;
+  /** Runs threaded builtins, so that slow host work never takes a thread from MOO tasks. */
+  private final HostPool hostPool;
+  /** Server work that runs before any queued task, as Toast's main loop does between tasks. */
   @GuardedBy("this")
-  private final ArrayDeque<Entry> ready = new ArrayDeque<>();
+  private final ArrayDeque<Entry> system = new ArrayDeque<>();
+  /** The task whose turn it is. */
   @GuardedBy("this")
-  private final Map<Long, Attempt> completed = new TreeMap<>();
+  private @Nullable Entry turn;
   @GuardedBy("this")
-  private final Map<Long, Ingress> ingress = new TreeMap<>();
-  @GuardedBy("this")
-  private final Map<Long, Long> lastInputTasks = new TreeMap<>();
-  @GuardedBy("this")
-  private final Map<Long, TimedWork> timedWork = new TreeMap<>();
-  @GuardedBy("this")
-  private final ArrayDeque<TimedWork> dueTimers = new ArrayDeque<>();
-  @GuardedBy("this")
-  private final Map<Long, TimedWork> checkpointingWork = new TreeMap<>();
-  @GuardedBy("this")
-  private final Map<Long, SuspendedWork> finalizationBlocked = new LinkedHashMap<>();
+  private final Map<Long, Speculation> speculations = new HashMap<>();
+  /**
+   * Who waits for each task's output. Not guarded by this scheduler: the registry drops lines
+   * while it holds its own lock, which is always taken after this one.
+   */
+  private final Map<Long, Ingress> ingress = new ConcurrentHashMap<>();
   @GuardedBy("this")
   private final Map<MooRuntime.FinalizationControl, Long> activeFinalizations =
       new LinkedHashMap<>();
@@ -78,13 +80,29 @@ public final class PublicationScheduler implements AutoCloseable {
   @GuardedBy("this")
   private long nextTaskId;
   @GuardedBy("this")
-  private long nextPublicationTicket;
-  @GuardedBy("this")
-  private boolean publicationDraining;
-  @GuardedBy("this")
   private boolean restoredTasksActivated;
   @GuardedBy("this")
+  private boolean timerStarted;
+  @GuardedBy("this")
   private boolean closed;
+
+  /** One early run of a task. */
+  private static final class Speculation {
+    private final TaskRegistry.Next next;
+    private final Entry entry;
+    private @Nullable Attempt attempt;
+    /** Its turn came while it was running; its own thread goes on with the turn. */
+    private boolean claimed;
+    /** Its task was killed or changed. */
+    private boolean abandoned;
+
+    private Speculation(TaskRegistry.Next next, Entry entry) {
+      this.next = next;
+      this.entry = entry;
+    }
+  }
+
+  private record Turn(Entry entry, Optional<Attempt> attempt) {}
 
   /** Constructs the scheduler around the app's deferred runtime reference. */
   public PublicationScheduler(
@@ -97,7 +115,7 @@ public final class PublicationScheduler implements AutoCloseable {
       throw new IllegalArgumentException("workers must be positive");
     }
     this.workers = workers;
-    backgroundWorkers = workers;
+    hostPool = new HostPool(workers);
     executor =
         new ThreadPoolExecutor(
             workers,
@@ -109,65 +127,45 @@ public final class PublicationScheduler implements AutoCloseable {
             new ThreadPoolExecutor.AbortPolicy());
   }
 
+  /** Queues the database's tasks, which wait until {@link #activateRestoredTasks}. */
   public void restoreTasks(List<DurableTask> restoredTasks) {
-    List<TimedWork> timers =
-        Objects.requireNonNull(restoredTasks, "restoredTasks").stream()
-            .map(
-                task ->
-                    switch (task) {
-                      case QueuedTask queued -> restoreQueuedTask(queued);
-                      case SuspendedTask suspended -> restoreSuspendedTask(suspended);
-                    })
-            .toList();
-    synchronized (this) {
-      if (!timedWork.isEmpty()) {
-        throw new IllegalStateException("durable tasks have already been restored");
-      }
-      for (TimedWork timer : timers) {
-        registerTimer(timer);
+    if (taskRegistry.size() != 0) {
+      throw new IllegalStateException("durable tasks have already been restored");
+    }
+    if (restoredTasks.isEmpty()) {
+      return;
+    }
+    taskRegistry.hold();
+    for (DurableTask task : restoredTasks) {
+      switch (task) {
+        case QueuedTask queued -> restoreQueuedTask(queued);
+        case SuspendedTask suspended -> restoreSuspendedTask(suspended);
       }
     }
   }
 
-  /** Starts restored timers after the first published slice of {@code server_started}. */
-  void activateRestoredTasks() {
-    List<TimedWork> restored;
-    synchronized (this) {
-      if (closed) {
-        return;
-      }
-      if (restoredTasksActivated) {
-        throw new IllegalStateException("restored tasks have already been activated");
-      }
-      restoredTasksActivated = true;
-      restored = List.copyOf(timedWork.values());
+  /** Starts restored tasks after the first published slice of {@code server_started}. */
+  synchronized void activateRestoredTasks() {
+    if (closed) {
+      return;
     }
-    restored.stream()
-        .filter(timer -> timer.scheduledEpochMilli() != INDEFINITE_SUSPEND_EPOCH_MILLIS)
-        .forEach(this::launchTimer);
+    if (restoredTasksActivated) {
+      throw new IllegalStateException("restored tasks have already been activated");
+    }
+    restoredTasksActivated = true;
+    taskRegistry.release();
+    advance();
   }
 
-  synchronized BuiltinResult threadPool(BuiltinCall call) {
-    int requested =
+  BuiltinResult threadPool(BuiltinCall call) {
+    hostPool.resize(
         call.arguments().size() == 3
             ? Math.toIntExact(((IntegerValue) call.arguments().get(2)).value())
-            : 0;
-    backgroundWorkers = requested;
-    if (requested == 0) {
-      return BuiltinResult.value(new IntegerValue(1));
-    }
-    if (requested > executor.getMaximumPoolSize()) {
-      executor.setMaximumPoolSize(requested);
-      executor.setCorePoolSize(requested);
-    } else {
-      executor.setCorePoolSize(requested);
-      executor.setMaximumPoolSize(requested);
-    }
-    workers = requested;
+            : 0);
     return BuiltinResult.value(new IntegerValue(1));
   }
 
-  private TimedWork restoreQueuedTask(QueuedTask restored) {
+  private void restoreQueuedTask(QueuedTask restored) {
     BytecodeProgram program = DurableTaskCodec.restoreQueuedProgram(restored);
     VmState state =
         new VmState(new TaskOrigin(restored.initialLocals(), restored.programmer(), restored.verbLocation(),
@@ -175,8 +173,8 @@ public final class PublicationScheduler implements AutoCloseable {
     state.ensureRoot(program);
     state.setThreadMode(restored.threadMode());
     VmSnapshot snapshot = state.snapshot();
-    SuspendedWork work =
-        new SuspendedWork(
+    TaskRegistry.Work work =
+        new TaskRegistry.Work(
             restored.taskId(),
             program,
             snapshot,
@@ -184,27 +182,16 @@ public final class PublicationScheduler implements AutoCloseable {
             Optional.empty(),
             Optional.empty(),
             true);
-    taskRegistry.registerFork(
-        restored.taskId(),
-        restored.scheduledEpochSecond(),
-        restored.programmer(),
-        restored.verbLocation(),
-        restored.initialLocals(),
-        restored.fullVerbName(),
-        restored.firstSourceLine(),
-        snapshot);
-    synchronized (this) {
-      nextTaskId = Math.max(nextTaskId, Math.addExact(restored.taskId(), 1));
-    }
-    return new TimedWork(
-        work,
-        restored.scheduledEpochSecond() == Long.MAX_VALUE ? Long.MAX_VALUE
-            : Math.multiplyExact(restored.scheduledEpochSecond(), 1_000L),
-        Optional.empty(),
-        Optional.of(restored));
+    restore(work, restored.scheduledEpochSecond(), Optional.empty(), restored);
   }
 
-  private TimedWork restoreSuspendedTask(SuspendedTask restored) {
+  private synchronized void restore(
+      TaskRegistry.Work work, long startSecond, Optional<BuiltinResult> wake, DurableTask saved) {
+    nextTaskId = Math.max(nextTaskId, Math.addExact(work.taskId(), 1));
+    taskRegistry.restore(work, new TaskRegistry.Start(startSecond, 0), wake, saved);
+  }
+
+  private void restoreSuspendedTask(SuspendedTask restored) {
     if (restored.functionId() != 0) {
       throw new IllegalArgumentException(
           "unsupported v17 function id " + restored.functionId() + " for task " + restored.taskId());
@@ -253,8 +240,8 @@ public final class PublicationScheduler implements AutoCloseable {
             TimeUnit.SECONDS.toNanos(MooRuntime.DEFAULT_BACKGROUND_SECONDS),
             restored.maxStackDepth(), root.player());
     SuspendedActivation current = restored.activations().getLast();
-    SuspendedWork work =
-        new SuspendedWork(
+    TaskRegistry.Work work =
+        new TaskRegistry.Work(
             restored.taskId(),
             snapshot.frames().getFirst().program(),
             snapshot,
@@ -262,124 +249,46 @@ public final class PublicationScheduler implements AutoCloseable {
             Optional.empty(),
             Optional.empty(),
             false);
-    taskRegistry.registerSuspended(
-        restored.taskId(), restored.scheduledEpochSecond(), snapshot);
-    synchronized (this) {
-      nextTaskId = Math.max(nextTaskId, Math.addExact(restored.taskId(), 1));
-    }
     BuiltinResult wake =
         restored.interruptionStatus().isPresent()
             ? BuiltinResult.error(ErrorValue.E_INTRPT)
             : restored.resumeValue() instanceof ErrorValue error
                 ? BuiltinResult.error(error)
                 : BuiltinResult.value(restored.resumeValue());
-    return new TimedWork(
-        work,
-        restored.scheduledEpochSecond() == Long.MAX_VALUE ? Long.MAX_VALUE
-            : Math.multiplyExact(restored.scheduledEpochSecond(), 1_000L),
-        Optional.of(wake),
-        Optional.of(restored));
+    restore(work, restored.scheduledEpochSecond(), Optional.of(wake), restored);
   }
 
-  synchronized List<DurableTask> durableTasks() {
-    return durableTasksExcluding(Long.MIN_VALUE);
+  List<DurableTask> durableTasks() {
+    return taskRegistry.durableTasks();
   }
 
-  synchronized List<DurableTask> durableTasksExcluding(long excludedTaskId) {
-    Map<Long, TimedWork> durable = new TreeMap<>(timedWork);
-    checkpointingWork.forEach(
-        (taskId, work) -> {
-          if (durable.putIfAbsent(taskId, work) != null) {
-            throw new IllegalStateException("task has duplicate durable state " + taskId);
-          }
-        });
-    durable.remove(excludedTaskId);
-    return durable.values().stream().map(PublicationScheduler::durableTask).toList();
-  }
-
-  private static DurableTask durableTask(TimedWork timed) {
-    if (timed.durableTask().isPresent()) {
-      return timed.durableTask().orElseThrow();
-    }
-    SuspendedWork work = timed.work();
-    if (timed.wakeResult().isPresent()) {
-      if (work.continuation().isPresent()) {
-        throw new IllegalStateException(
-            "suspended task " + work.taskId() + " has a non-v17 runtime continuation");
+  /** kill_task(), which also ends whatever was waiting for the killed task. */
+  BuiltinResult killTask(BuiltinCall call) {
+    BuiltinResult result = taskRegistry.killTask(call);
+    if (result instanceof BuiltinResult.Value) {
+      long taskId = ((IntegerValue) call.arguments().getFirst()).value();
+      Ingress input;
+      synchronized (this) {
+        abandonSpeculation(taskId);
+        activeFinalizations.values().remove(taskId);
+        input = ingress.remove(taskId);
       }
-      BuiltinResult wake = timed.wakeResult().orElseThrow();
-      MooValue resumeValue =
-          switch (wake) {
-            case BuiltinResult.Value value -> value.value();
-            case BuiltinResult.ErrorResult error -> error.error();
-            case BuiltinResult.RaisedError raised -> raised.error();
-            default -> throw new IllegalStateException("invalid durable wake result: " + wake);
-          };
-      return DurableTaskCodec.durableSuspension(
-          work.taskId(), timed.scheduledEpochMilli(), work.snapshot(),
-          resumeValue);
-    }
-    return DurableTaskCodec.exportQueuedTask(
-        work.taskId(), timed.scheduledEpochMilli(), work.program(), work.snapshot());
-  }
-
-  BuiltinResult resumeTask(BuiltinCall call) {
-    long taskId = ((IntegerValue) call.arguments().getFirst()).value();
-    if (taskId == call.taskId()) return BuiltinResult.error(ErrorValue.E_INVARG);
-    switch (taskRegistry.taskControlDecision(taskId, call.world(), call.programmer())) {
-      case DENIED -> {
-        return BuiltinResult.error(ErrorValue.E_PERM);
-      }
-      case MISSING -> {
-        return BuiltinResult.error(ErrorValue.E_INVARG);
-      }
-      case ALLOWED -> {
-        // Continue with the scheduler-owned suspended-task lookup.
+      if (input != null) {
+        input.future().completeExceptionally(
+            new CancellationException("task " + taskId + " was killed"));
       }
     }
-    MooValue value =
-        call.arguments().size() == 2 ? call.arguments().get(1) : new IntegerValue(0);
-    BuiltinResult completion = value instanceof ErrorValue error
-        ? BuiltinResult.error(error) : BuiltinResult.value(value);
-    TimedWork resumed;
-    synchronized (this) {
-      resumed = timedWork.get(taskId);
-      if (resumed == null) {
-        resumed = checkpointingWork.get(taskId);
-        if (resumed == null || resumed.wakeResult().isEmpty()) {
-          return BuiltinResult.error(ErrorValue.E_INVARG);
-        }
-        checkpointingWork.put(taskId, new TimedWork(resumed.work(), System.currentTimeMillis(),
-            Optional.of(completion), resumed.durableTask()));
-        return BuiltinResult.value(new IntegerValue(0));
-      }
-      if (resumed == null || resumed.wakeResult().isEmpty()) {
-        return BuiltinResult.error(ErrorValue.E_INVARG);
-      }
-      if (!timedWork.remove(taskId, resumed)) {
-        return BuiltinResult.error(ErrorValue.E_INVARG);
-      }
-      TimedWork readyToResume =
-          new TimedWork(
-              resumed.work(),
-              System.currentTimeMillis(),
-              Optional.of(completion),
-              resumed.durableTask());
-      if (checkpointingWork.putIfAbsent(taskId, readyToResume) != null) {
-        throw new IllegalStateException("task already has checkpointing state " + taskId);
-      }
-      resumed = readyToResume;
-    }
-    enqueueWake(resumed.work(), resumed.wakeResult().orElseThrow());
-    return BuiltinResult.value(new IntegerValue(0));
+    return result;
   }
 
+  /** Runs server work before any queued task and returns its output. */
   List<String> submit(MooRuntime.RuntimeRequest request) {
-    return submit(request, false);
+    return submitPublished(request, false).lines();
   }
 
-  List<String> submit(MooRuntime.RuntimeRequest request, boolean socketInput) {
-    return submitPublished(request, socketInput).lines();
+  /** Like {@link #submit}, but writes the output to the connection and returns at a suspension. */
+  void submitConnection(MooRuntime.RuntimeRequest request) {
+    submitPublished(request, true);
   }
 
   MooRuntime.LoginTimeoutResult submitLoginTimeout(MooRuntime.RuntimeRequest request) {
@@ -401,20 +310,17 @@ public final class PublicationScheduler implements AutoCloseable {
         return new PublishedOutput(List.of(), Optional.of(new MooRuntime.LoginTimeoutResult.Done()));
       }
       long taskId = nextTaskId++;
-      long ticket = nextTicket++;
-      if (request.operation() == MooRuntime.Operation.OPEN) {
-        long player = runtime.get().connectionPlayer(request.connectionId()).orElse(-1);
-        lastInputTasks.put(player >= 0 ? player : request.connectionId(), taskId);
-      } else if (request.operation() == MooRuntime.Operation.LINE) {
-        OptionalLong inputPlayer = runtime.get().inputTaskPlayer(request.connectionId(), request.text());
-        if (inputPlayer.isPresent()) lastInputTasks.put(inputPlayer.orElseThrow(), taskId);
-      }
       ingress.put(taskId, new Ingress(published,
           socketInput ? OptionalLong.of(request.connectionId()) : OptionalLong.empty(),
           request.operation(), List.of(), Optional.empty()));
-      ready.add(Entry.runtime(ticket, taskId, MooRuntime.RuntimeContinuation.ingress(request)));
-      dispatch();
+      system.addLast(Entry.runtime(
+          nextTicket++, taskId, MooRuntime.RuntimeContinuation.ingress(request)));
+      advance();
     }
+    return await(published);
+  }
+
+  private static PublishedOutput await(CompletableFuture<PublishedOutput> published) {
     try {
       return published.join();
     } catch (CompletionException failure) {
@@ -431,92 +337,287 @@ public final class PublicationScheduler implements AutoCloseable {
 
   synchronized void enqueueDetached(MooRuntime.RuntimeRequest request) {
     ensureOpen();
-    long taskId = nextTaskId++;
-    if (request.operation() == MooRuntime.Operation.LINE) {
-      OptionalLong inputPlayer = runtime.get().inputTaskPlayer(request.connectionId(), request.text());
-      if (inputPlayer.isPresent()) lastInputTasks.put(inputPlayer.orElseThrow(), taskId);
-    }
-    ready.add(
-        Entry.runtime(
-            nextTicket++, taskId, MooRuntime.RuntimeContinuation.ingress(request)));
-    dispatch();
+    system.addLast(Entry.runtime(
+        nextTicket++, nextTaskId++, MooRuntime.RuntimeContinuation.ingress(request)));
+    advance();
   }
 
-  synchronized boolean isLastInputTask(long taskId) {
-    return lastInputTasks.containsValue(taskId);
-  }
-
-  synchronized long lastInputTask(long player) {
-    return lastInputTasks.getOrDefault(player, 0L);
-  }
-
-  synchronized void clearLastInputTask(long player, long taskId) {
-    lastInputTasks.remove(player, taskId);
-  }
-
-  synchronized OptionalLong lastInputPlayer(long taskId) {
-    for (Map.Entry<Long, Long> entry : lastInputTasks.entrySet()) {
-      if (entry.getValue() == taskId) {
-        return OptionalLong.of(entry.getKey());
+  /**
+   * Queues a line from a connection and, unless it comes from a socket, waits for its output. The
+   * task's output goes to the socket as it is made, and the reader goes on to the next line.
+   */
+  List<String> submitLine(
+      long connectionId, String line, TaskRegistry.InputKind kind, boolean socketInput) {
+    TaskRegistry.Submitted submitted;
+    CompletableFuture<PublishedOutput> published = new CompletableFuture<>();
+    synchronized (this) {
+      if (closed && socketInput) {
+        return List.of();
+      }
+      ensureOpen();
+      submitted = taskRegistry.submit(connectionId, line, () -> newInput(line, kind, published,
+          socketInput ? OptionalLong.of(connectionId) : OptionalLong.empty()));
+      switch (submitted) {
+        case TaskRegistry.Submitted.Unconnected _ -> {
+          if (socketInput) {
+            return List.of();
+          }
+          throw new IllegalArgumentException("unknown connection #" + connectionId);
+        }
+        case TaskRegistry.Submitted.Flushed flushed -> {
+          return flushed.report();
+        }
+        case TaskRegistry.Submitted.Queued queued -> {
+          if (!queued.runnable()) {
+            published.complete(new PublishedOutput(List.of(), Optional.empty()));
+          }
+          advance();
+        }
       }
     }
-    return OptionalLong.empty();
+    if (socketInput) {
+      if (submitted instanceof TaskRegistry.Submitted.Queued queued) {
+        taskRegistry.awaitInputRoom(queued.queue());
+      }
+      return List.of();
+    }
+    return await(published).lines();
   }
 
-  private synchronized void dispatch() {
+  /** force_input() for a player who need not be connected. */
+  synchronized void forceInput(long player, OptionalLong connectionId, String line, boolean atFront) {
+    taskRegistry.forceInput(player, newInput(line, TaskRegistry.inputKind(line, false),
+        new CompletableFuture<>(), connectionId), atFront);
+  }
+
+  private synchronized TaskRegistry.Input newInput(String line, TaskRegistry.InputKind kind,
+      CompletableFuture<PublishedOutput> published, OptionalLong connectionId) {
+    long taskId = nextTaskId++;
+    ingress.put(taskId, new Ingress(
+        published, connectionId, MooRuntime.Operation.LINE, List.of(), Optional.empty()));
+    return new TaskRegistry.Input(taskId, nextTicket++, line, kind, () -> {
+      ingress.remove(taskId);
+      published.complete(new PublishedOutput(List.of(), Optional.empty()));
+    });
+  }
+
+  /** Takes the task out of a state that has reached a fork, and lets the state go on. */
+  private synchronized TaskRegistry.Forked forkedTask(VmState state) {
+    long taskId = nextTaskId++;
+    VmSnapshot.Fork fork = state.continueAfterFork(new IntegerValue(taskId));
+    VmState child = new VmState(
+        new TaskOrigin(fork.locals(), fork.programmer(), fork.verbLocation(), fork.calledVerb(),
+            fork.fullVerbName(), fork.debug(), fork.player()),
+        new TaskBudget(MooRuntime.DEFAULT_BACKGROUND_TICKS, MooRuntime.DEFAULT_BACKGROUND_SECONDS,
+            state.snapshot().maxStackDepth()));
+    child.ensureRoot(fork.program());
+    return new TaskRegistry.Forked(
+        new TaskRegistry.Work(taskId, fork.program(), child.snapshot(), fork.player(),
+            Optional.empty(), Optional.empty(), true),
+        TaskRegistry.Start.after(fork.delaySeconds()));
+  }
+
+  // ---- Turns ----
+
+  /** Starts the next turn if none is being taken, and gives spare threads something to do. */
+  private synchronized void advance() {
     if (closed) {
       return;
     }
-    admitDueTimers();
-    while (!ready.isEmpty() && hasExecutorCapacity()) {
-      Entry entry = ready.element();
-      if (entry.ticket() != nextPublicationTicket
-          && entry.continuation().flatMap(MooRuntime.RuntimeContinuation::ingress)
-              .map(MooRuntime.RuntimeRequest::operation)
-              .filter(operation -> operation == MooRuntime.Operation.CHECKPOINT_DISCONNECT
-                  || operation == MooRuntime.Operation.STARTUP)
-              .isPresent()) {
+    if (turn == null) {
+      Turn next = nextTurn();
+      if (next != null) {
+        execute(() -> runTurns(next));
+      }
+    }
+    speculate();
+  }
+
+  @GuardedBy("this")
+  private void execute(Runnable work) {
+    try {
+      executor.execute(work);
+    } catch (RejectedExecutionException rejected) {
+      if (!closed) {
+        throw rejected;
+      }
+    }
+  }
+
+  /** Chooses whose turn it is. Returns null if nobody's, or if an early run takes the turn. */
+  @GuardedBy("this")
+  private @Nullable Turn nextTurn() {
+    Entry entry = system.pollFirst();
+    TaskRegistry.Next next = null;
+    if (entry == null) {
+      next = taskRegistry.take().orElse(null);
+      if (next == null) {
+        awaitNextStart();
+        return null;
+      }
+    }
+    Speculation early = next == null ? null : speculations.remove(next.taskId());
+    if (early != null && !early.next.equals(next)) {
+      abandon(early);
+      early = null;
+    }
+    if (early != null) {
+      turn = early.entry;
+      if (early.attempt == null) {
+        early.claimed = true;
+        return null;
+      }
+      return new Turn(early.entry, Optional.of(early.attempt));
+    }
+    turn = entry != null ? entry : entryFor(Objects.requireNonNull(next));
+    return new Turn(turn, Optional.empty());
+  }
+
+  @GuardedBy("this")
+  private Entry entryFor(TaskRegistry.Next next) {
+    return switch (next) {
+      case TaskRegistry.Next.Line line -> Entry.runtime(line.input().ticket(), line.taskId(),
+          MooRuntime.RuntimeContinuation.ingress(MooRuntime.RuntimeRequest.queuedLine(line)));
+      case TaskRegistry.Next.Background background -> {
+        TaskRegistry.Work work = background.task().work();
+        Entry ready = Entry.vm(nextTicket++, work.taskId(), work.program(), work.snapshot(),
+            work.taskPlayer(), work.continuation(), work.finalizationControl(),
+            work.startingBackground(), Optional.empty());
+        yield background.wake().map(ready::withWake).orElse(ready);
+      }
+    };
+  }
+
+  /** Runs one turn after another until there are none, or an early run has the next one. */
+  private void runTurns(Turn first) {
+    Turn current = first;
+    while (current != null) {
+      runTurn(current.entry(), current.attempt().orElse(null));
+      synchronized (this) {
+        taskRegistry.finishTurn();
+        turn = null;
+        if (closed) {
+          return;
+        }
+        current = nextTurn();
+        speculate();
+      }
+    }
+  }
+
+  private void runTurn(Entry entry, @Nullable Attempt early) {
+    try {
+      if (early != null && publish(early)) {
         return;
       }
-      try {
-        executor.execute(() -> executeAttempt(entry));
-      } catch (RejectedExecutionException rejected) {
+      Attempt attempt = executeAttempt(entry.authorizeIrrevocable());
+      if (!publish(attempt)) {
+        throw new IllegalStateException("world or sessions changed during a task's turn");
+      }
+    } catch (Throwable failure) {
+      failTask(entry.taskId(), failure);
+    }
+  }
+
+  /** Runs likely next tasks early, always leaving one thread for the task whose turn it is. */
+  @GuardedBy("this")
+  private void speculate() {
+    int spare = workers - 1;
+    if (turn == null || spare == 0) {
+      return;
+    }
+    long busy = speculations.values().stream().filter(early -> early.attempt == null).count();
+    if (busy >= spare || speculations.size() >= 2 * spare) {
+      return;
+    }
+    for (TaskRegistry.Next next : taskRegistry.peek(spare)) {
+      if (busy >= spare || speculations.containsKey(next.taskId())) {
+        continue;
+      }
+      Speculation early = new Speculation(next, entryFor(next));
+      speculations.put(next.taskId(), early);
+      busy++;
+      execute(() -> runEarly(early));
+    }
+  }
+
+  private void runEarly(Speculation early) {
+    Attempt attempt = executeAttempt(early.entry);
+    synchronized (this) {
+      if (early.abandoned || closed) {
+        attempt.transaction().close();
         return;
       }
-      ready.remove();
+      if (!early.claimed) {
+        early.attempt = attempt;
+        speculate();
+        return;
+      }
+    }
+    runTurns(new Turn(early.entry, Optional.of(attempt)));
+  }
+
+  @GuardedBy("this")
+  private void abandonSpeculation(long taskId) {
+    Speculation early = speculations.remove(taskId);
+    if (early != null) {
+      abandon(early);
     }
   }
 
   @GuardedBy("this")
-  private void admitDueTimers() {
-    // Leave room for ingress while restored timers are already due.
-    while (!dueTimers.isEmpty() && nextTicket - nextPublicationTicket < workers) {
-      TimedWork timed = dueTimers.removeFirst();
-      long taskId = timed.work().taskId();
-      if (!timedWork.remove(taskId, timed) || taskRegistry.discardIfCanceled(taskId)) continue;
-      if (checkpointingWork.putIfAbsent(taskId, timed) != null) {
-        throw new IllegalStateException("task already has checkpointing state " + taskId);
-      }
-      long ticket = nextTicket++;
-      ready.addLast(timed.wakeResult().isPresent()
-          ? timed.work().wake(ticket, timed.wakeResult().orElseThrow())
-          : timed.work().ready(ticket));
+  private void abandon(Speculation early) {
+    early.abandoned = true;
+    if (early.attempt != null) {
+      early.attempt.transaction().close();
     }
   }
 
-  private boolean hasExecutorCapacity() {
-    return executor.getActiveCount() < workers || executor.getQueue().remainingCapacity() > 0;
+  /** Has the timer thread start the next waiting task when it is due. */
+  @GuardedBy("this")
+  private void awaitNextStart() {
+    if (!timerStarted) {
+      timerStarted = true;
+      Thread.ofVirtual().name("moo-timer").start(this::runTimer);
+    }
+    notifyAll();
+  }
+
+  private synchronized void runTimer() {
+    while (!closed) {
+      long milliseconds = 0;
+      if (turn == null) {
+        TaskRegistry.Start next = taskRegistry.nextStart().orElse(null);
+        if (next != null) {
+          milliseconds = millisecondsUntil(next);
+          if (milliseconds == 0) {
+            advance();
+            continue;
+          }
+        }
+      }
+      try {
+        // Zero waits for a notice: a turn ending with nothing ready gives one.
+        wait(milliseconds);
+      } catch (InterruptedException stopped) {
+        Thread.currentThread().interrupt();
+        return;
+      }
+    }
+  }
+
+  private static long millisecondsUntil(TaskRegistry.Start start) {
+    TaskRegistry.Start now = TaskRegistry.Start.now();
+    if (start.compareTo(now) <= 0) {
+      return 0;
+    }
+    long seconds = Math.min(start.seconds() - now.seconds(), TimeUnit.DAYS.toSeconds(1));
+    return Math.max(1, seconds * 1_000 + Math.ceilDiv(start.micros() - now.micros(), 1_000));
   }
 
   private static final ThreadLocal<MooRuntime.AttemptContext> ATTEMPT = new ThreadLocal<>();
 
-  private void executeAttempt(Entry entry) {
-    synchronized (this) {
-      TimedWork pending = checkpointingWork.get(entry.taskId());
-      if (entry.wakeResult().isPresent() && pending != null && pending.wakeResult().isPresent()) {
-        entry = entry.withWake(pending.wakeResult().orElseThrow());
-      }
-    }
+  private Attempt executeAttempt(Entry entry) {
     @Nullable TaskSegmentEvent segment = null;
     if (FlightRecorder.isInitialized()) {
       segment = new TaskSegmentEvent();
@@ -533,9 +634,13 @@ public final class PublicationScheduler implements AutoCloseable {
     SegmentResult result = null;
     Throwable failure = null;
     try {
-      context = runtime.get().openAttempt(transaction, entry.taskId());
+      context = runtime.get().openAttempt(
+          transaction, entry.taskId(), entry.irrevocableAuthorized());
       ATTEMPT.set(context);
       result = executeSegment(entry, transaction, context, List.of());
+      if (!result.needsIrrevocable()) {
+        runtime.get().finishAttempt(context);
+      }
       transaction = context.world;
     } catch (Throwable caught) {
       failure = caught;
@@ -545,13 +650,12 @@ public final class PublicationScheduler implements AutoCloseable {
     if (segment != null) {
       segment.commit();
     }
-    complete(
-        new Attempt(
-            entry,
-            transaction,
-            Optional.ofNullable(context),
-            Optional.ofNullable(result),
-            Optional.ofNullable(failure)));
+    return new Attempt(
+        entry,
+        transaction,
+        Optional.ofNullable(context),
+        Optional.ofNullable(result),
+        Optional.ofNullable(failure));
   }
 
   private static String frameVerb(VmSnapshot.Frame frame) {
@@ -571,14 +675,13 @@ public final class PublicationScheduler implements AutoCloseable {
     long taskPlayer = start.taskPlayer();
     boolean startingBackground = start.startingBackground();
     Optional<BuiltinResult> wakeResult = start.wakeResult();
-    List<PendingFork> pendingForks = new ArrayList<>();
     boolean aborted = false;
     Optional<VmSnapshot> timeoutSnapshot = Optional.empty();
 
     if (snapshot.filter(value -> value.outcome() == VmState.Outcome.SUSPENDED).isPresent()
         && wakeResult.isEmpty() && !startingBackground) {
       return SegmentResult.boundary(program.orElseThrow(), snapshot.orElseThrow(), taskPlayer,
-          continuation, finalizationControl, start.suspendedHostWork(), pendingForks, Optional.empty());
+          continuation, finalizationControl, start.suspendedHostWork(), Optional.empty());
     }
 
     while (true) {
@@ -595,13 +698,12 @@ public final class PublicationScheduler implements AutoCloseable {
                 executingFinalization.orElseThrow();
             runtime.get().collectAfterAnonymousFinalization(context,
                 (AnonymousObjectValue) anonymousFinalization.target(),
-                taskRoots(start.taskId(), retainedRoots),
+                taskRoots(retainedRoots),
                 startsNextAnonymousFinalizationWave(anonymousFinalization));
           }
           return SegmentResult.returned(
               step.output().orElseThrow(),
               taskPlayer,
-              pendingForks,
               aborted,
               timeoutSnapshot,
               executingFinalization,
@@ -652,40 +754,24 @@ public final class PublicationScheduler implements AutoCloseable {
               state,
               taskPlayer,
               finalizationControl.isEmpty(),
-              taskRoots(start.taskId(), retainedRoots));
+              taskRoots(retainedRoots));
         if (state.outcome() == VmState.Outcome.FORKED) {
           if (!start.irrevocableAuthorized()) {
-            return SegmentResult.irrevocable(pendingForks, finalizationControl);
+            return SegmentResult.irrevocable(finalizationControl);
           }
-          long childTaskId;
-          synchronized (this) {
-            childTaskId = nextTaskId++;
+          boolean forked;
+          synchronized (this) { // This lock is always taken before the registry's.
+            forked = taskRegistry.forkWithinLimit(
+                transaction, state.programmer(), () -> forkedTask(state));
           }
-          VmSnapshot.Fork fork = state.continueAfterFork(new IntegerValue(childTaskId));
-          VmState child =
-              new VmState(new TaskOrigin(fork.locals(), fork.programmer(), fork.verbLocation(),
-        fork.calledVerb(), fork.fullVerbName(), fork.debug(), fork.player()), new TaskBudget(MooRuntime.DEFAULT_BACKGROUND_TICKS, MooRuntime.DEFAULT_BACKGROUND_SECONDS, state.snapshot().maxStackDepth()));
-          child.ensureRoot(fork.program());
-          VmSnapshot childState = child.snapshot();
-          long scheduledStart = Math.addExact(
-              System.currentTimeMillis(), Math.round(fork.delaySeconds() * 1_000.0));
-          TimedWork pending = new TimedWork(
-              new SuspendedWork(childTaskId, fork.program(), childState, fork.player(),
-                  Optional.empty(), Optional.empty(), true),
-              scheduledStart, Optional.empty(), Optional.empty());
-          synchronized (this) {
-            taskRegistry.registerFork(childTaskId, Math.floorDiv(scheduledStart, 1_000L),
-                childState.initialProgrammer(), childState.initialVerbLocation(),
-                childState.initialLocals(), childState.initialFullVerbName(),
-                fork.program().instructions().isEmpty() ? 1 : fork.program().sourceLine(0), childState);
-            checkpointingWork.put(childTaskId, pending);
+          if (!forked) {
+            runtime.get().vm().refuseFork(state, ErrorValue.E_QUOTA, transaction);
           }
-          pendingForks.add(new PendingFork(pending));
           continue;
         }
         if (state.outcome() == VmState.Outcome.PENDING_BUILTIN) {
           if (!start.irrevocableAuthorized()) {
-            return SegmentResult.irrevocable(pendingForks, finalizationControl);
+            return SegmentResult.irrevocable(finalizationControl);
           }
           runtime.get()
               .vm()
@@ -695,7 +781,18 @@ public final class PublicationScheduler implements AutoCloseable {
               state,
               taskPlayer,
               finalizationControl.isEmpty(),
-              taskRoots(start.taskId(), retainedRoots));
+              taskRoots(retainedRoots));
+          continue;
+        }
+
+        if (state.outcome() == VmState.Outcome.SUSPENDED
+            && countsAsQueued(state.hostWork())
+            && taskRegistry.atTaskLimit(transaction, state.programmer())) {
+          if (!start.irrevocableAuthorized()) {
+            return SegmentResult.irrevocable(finalizationControl);
+          }
+          runtime.get().vm().resumeWithError(
+              state, BuiltinResult.error(ErrorValue.E_QUOTA), transaction);
           continue;
         }
 
@@ -713,9 +810,8 @@ public final class PublicationScheduler implements AutoCloseable {
           List<VmSnapshot> lagRoots = new ArrayList<>(retainedRoots);
           lagRoots.add(completed);
           SegmentResult handled = executeSegment(callback, transaction, context, lagRoots);
-          pendingForks.addAll(handled.pendingForks());
           if (handled.needsIrrevocable()) {
-            return SegmentResult.irrevocable(pendingForks, finalizationControl);
+            return SegmentResult.irrevocable(finalizationControl);
           }
           handled.output().or(handled::inputOutput)
               .ifPresent(lines -> lines.forEach(state.effects()::stageOutput));
@@ -757,7 +853,6 @@ public final class PublicationScheduler implements AutoCloseable {
             return SegmentResult.returned(
                 uncaught.output().orElseThrow(),
                 taskPlayer,
-                pendingForks,
                 aborted,
                 timeoutSnapshot,
                 finalizationControl,
@@ -778,7 +873,6 @@ public final class PublicationScheduler implements AutoCloseable {
           return SegmentResult.returned(
               completed.output(),
               taskPlayer,
-              pendingForks,
               aborted,
               timeoutSnapshot,
               finalizationControl,
@@ -810,7 +904,6 @@ public final class PublicationScheduler implements AutoCloseable {
               continuation,
               finalizationControl,
               state.hostWork(),
-              pendingForks,
               inputOutput);
         }
         throw new IllegalStateException("VM segment ended without an observable boundary");
@@ -818,74 +911,97 @@ public final class PublicationScheduler implements AutoCloseable {
     }
   }
 
-  private List<VmSnapshot> taskRoots(long taskId, List<VmSnapshot> retained) {
-    List<VmSnapshot> roots = new ArrayList<>(taskRegistry.snapshotsExcluding(taskId));
+  /** read() and exec() are not held to the queued-task limit; suspend() and threaded work are. */
+  private static boolean countsAsQueued(Optional<Callable<BuiltinResult>> hostWork) {
+    return hostWork
+        .filter(work -> work instanceof ConnectionIo.ReadWait || work instanceof HostBuiltins.ExecWait)
+        .isEmpty();
+  }
+
+  private List<VmSnapshot> taskRoots(List<VmSnapshot> retained) {
+    List<VmSnapshot> roots = new ArrayList<>(taskRegistry.snapshots());
     roots.addAll(retained);
     return roots;
   }
 
-  private void complete(Attempt attempt) {
-    boolean elected = false;
+  /** Ends a task by an internal failure. */
+  private void failTask(long taskId, Throwable failure) {
+    Ingress input;
     synchronized (this) {
-      if (completed.put(attempt.entry().ticket(), attempt) != null) {
-        throw new IllegalStateException("duplicate completion ticket " + attempt.entry().ticket());
-      }
-      if (!publicationDraining) {
-        publicationDraining = true;
-        elected = true;
-      }
-      dispatch();
+      activeFinalizations.values().remove(taskId);
+      input = ingress.remove(taskId);
     }
-    if (elected) {
-      drainPublications();
+    if (input != null) {
+      input.future().completeExceptionally(failure);
+    }
+    runtime.get().reportTaskFailure(taskId, failure);
+  }
+
+  /**
+   * Makes a finished run take effect. Returns false, having changed nothing, if it must be run
+   * again: it was an early run that needs its turn, or that read something since changed.
+   */
+  private boolean publish(Attempt attempt) throws Throwable {
+    Entry entry = attempt.entry();
+    boolean early = !entry.irrevocableAuthorized();
+    WorldTxn transaction = attempt.transaction();
+    SegmentResult segment = attempt.result().orElse(null);
+    if (segment == null) {
+      transaction.close();
+      if (early) {
+        return false;
+      }
+      throw attempt.failure().orElseThrow();
+    }
+    MooRuntime.AttemptContext context = attempt.context().orElseThrow();
+    // An early run cannot see what the task whose turn it was held, so its garbage may be in use.
+    if (segment.needsIrrevocable() || (early && context.foundUnreachable)
+        || !runtime.get().sessionsAreCurrent(context)
+        || (early && suspendsOverLimit(segment, transaction))) {
+      transaction.close();
+      return false;
+    }
+    boolean committed = transaction.commit().isCommitted();
+    transaction.close();
+    if (!committed) {
+      WorldConflictEvent conflict = new WorldConflictEvent();
+      conflict.taskId = entry.taskId();
+      conflict.ticket = entry.ticket();
+      conflict.cause = "WORLD_TXN";
+      conflict.commit();
+      return false;
+    }
+    runtime.get().publishAttempt(context, committedWorld.snapshot());
+    synchronized (this) {
+      runtime.get().takeSpawnedSteps(context).forEach(this::enqueueSpawned);
+    }
+    Completion completion = publishSegment(entry, segment, context);
+    try {
+      runtime.get().publishDeferred(context, committedWorld.snapshot());
+    } catch (Throwable failure) {
+      completion.future().completeExceptionally(failure);
+      throw failure;
+    }
+    completion.future().complete(completion.output());
+    return true;
+  }
+
+  private boolean suspendsOverLimit(SegmentResult segment, WorldTxn transaction) {
+    return segment.snapshot().isPresent() && countsAsQueued(segment.hostWork())
+        && taskRegistry.atTaskLimit(
+            transaction, segment.snapshot().orElseThrow().frames().getFirst().programmer());
+  }
+
+  /** Whoever waits for a task's output, told once everything the task did has happened. */
+  private record Completion(CompletableFuture<PublishedOutput> future, PublishedOutput output) {
+    static Completion none() {
+      return new Completion(
+          new CompletableFuture<>(), new PublishedOutput(List.of(), Optional.empty()));
     }
   }
 
-  private void drainPublications() {
-    while (true) {
-      Attempt attempt;
-      synchronized (this) {
-        attempt = completed.remove(nextPublicationTicket);
-        if (attempt == null) {
-          publicationDraining = false;
-          dispatch();
-          return;
-        }
-      }
-      PublishedAttempt published = publishAttempt(attempt);
-      if (published.retry() || published.authorizeIrrevocable()) {
-        synchronized (this) {
-          ready.addFirst(
-              published.authorizeIrrevocable()
-                  ? attempt.entry().authorizeIrrevocable()
-                  : attempt.entry());
-          publicationDraining = false;
-          dispatch();
-        }
-        return;
-      }
-      if (published.failure().isPresent()) {
-        RootCompletion completion;
-        synchronized (this) {
-          completion = finishFailure(attempt.entry(), published.failure().orElseThrow());
-        }
-        completion.complete();
-        continue;
-      }
-      SegmentResult result = attempt.result().orElseThrow();
-      synchronized (this) {
-        for (MooRuntime.RuntimeStep spawned : published.spawned()) {
-          enqueueSpawned(spawned);
-        }
-      }
-      publishSegmentResultOutsideMonitor(attempt.entry(), result);
-      synchronized (this) {
-        dispatch();
-      }
-    }
-  }
-
-  private void publishSegmentResultOutsideMonitor(Entry start, SegmentResult result) {
+  private Completion publishSegment(
+      Entry start, SegmentResult result, MooRuntime.AttemptContext context) {
     Ingress input;
     synchronized (this) {
       input = ingress.get(start.taskId());
@@ -894,30 +1010,9 @@ public final class PublicationScheduler implements AutoCloseable {
         ingress.put(start.taskId(), input);
       }
     }
-    if (result.timeoutSnapshot().isEmpty() && input != null && input.socketConnection().isPresent()) {
-      Optional<List<String>> output = result.output().or(result::inputOutput);
-      if (output.isPresent()) {
-        runtime.get().writeConnectionOutput(input.socketConnection().orElseThrow(), output.orElseThrow());
-      }
-    }
-    for (PendingFork fork : result.pendingForks()) {
-      TimedWork pending = fork.work();
-      synchronized (this) {
-        if (taskRegistry.discardIfCanceled(pending.work().taskId())) {
-          checkpointingWork.remove(pending.work().taskId());
-          continue;
-        }
-      }
-      if (pending.scheduledEpochMilli() <= System.currentTimeMillis()) {
-        enqueueReady(pending.work());
-      } else {
-        startTimer(pending);
-      }
-    }
     if (result.timeoutSnapshot().isPresent()) {
       synchronized (this) {
-        nextPublicationTicket++;
-        ready.add(
+        system.addFirst(
             Entry.runtime(
                 nextTicket++,
                 start.taskId(),
@@ -925,24 +1020,28 @@ public final class PublicationScheduler implements AutoCloseable {
                     result.timeoutSnapshot().orElseThrow(),
                     result.taskPlayer(),
                     result.output().orElseThrow())));
-        dispatch();
       }
-      return;
+      return Completion.none();
+    }
+    if (input != null && input.socketConnection().isPresent()) {
+      Optional<List<String>> output = result.output().or(result::inputOutput);
+      if (output.isPresent()) {
+        runtime.get().writeConnectionOutput(input.socketConnection().orElseThrow(), output.orElseThrow());
+      }
     }
     if (result.output().isPresent()) {
-      RootCompletion completion;
-      boolean detached;
+      List<String> output = result.output().orElseThrow();
       synchronized (this) {
-        detached = !ingress.containsKey(start.taskId());
-        registerActiveFinalization(start.taskId(), result.finalizationControl());
-        completion =
-            finishSuccess(start, result.finalizationControl(), result.output().orElseThrow());
+        activeFinalizations.values().remove(start.taskId());
+        input = ingress.remove(start.taskId());
       }
-      completion.complete();
-      if (detached) {
-        runtime.get().writeDetachedOutput(result.taskPlayer(), result.output().orElseThrow());
+      if (input == null) {
+        runtime.get().writeDetachedOutput(context, result.taskPlayer(), output);
+        return Completion.none();
       }
-      return;
+      return new Completion(input.future(), new PublishedOutput(
+          input.socketConnection().isPresent() ? List.of() : input.append(output).output(),
+          input.loginTimeout()));
     }
     CompletableFuture<PublishedOutput> foreground = null;
     boolean retainedIngress = false;
@@ -961,401 +1060,80 @@ public final class PublicationScheduler implements AutoCloseable {
       }
       registerActiveFinalization(start.taskId(), result.finalizationControl());
     }
-    Entry boundary =
-        Entry.vm(
-            start.ticket(),
-            start.taskId(),
-            result.program().orElseThrow(),
-            result.snapshot().orElseThrow(),
-            result.taskPlayer(),
-            result.continuation(),
-            result.finalizationControl(),
-            false, Optional.empty());
-    publishVmCompletionOutsideMonitor(
-        boundary,
-        result.snapshot().orElseThrow(),
-        result.hostWork());
+    publishSuspension(start.taskId(), result);
     if (foreground != null) {
-      foreground.complete(new PublishedOutput(List.of(), Optional.empty()));
-    } else if (!retainedIngress && result.inputOutput().isPresent()) {
-      runtime.get().writeDetachedOutput(result.taskPlayer(), result.inputOutput().orElseThrow());
+      return new Completion(foreground, new PublishedOutput(List.of(), Optional.empty()));
     }
+    if (!retainedIngress && result.inputOutput().isPresent()) {
+      runtime.get().writeDetachedOutput(
+          context, result.taskPlayer(), result.inputOutput().orElseThrow());
+    }
+    return Completion.none();
   }
 
-  private PublishedAttempt publishAttempt(Attempt attempt) {
-    synchronized (this) {
-      TimedWork pending = checkpointingWork.get(attempt.entry().taskId());
-      if (attempt.entry().wakeResult().isPresent() && pending != null
-          && pending.wakeResult().isPresent()
-          && !pending.wakeResult().equals(attempt.entry().wakeResult())) {
-        attempt.transaction().close();
-        return PublishedAttempt.retryAttempt();
-      }
+  /** Puts a stopped task where it waits. */
+  private void publishSuspension(long taskId, SegmentResult result) {
+    VmSnapshot snapshot = result.snapshot().orElseThrow();
+    if (snapshot.outcome() != VmState.Outcome.SUSPENDED) {
+      throw new IllegalStateException(
+          "worker returned a non-boundary VM outcome: " + snapshot.outcome());
     }
-    if (taskRegistry.discardIfCanceled(attempt.entry().taskId())) {
-      attempt.transaction().close();
-      return PublishedAttempt.failed(
-          new CancellationException("task " + attempt.entry().taskId() + " was killed"));
-    }
-    if (attempt.failure().isPresent()) {
-      attempt.transaction().close();
-      return PublishedAttempt.failed(attempt.failure().orElseThrow());
-    }
-    SegmentResult segment = attempt.result().orElseThrow();
-    MooRuntime.AttemptContext context = attempt.context().orElseThrow();
-    if (!runtime.get().sessionsAreCurrent(context)) {
-      attempt.transaction().close();
-      if (attempt.entry().irrevocableAuthorized()) {
-        return PublishedAttempt.failed(
-            new IllegalStateException("session changed after irrevocable authorization"));
-      }
-      return PublishedAttempt.retryAttempt();
-    }
-    if (segment.needsIrrevocable()) {
-      WorldTxn.ValidationResult validation = attempt.transaction().validate();
-      if (!validation.isValid()) {
-        WorldConflictEvent conflict = new WorldConflictEvent();
-        conflict.taskId = attempt.entry().taskId();
-        conflict.ticket = attempt.entry().ticket();
-        conflict.cause = "WORLD_TXN";
-        conflict.commit();
-        attempt.transaction().close();
-        return PublishedAttempt.retryAttempt();
-      }
-      attempt.transaction().close();
-      return PublishedAttempt.authorizeIrrevocableAttempt();
-    }
-    WorldTxn.CommitResult result = attempt.transaction().commit();
-    if (!result.isCommitted()) {
-      WorldConflictEvent conflict = new WorldConflictEvent();
-      conflict.taskId = attempt.entry().taskId();
-      conflict.ticket = attempt.entry().ticket();
-      conflict.cause = "WORLD_TXN";
-      conflict.commit();
-      attempt.transaction().close();
-      if (attempt.entry().irrevocableAuthorized()) {
-        return PublishedAttempt.failed(
-            new IllegalStateException("world changed after irrevocable authorization"));
-      }
-      return PublishedAttempt.retryAttempt();
-    }
-    attempt.transaction().close();
-    try {
-      runtime.get().publishAttempt(context, committedWorld.snapshot());
-      return PublishedAttempt.published(runtime.get().takeSpawnedSteps(context));
-    } catch (Throwable failure) {
-      return PublishedAttempt.failed(failure);
-    }
-  }
-
-  private void publishVmCompletionOutsideMonitor(
-      Entry entry,
-      VmSnapshot snapshot,
-      Optional<Callable<BuiltinResult>> hostWork) {
-    synchronized (this) {
-      checkpointingWork.remove(entry.taskId());
-    }
-    switch (snapshot.outcome()) {
-      case SUSPENDED -> publishSuspension(entry, snapshot, hostWork);
-      case FORKED, PENDING_BUILTIN, RETURNED, ERRORED, ABORTED, SECONDS_EXHAUSTED, KILLED, RUNNING ->
-          throw new IllegalStateException(
-              "worker returned a non-boundary VM outcome: " + snapshot.outcome());
-    }
-  }
-
-  private void publishSuspension(
-      Entry entry,
-      VmSnapshot snapshot,
-      Optional<Callable<BuiltinResult>> hostWork) {
-    SuspendedWork suspended =
-        new SuspendedWork(
-            entry.taskId(),
-            entry.program().orElseThrow(),
-            snapshot,
-            entry.taskPlayer(),
-            entry.continuation(),
-            entry.finalizationControl(),
-            true);
-    synchronized (this) {
-      nextPublicationTicket++;
-    }
+    TaskRegistry.Work work = new TaskRegistry.Work(taskId, result.program().orElseThrow(), snapshot,
+        result.taskPlayer(), result.continuation(), result.finalizationControl(), true);
     if (snapshot.suspensionDelaySeconds().isPresent()) {
-      double delaySeconds = snapshot.suspensionDelaySeconds().orElseThrow();
-      long scheduledStartMillis =
-          Double.isInfinite(delaySeconds)
-              ? INDEFINITE_SUSPEND_EPOCH_MILLIS
-              : Math.addExact(System.currentTimeMillis(), Math.round(delaySeconds * 1_000.0));
-      taskRegistry.updateSuspended(
-          entry.taskId(), Math.floorDiv(scheduledStartMillis, 1_000L), snapshot);
-      if (Double.isInfinite(delaySeconds)) {
-        synchronized (this) {
-          registerTimer(
-              new TimedWork(
-                  suspended,
-                  scheduledStartMillis,
-                  Optional.of(BuiltinResult.value(new IntegerValue(0))),
-                  Optional.empty()));
-        }
-      } else if (delaySeconds == 0.0) {
-        synchronized (this) {
-          checkpointingWork.put(entry.taskId(), new TimedWork(suspended, scheduledStartMillis,
-              Optional.of(BuiltinResult.value(new IntegerValue(0))), Optional.empty()));
-        }
-        enqueueZeroDelayWake(suspended);
-      } else {
-        startTimer(
-            new TimedWork(
-                suspended,
-                scheduledStartMillis,
-                Optional.of(BuiltinResult.value(new IntegerValue(0))),
-                Optional.empty()));
-      }
+      double delay = snapshot.suspensionDelaySeconds().orElseThrow();
+      taskRegistry.suspend(work, delay == BuiltinResult.Suspend.UNTIL_RESUMED
+          ? TaskRegistry.Start.NEVER : TaskRegistry.Start.after(delay));
       return;
     }
-    if (hostWork.orElseThrow() instanceof ConnectionIo.ReadWait read) {
-      // Toast parks a reading task on its player's queue; read() never uses the thread pool.
-      FutureTask<BuiltinResult> reading = new FutureTask<>(read);
-      if (!taskRegistry.registerHost(
-          entry.taskId(), snapshot, reading, OptionalLong.of(read.player()))) {
-        cancelWaiting(suspended);
-        return;
-      }
-      Thread.ofVirtual().name("moo-read-" + entry.taskId()).start(reading);
-      awaitHostCompletion(entry, suspended, reading);
+    Callable<BuiltinResult> hostWork = result.hostWork().orElseThrow();
+    if (hostWork instanceof ConnectionIo.ReadWait read) {
+      taskRegistry.startReading(read.player(), work, read.http());
       return;
     }
-    if (hostWork.orElseThrow() instanceof HostBuiltins.ExecWait exec) {
+    FutureTask<BuiltinResult> host = new FutureTask<>(hostWork) {
+      @Override
+      protected void done() {
+        finishHostWork(taskId, this);
+      }
+    };
+    if (hostWork instanceof HostBuiltins.ExecWait exec) {
       // Toast keeps an exec task in exec.cc's process table, not on the background thread pool.
-      FutureTask<BuiltinResult> waiting = new FutureTask<>(exec);
-      if (!taskRegistry.registerExternal(entry.taskId(), snapshot, waiting, exec.status())) {
-        cancelWaiting(suspended);
-        return;
-      }
+      taskRegistry.startExternal(work, Optional.of(exec.status()));
       // A platform thread: the Linux path blocks in native poll(), which would pin a carrier.
-      Thread.ofPlatform().daemon().name("moo-exec-" + entry.taskId()).start(waiting);
-      awaitHostCompletion(entry, suspended, waiting);
+      Thread.ofPlatform().daemon().name("moo-exec-" + taskId).start(host);
       return;
     }
-    FutureTask<BuiltinResult> submitted = new FutureTask<>(hostWork.orElseThrow());
-    if (!taskRegistry.registerHost(
-        entry.taskId(),
-        snapshot,
-        submitted)) {
-      cancelWaiting(suspended);
-      return;
+    taskRegistry.startExternal(work, Optional.empty());
+    if (!hostPool.execute(host)) {
+      taskRegistry.finishExternal(taskId, Optional.of(BuiltinResult.error(ErrorValue.E_QUOTA)));
     }
-    if (backgroundWorkers == 0) {
-      if (taskRegistry.claimHostTerminal(entry.taskId())) {
-        enqueueWake(suspended, BuiltinResult.error(ErrorValue.E_QUOTA));
-      } else {
-        cancelWaiting(suspended);
-      }
-      return;
-    }
+  }
+
+  /** Wakes a task with its host work's result, unless it was killed. */
+  private void finishHostWork(long taskId, FutureTask<BuiltinResult> host) {
+    BuiltinResult completion;
     try {
-      executor.execute(submitted);
-    } catch (RejectedExecutionException rejected) {
-      if (taskRegistry.claimHostTerminal(entry.taskId())) {
-        enqueueWake(suspended, BuiltinResult.error(ErrorValue.E_QUOTA));
-      } else {
-        cancelWaiting(suspended);
+      completion = host.resultNow();
+      if (!(completion instanceof BuiltinResult.Value
+          || completion instanceof BuiltinResult.ErrorResult
+          || completion instanceof BuiltinResult.RaisedError)) {
+        throw new IllegalStateException("host completion requires exactly one value or MOO error");
+      }
+    } catch (IllegalStateException failed) {
+      if (taskRegistry.finishExternal(taskId, Optional.empty())) {
+        failTask(taskId, host.state() == java.util.concurrent.Future.State.FAILED
+            ? host.exceptionNow() : failed);
       }
       return;
     }
-    awaitHostCompletion(entry, suspended, submitted);
-  }
-
-  /** Wakes the suspended task with the host work's single completion, unless it was killed. */
-  private void awaitHostCompletion(
-      Entry entry, SuspendedWork suspended, FutureTask<BuiltinResult> submitted) {
-    Thread.ofVirtual()
-        .name("moo-host-wake-" + entry.taskId())
-        .start(
-            () -> {
-              try {
-                BuiltinResult completion = submitted.get();
-                if (!(completion instanceof BuiltinResult.Value
-                    || completion instanceof BuiltinResult.ErrorResult
-                    || completion instanceof BuiltinResult.RaisedError)) {
-                  throw new IllegalStateException(
-                      "host completion requires exactly one value or MOO error");
-                }
-                if (taskRegistry.claimHostTerminal(entry.taskId())) {
-                  enqueueWake(suspended, completion);
-                } else {
-                  cancelWaiting(suspended);
-                }
-              } catch (CancellationException canceled) {
-                cancelWaiting(suspended);
-              } catch (ExecutionException failed) {
-                if (taskRegistry.claimHostTerminal(entry.taskId())) {
-                  failWaiting(suspended, Objects.requireNonNull(failed.getCause()));
-                } else {
-                  cancelWaiting(suspended);
-                }
-              } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                if (taskRegistry.claimHostTerminal(entry.taskId())) {
-                  failWaiting(suspended, interrupted);
-                } else {
-                  cancelWaiting(suspended);
-                }
-              } catch (Throwable failure) {
-                if (taskRegistry.claimHostTerminal(entry.taskId())) {
-                  failWaiting(suspended, failure);
-                } else {
-                  cancelWaiting(suspended);
-                }
-              }
-            });
-  }
-
-  private void startTimer(TimedWork timed) {
-    synchronized (this) {
-      registerTimer(timed);
-    }
-    launchTimer(timed);
-  }
-
-  private synchronized void registerTimer(TimedWork timed) {
-    checkpointingWork.remove(timed.work().taskId(), timed);
-    if (timedWork.putIfAbsent(timed.work().taskId(), timed) != null) {
-      throw new IllegalStateException("task already has a pending timer");
-    }
-    taskRegistry.registerCancellation(
-        timed.work().taskId(),
-        () -> cancelDurableWork(timed.work().taskId(), timed));
-  }
-
-  private synchronized void cancelDurableWork(long taskId, TimedWork expected) {
-    timedWork.remove(taskId, expected);
-    checkpointingWork.remove(taskId);
-  }
-
-  private void launchTimer(TimedWork timed) {
-    long delayMillis =
-        Math.max(
-            0L,
-            Math.subtractExact(timed.scheduledEpochMilli(), System.currentTimeMillis()));
-    Thread.ofVirtual()
-        .name("moo-timer-wake-" + timed.work().taskId())
-        .start(
-            () -> {
-              try {
-                TimeUnit.MILLISECONDS.sleep(delayMillis);
-                synchronized (this) {
-                  if (closed || !timed.equals(timedWork.get(timed.work().taskId()))) {
-                    return;
-                  }
-                  dueTimers.addLast(timed);
-                  dispatch();
-                }
-              } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                synchronized (this) {
-                  timedWork.remove(timed.work().taskId(), timed);
-                }
-                failWaiting(timed.work(), interrupted);
-              }
-            });
-  }
-
-  private synchronized void enqueueWake(SuspendedWork work, BuiltinResult completion) {
-    if (!closed && !taskRegistry.discardIfCanceled(work.taskId())) {
-      ready.add(work.wake(nextTicket++, completion));
-      dispatch();
+    if (taskRegistry.finishExternal(taskId, Optional.of(completion))) {
+      advance();
     }
   }
 
-  private synchronized void enqueueZeroDelayWake(SuspendedWork work) {
-    boolean anonymousFinalizer =
-        work.finalizationControl()
-            .filter(control -> control.kind() == MooRuntime.FinalizationKind.ANONYMOUS)
-            .isPresent();
-    if (!anonymousFinalizer && hasActiveAnonymousFinalization()) {
-      if (finalizationBlocked.putIfAbsent(work.taskId(), work) != null) {
-        throw new IllegalStateException("task already blocked by anonymous finalization");
-      }
-      return;
-    }
-    ready.add(work.wake(nextTicket++, BuiltinResult.value(new IntegerValue(0))));
-    dispatch();
-  }
-
-  private synchronized void releaseFinalizationBlocked() {
-    if (hasActiveAnonymousFinalization() || finalizationBlocked.isEmpty()) {
-      return;
-    }
-    for (SuspendedWork work : finalizationBlocked.values()) {
-      if (!closed && !taskRegistry.discardIfCanceled(work.taskId())) {
-        ready.add(work.wake(nextTicket++, BuiltinResult.value(new IntegerValue(0))));
-      }
-    }
-    finalizationBlocked.clear();
-    dispatch();
-  }
-
-  private synchronized boolean hasActiveAnonymousFinalization() {
-    return activeFinalizations.keySet().stream()
-        .anyMatch(control -> control.kind() == MooRuntime.FinalizationKind.ANONYMOUS);
-  }
-
-  private synchronized boolean startsNextAnonymousFinalizationWave(
-      MooRuntime.FinalizationControl completing) {
-    Objects.requireNonNull(completing, "completing");
-    if (finalizationBlocked.isEmpty()
-        || completing.kind() != MooRuntime.FinalizationKind.ANONYMOUS
-        || !activeFinalizations.containsKey(completing)) {
-      return false;
-    }
-    long activeAnonymousFinalizations =
-        activeFinalizations.keySet().stream()
-            .filter(control -> control.kind() == MooRuntime.FinalizationKind.ANONYMOUS)
-            .count();
-    return activeAnonymousFinalizations == 1;
-  }
-
-  private synchronized void enqueueReady(SuspendedWork work) {
-    if (!closed && !taskRegistry.discardIfCanceled(work.taskId())) {
-      ready.add(work.ready(nextTicket++));
-      dispatch();
-    }
-  }
-
-  private void cancelWaiting(SuspendedWork work) {
-    CompletableFuture<PublishedOutput> canceledIngress;
-    synchronized (this) {
-      if (!taskRegistry.discardIfCanceled(work.taskId())) {
-        return;
-      }
-      Ingress input = ingress.remove(work.taskId());
-      canceledIngress = input == null ? null : input.future();
-      dispatch();
-    }
-    if (canceledIngress != null) {
-      canceledIngress.completeExceptionally(
-          new CancellationException("task " + work.taskId() + " was killed"));
-    }
-  }
-
-  private void failWaiting(SuspendedWork work, Throwable failure) {
-    Entry failed;
-    synchronized (this) {
-      if (closed) {
-        return;
-      }
-      failed = work.ready(nextTicket++);
-    }
-    complete(
-        new Attempt(
-            failed,
-            committedWorld.begin(),
-            Optional.empty(),
-            Optional.empty(),
-            Optional.of(failure)));
-  }
-
-  private synchronized void enqueueSpawned(MooRuntime.RuntimeStep step) {
+  @GuardedBy("this")
+  private void enqueueSpawned(MooRuntime.RuntimeStep step) {
     if (step.output().isPresent()) {
       return;
     }
@@ -1365,10 +1143,8 @@ public final class PublicationScheduler implements AutoCloseable {
       return;
     }
     long taskId = nextTaskId++;
-    if (!registerActiveFinalization(taskId, finalizationControl)) {
-      return;
-    }
-    ready.add(
+    registerActiveFinalization(taskId, finalizationControl);
+    system.addLast(
         Entry.vm(
             nextTicket++,
             taskId,
@@ -1380,71 +1156,33 @@ public final class PublicationScheduler implements AutoCloseable {
             false, step.suspendedHostWork()));
   }
 
-  private synchronized boolean registerActiveFinalization(
+  @GuardedBy("this")
+  private void registerActiveFinalization(
       long taskId, Optional<MooRuntime.FinalizationControl> control) {
-    activeFinalizations.entrySet().removeIf(entry -> entry.getValue() == taskId);
-    if (control.isEmpty()) {
-      return true;
-    }
-    Long activeTask = activeFinalizations.putIfAbsent(control.orElseThrow(), taskId);
-    if (activeTask == null || activeTask == taskId) {
-      return true;
-    }
-    return false;
+    activeFinalizations.values().remove(taskId);
+    control.ifPresent(value -> activeFinalizations.putIfAbsent(value, taskId));
   }
 
-  private synchronized void finishActiveFinalization(
-      long taskId, Optional<MooRuntime.FinalizationControl> control) {
-    if (control.isEmpty()) {
-      return;
-    }
-    MooRuntime.FinalizationControl finished = control.orElseThrow();
-    activeFinalizations.remove(finished, taskId);
-    if (finished.kind() == MooRuntime.FinalizationKind.ANONYMOUS) {
-      releaseFinalizationBlocked();
-    }
-  }
-
-  private synchronized RootCompletion finishSuccess(
-      Entry entry,
-      Optional<MooRuntime.FinalizationControl> finalizationControl,
-      List<String> output) {
-    nextPublicationTicket++;
-    checkpointingWork.remove(entry.taskId());
-    taskRegistry.remove(entry.taskId());
-    finishActiveFinalization(entry.taskId(), finalizationControl);
-    Ingress input = ingress.remove(entry.taskId());
-    return input == null ? RootCompletion.none()
-        : RootCompletion.success(input.future(), new PublishedOutput(
-            input.socketConnection().isPresent() ? List.of() : input.append(output).output(),
-            input.loginTimeout()));
-  }
-
-  private synchronized RootCompletion finishFailure(Entry entry, Throwable failure) {
-    nextPublicationTicket++;
-    checkpointingWork.remove(entry.taskId());
-    taskRegistry.remove(entry.taskId());
-    finishActiveFinalization(entry.taskId(), entry.finalizationControl());
-    Ingress input = ingress.remove(entry.taskId());
-    return input == null
-        ? RootCompletion.none()
-        : RootCompletion.failure(input.future(), failure);
+  /** The last anonymous object being recycled looks for what only it still referred to. */
+  private synchronized boolean startsNextAnonymousFinalizationWave(
+      MooRuntime.FinalizationControl completing) {
+    return activeFinalizations.containsKey(completing)
+        && activeFinalizations.keySet().stream()
+            .filter(control -> control.kind() == MooRuntime.FinalizationKind.ANONYMOUS)
+            .count() == 1;
   }
 
   synchronized long nextTicket() {
     return nextTicket;
   }
 
+  /** The ticket whose turn it is, or the next one to be given if it is nobody's. */
   synchronized long nextPublicationTicket() {
-    return nextPublicationTicket;
+    return turn == null ? nextTicket : turn.ticket();
   }
 
   int workers() {
     return workers;
-  }
-
-  int queueCapacity() {
-    return executor.getQueue().size() + executor.getQueue().remainingCapacity();
   }
 
   private synchronized void ensureOpen() {
@@ -1463,9 +1201,10 @@ public final class PublicationScheduler implements AutoCloseable {
       closed = true;
       pending = List.copyOf(ingress.values());
       ingress.clear();
-      dueTimers.clear();
+      notifyAll();
     }
     executor.shutdownNow();
+    hostPool.close();
     IllegalStateException failure = new IllegalStateException("publication scheduler is closed");
     for (Ingress input : pending) {
       if (input.operation() == MooRuntime.Operation.STARTUP
@@ -1622,8 +1361,6 @@ public final class PublicationScheduler implements AutoCloseable {
     }
   }
 
-  private record PendingFork(TimedWork work) {}
-
   private record SegmentResult(
       Optional<List<String>> output,
       Optional<BytecodeProgram> program,
@@ -1635,7 +1372,6 @@ public final class PublicationScheduler implements AutoCloseable {
       boolean aborted,
       Optional<VmSnapshot> timeoutSnapshot,
       boolean needsIrrevocable,
-      List<PendingFork> pendingForks,
       Optional<List<String>> inputOutput,
       Optional<MooRuntime.LoginTimeoutResult> loginTimeout) {
     SegmentResult {
@@ -1643,7 +1379,6 @@ public final class PublicationScheduler implements AutoCloseable {
       Objects.requireNonNull(finalizationControl, "finalizationControl");
       Objects.requireNonNull(timeoutSnapshot, "timeoutSnapshot");
       Objects.requireNonNull(loginTimeout, "loginTimeout");
-      pendingForks = List.copyOf(pendingForks);
       boolean returned = output.isPresent();
       boolean boundary = program.isPresent() && snapshot.isPresent();
       int modes = (returned ? 1 : 0) + (boundary ? 1 : 0) + (needsIrrevocable ? 1 : 0);
@@ -1665,7 +1400,6 @@ public final class PublicationScheduler implements AutoCloseable {
     static SegmentResult returned(
         List<String> output,
         long taskPlayer,
-        List<PendingFork> pendingForks,
         boolean aborted,
         Optional<VmSnapshot> timeoutSnapshot,
         Optional<MooRuntime.FinalizationControl> finalizationControl,
@@ -1681,7 +1415,6 @@ public final class PublicationScheduler implements AutoCloseable {
           aborted,
           timeoutSnapshot,
           false,
-          pendingForks,
           Optional.empty(),
           loginTimeout);
     }
@@ -1693,7 +1426,6 @@ public final class PublicationScheduler implements AutoCloseable {
         Optional<MooRuntime.RuntimeContinuation> continuation,
         Optional<MooRuntime.FinalizationControl> finalizationControl,
         Optional<Callable<BuiltinResult>> hostWork,
-        List<PendingFork> pendingForks,
         Optional<List<String>> inputOutput) {
       return new SegmentResult(
           Optional.empty(),
@@ -1706,13 +1438,11 @@ public final class PublicationScheduler implements AutoCloseable {
           false,
           Optional.empty(),
           false,
-          pendingForks,
           inputOutput,
           Optional.empty());
     }
 
     static SegmentResult irrevocable(
-        List<PendingFork> pendingForks,
         Optional<MooRuntime.FinalizationControl> finalizationControl) {
       return new SegmentResult(
           Optional.empty(),
@@ -1725,84 +1455,8 @@ public final class PublicationScheduler implements AutoCloseable {
           false,
           Optional.empty(),
           true,
-          pendingForks,
           Optional.empty(),
           Optional.empty());
-    }
-  }
-
-  private record PublishedAttempt(
-      boolean retry,
-      boolean authorizeIrrevocable,
-      List<MooRuntime.RuntimeStep> spawned,
-      Optional<Throwable> failure) {
-    PublishedAttempt {
-      spawned = List.copyOf(spawned);
-      if (retry && authorizeIrrevocable) {
-        throw new IllegalArgumentException("publication attempt cannot have two retry causes");
-      }
-    }
-
-    static PublishedAttempt retryAttempt() {
-      return new PublishedAttempt(true, false, List.of(), Optional.empty());
-    }
-
-    static PublishedAttempt authorizeIrrevocableAttempt() {
-      return new PublishedAttempt(false, true, List.of(), Optional.empty());
-    }
-
-    static PublishedAttempt published(List<MooRuntime.RuntimeStep> spawned) {
-      return new PublishedAttempt(false, false, spawned, Optional.empty());
-    }
-
-    static PublishedAttempt failed(Throwable failure) {
-      return new PublishedAttempt(false, false, List.of(), Optional.of(failure));
-    }
-  }
-
-  private record SuspendedWork(
-      long taskId,
-      BytecodeProgram program,
-      VmSnapshot snapshot,
-      long taskPlayer,
-      Optional<MooRuntime.RuntimeContinuation> continuation,
-      Optional<MooRuntime.FinalizationControl> finalizationControl,
-      boolean startingBackground) {
-    SuspendedWork {
-      Objects.requireNonNull(continuation, "continuation");
-      Objects.requireNonNull(finalizationControl, "finalizationControl");
-      if (!continuation.flatMap(MooRuntime.RuntimeContinuation::finalizationControl)
-          .equals(finalizationControl)) {
-        throw new IllegalArgumentException(
-            "suspended finalization control disagrees with its runtime continuation");
-      }
-    }
-
-    Entry ready(long ticket) {
-      return Entry.vm(
-          ticket,
-          taskId,
-          program,
-          snapshot,
-          taskPlayer,
-          continuation,
-          finalizationControl,
-          startingBackground, Optional.empty());
-    }
-
-    Entry wake(long ticket, BuiltinResult completion) {
-      return ready(ticket).withWake(completion);
-    }
-  }
-
-  private record TimedWork(
-      SuspendedWork work,
-      long scheduledEpochMilli,
-      Optional<BuiltinResult> wakeResult,
-      Optional<DurableTask> durableTask) {
-    TimedWork {
-      Objects.requireNonNull(wakeResult, "wakeResult");
-      Objects.requireNonNull(durableTask, "durableTask");
     }
   }
 
@@ -1811,37 +1465,6 @@ public final class PublicationScheduler implements AutoCloseable {
     PublishedOutput {
       lines = List.copyOf(lines);
       Objects.requireNonNull(loginTimeout, "loginTimeout");
-    }
-  }
-
-  private record RootCompletion(
-      Optional<CompletableFuture<PublishedOutput>> future,
-      Optional<PublishedOutput> output,
-      Optional<Throwable> failure) {
-
-    static RootCompletion none() {
-      return new RootCompletion(Optional.empty(), Optional.empty(), Optional.empty());
-    }
-
-    static RootCompletion success(
-        CompletableFuture<PublishedOutput> future, PublishedOutput output) {
-      return new RootCompletion(Optional.of(future), Optional.of(output), Optional.empty());
-    }
-
-    static RootCompletion failure(
-        CompletableFuture<PublishedOutput> future, Throwable failure) {
-      return new RootCompletion(Optional.of(future), Optional.empty(), Optional.of(failure));
-    }
-
-    void complete() {
-      if (future.isEmpty()) {
-        return;
-      }
-      if (failure.isPresent()) {
-        future.orElseThrow().completeExceptionally(failure.orElseThrow());
-      } else {
-        future.orElseThrow().complete(output.orElseThrow());
-      }
     }
   }
 }

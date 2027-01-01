@@ -1,25 +1,19 @@
 package world.mongoose.banteng.runtime;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.Set;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CompletableFuture;
 import world.mongoose.banteng.builtin.BuiltinCall;
 import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.builtin.family.ConnectionBuiltins;
 import world.mongoose.banteng.builtin.family.ConnectionBuiltins.ConnectionOption;
 import world.mongoose.banteng.value.MooValue;
-import world.mongoose.banteng.value.MooValue.BooleanValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
-import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.world.WorldTxn;
@@ -32,180 +26,66 @@ import world.mongoose.banteng.runtime.MooRuntime.RuntimeStep;
 import world.mongoose.banteng.runtime.MooRuntime.RuntimeContinuation;
 import world.mongoose.banteng.runtime.MooRuntime.RuntimeTransition;
 import world.mongoose.banteng.runtime.MooRuntime.RuntimeEffect;
-import world.mongoose.banteng.runtime.MooRuntime.ReadRegistration;
-import com.google.errorprone.annotations.concurrent.GuardedBy;
 
-/** Connection input/options, retaining publication's single runtime monitor for pending reads. */
+/** The builtins that act on connections, their options and their input. */
 final class ConnectionIo {
   private final MooRuntime runtime;
   private final PublicationScheduler scheduler;
   private final Optional<ConnectionBuiltins.ListenerControl> listenerControl;
-  @GuardedBy("runtime")
-  private final Map<Long, PendingRead> pendingReads = new LinkedHashMap<>();
+  private final TaskRegistry tasks;
 
-  /** A task blocked in read() or, with {@code http} present, in read_http(). */
-  private record PendingRead(CompletableFuture<BuiltinResult> completion, Optional<HttpRead> http) {}
-
-  ConnectionIo(MooRuntime runtime, PublicationScheduler scheduler, Optional<ConnectionBuiltins.ListenerControl> listenerControl) {
+  ConnectionIo(MooRuntime runtime, PublicationScheduler scheduler, TaskRegistry tasks,
+      Optional<ConnectionBuiltins.ListenerControl> listenerControl) {
     this.runtime = runtime;
     this.scheduler = scheduler;
+    this.tasks = tasks;
     this.listenerControl = listenerControl;
   }
 
+  /** The player whose queue a connection or player names. */
+  private static long queuePlayer(AttemptContext context, long target) {
+    return context.sessions.containsKey(target)
+        ? context.connections.connectionPlayer(target).orElse(target) : target;
+  }
+
   BuiltinResult read(AttemptContext context, BuiltinCall call) {
-    if (call.arguments().isEmpty() && !scheduler.isLastInputTask(call.taskId())) {
+    OptionalLong player = call.arguments().isEmpty()
+        ? tasks.lastInputPlayer(call.taskId())
+        : OptionalLong.of(queuePlayer(
+            context, ((ObjectValue) call.arguments().getFirst()).value()));
+    if (player.isEmpty()) {
       return BuiltinResult.error(ErrorValue.E_PERM);
-    }
-    long target;
-    if (call.arguments().isEmpty()) {
-      OptionalLong inputPlayer = scheduler.lastInputPlayer(call.taskId());
-      if (inputPlayer.isEmpty()) {
-        return BuiltinResult.error(ErrorValue.E_PERM);
-      }
-      target = inputPlayer.orElseThrow();
-    } else {
-      target = ((ObjectValue) call.arguments().getFirst()).value();
-    }
-    Map.Entry<Long, ConnectionState> selected = readConnection(context, target);
-    if (selected == null) {
-      return BuiltinResult.error(ErrorValue.E_INVARG);
-    }
-    long connectionId = selected.getKey();
-    ConnectionState connection = selected.getValue();
-    if (!connection.pendingInput.isEmpty()) {
-      return BuiltinResult.value(StringValue.of(connection.pendingInput.removeFirst()));
     }
     if (call.arguments().size() == 2 && call.arguments().get(1).isTruthy()) {
-      return BuiltinResult.value(new IntegerValue(0));
+      return tasks.readNow(player.orElseThrow());
     }
-    return awaitInput(context, target, connectionId, Optional.empty());
+    return awaitInput(player.orElseThrow(), Optional.empty());
   }
 
-  /**
-   * read_http(mode [, connection]) after Toast's argument and permission checks
-   * (execute.cc:3636-3673): parses queued input lines one at a time as tasks.cc run_ready_tasks
-   * does, then waits on the connection like read() (tasks.cc make_http_task).
-   */
+  /** read_http(mode [, connection]) after Toast's argument and permission checks. */
   BuiltinResult readHttp(AttemptContext context, BuiltinCall call) {
-    boolean request = ((StringValue) call.arguments().getFirst()).text().equalsIgnoreCase("request");
-    if (call.arguments().size() == 1 && !scheduler.isLastInputTask(call.taskId())) {
+    OptionalLong player = call.arguments().size() == 1
+        ? tasks.lastInputPlayer(call.taskId())
+        : OptionalLong.of(queuePlayer(
+            context, ((ObjectValue) call.arguments().get(1)).value()));
+    if (player.isEmpty()) {
       return BuiltinResult.error(ErrorValue.E_PERM);
     }
-    long target;
-    if (call.arguments().size() == 1) {
-      OptionalLong inputPlayer = scheduler.lastInputPlayer(call.taskId());
-      if (inputPlayer.isEmpty()) {
-        return BuiltinResult.error(ErrorValue.E_PERM);
-      }
-      target = inputPlayer.orElseThrow();
-    } else {
-      target = ((ObjectValue) call.arguments().get(1)).value();
-    }
-    Map.Entry<Long, ConnectionState> selected = readConnection(context, target);
-    if (selected == null) {
-      return BuiltinResult.error(ErrorValue.E_INVARG);
-    }
-    HttpRead http = new HttpRead(request);
-    ConnectionState connection = selected.getValue();
-    while (!connection.pendingInput.isEmpty()) {
-      Optional<MooValue> parsed = http.feed(StringValue.of(connection.pendingInput.removeFirst()));
-      if (parsed.isPresent()) {
-        return BuiltinResult.value(parsed.orElseThrow());
-      }
-    }
-    return awaitInput(context, target, selected.getKey(), Optional.of(http));
+    boolean request = ((StringValue) call.arguments().getFirst()).text().equalsIgnoreCase("request");
+    return awaitInput(player.orElseThrow(), Optional.of(new HttpRead(request)));
   }
 
-  private BuiltinResult awaitInput(
-      AttemptContext context, long target, long connectionId, Optional<HttpRead> http) {
-    CompletableFuture<BuiltinResult> completion = new CompletableFuture<>();
-    context.readRegistrations.add(new ReadRegistration(connectionId, completion, http));
-    return BuiltinResult.hostWork(
-        new ReadWait(target, () -> awaitRead(connectionId, completion)));
+  private BuiltinResult awaitInput(long player, Optional<HttpRead> http) {
+    return tasks.canRead(player)
+        ? BuiltinResult.hostWork(new ReadWait(player, http))
+        : BuiltinResult.error(ErrorValue.E_INVARG);
   }
 
-  private static Map.@org.jspecify.annotations.Nullable Entry<Long, ConnectionState> readConnection(
-      AttemptContext context, long target) {
-    ConnectionState direct = context.sessions.get(target);
-    if (direct != null) {
-      return Map.entry(target, direct);
-    }
-    for (Map.Entry<Long, ConnectionState> entry : context.sessions.entrySet()) {
-      if (context.connections.connectionPlayer(entry.getKey()).orElse(Long.MIN_VALUE) == target) {
-        return entry;
-      }
-    }
-    return null;
-  }
-
-  /**
-   * Host work for a task blocked in read() on {@code player}'s connection. Toast keeps such a task
-   * on the player's task queue (tasks.cc list_for_reading_task), not on the background thread pool.
-   */
-  record ReadWait(long player, Callable<BuiltinResult> await) implements Callable<BuiltinResult> {
+  /** Marks a task as reading {@code player}'s input. Its queue wakes it; nothing calls this. */
+  record ReadWait(long player, Optional<HttpRead> http) implements Callable<BuiltinResult> {
     @Override
-    public BuiltinResult call() throws Exception {
-      return await.call();
-    }
-  }
-
-  @SuppressWarnings("ReferenceEquality") // the registration is identified by its own future
-  BuiltinResult awaitRead(
-      long connectionId, CompletableFuture<BuiltinResult> completion) throws Exception {
-    try {
-      return completion.get();
-    } finally {
-      synchronized (runtime) {
-        PendingRead pending = pendingReads.get(connectionId);
-        if (pending != null && pending.completion() == completion) {
-          pendingReads.remove(connectionId);
-        }
-      }
-    }
-  }
-
-  boolean hasPendingRead(long connectionId) {
-    synchronized (runtime) {
-      return pendingReads.containsKey(connectionId);
-    }
-  }
-
-  boolean deliverPendingRead(long connectionId, String line) {
-    synchronized (runtime) {
-      PendingRead pending = pendingReads.get(connectionId);
-      if (pending == null) {
-        return false;
-      }
-      if (pending.http().isPresent()) {
-        // tasks.cc run_ready_tasks: each input line is consumed by the parser; the reader
-        // resumes only when the parse finishes.
-        Optional<MooValue> parsed = pending.http().orElseThrow().feed(StringValue.of(line));
-        if (parsed.isPresent()) {
-          pendingReads.remove(connectionId);
-          pending.completion().complete(BuiltinResult.value(parsed.orElseThrow()));
-        }
-        return true;
-      }
-      pendingReads.remove(connectionId);
-      pending.completion().complete(BuiltinResult.value(StringValue.of(line)));
-      return true;
-    }
-  }
-
-  /**
-   * Resumes readers whose connection has closed with E_INVARG, as Toast's run_ready_tasks does
-   * for a reading queue that is out of input (tasks.cc:1656-1670).
-   */
-  void failReadsWithoutConnection(Set<Long> publishedConnections) {
-    synchronized (runtime) {
-      var pending = pendingReads.entrySet().iterator();
-      while (pending.hasNext()) {
-        Map.Entry<Long, PendingRead> entry = pending.next();
-        if (!publishedConnections.contains(entry.getKey())) {
-          pending.remove();
-          entry.getValue().completion().complete(BuiltinResult.error(ErrorValue.E_INVARG));
-        }
-      }
+    public BuiltinResult call() {
+      throw new IllegalStateException("a reading task waits on its player's queue");
     }
   }
 
@@ -231,18 +111,11 @@ final class ConnectionIo {
     if (connection == null) {
       return BuiltinResult.error(ErrorValue.E_INVARG);
     }
+    long player = queuePlayer(context, connectionId);
     if (option == ConnectionBuiltins.ConnectionOption.HOLD_INPUT) {
-      boolean release = connection.holdInput && !value.isTruthy();
-      connection.holdInput = value.isTruthy();
-      if (release) {
-        List<String> pendingInput = List.copyOf(connection.pendingInput);
-        connection.pendingInput.clear();
-        for (String line : pendingInput) {
-          context.effects.add(RuntimeEffect.input(connectionId, line));
-        }
-      }
+      tasks.setHoldInput(player, value.isTruthy());
     } else if (option == ConnectionBuiltins.ConnectionOption.DISABLE_OOB) {
-      connection.disableOob = value.isTruthy();
+      tasks.setDisableOutOfBand(player, value.isTruthy());
     } else if (option == ConnectionBuiltins.ConnectionOption.BINARY) {
       connection.binary = value.isTruthy();
       long binaryConnectionId = connectionId;
@@ -254,10 +127,8 @@ final class ConnectionIo {
       context.effects.add(RuntimeEffect.keepAlive(connectionId, connection.keepAlive));
     } else if (option == ConnectionBuiltins.ConnectionOption.INTRINSIC_COMMANDS) {
       context.connections.setIntrinsicCommands(connectionId, (ListValue) value);
-    } else if (value instanceof StringValue command && command.length() > 0) {
-      connection.flushCommand = Optional.of(command.text());
     } else {
-      connection.flushCommand = Optional.empty();
+      tasks.setFlushCommand(player, value instanceof StringValue command ? command.text() : "");
     }
     return BuiltinResult.value(new IntegerValue(0));
   }
@@ -278,6 +149,10 @@ final class ConnectionIo {
     if (target != programmer && !wizard) {
       return BuiltinResult.error(ErrorValue.E_PERM);
     }
+    long player = queuePlayer(context, connectionId.orElseThrow());
+    String flushCommand = tasks.flushCommand(player);
+    int holdInput = tasks.holdInput(player) ? 1 : 0;
+    int disableOob = tasks.disableOutOfBand(player) ? 1 : 0;
     if (arguments.size() == 2) {
       String option =
           ((StringValue) arguments.get(1)).text()
@@ -285,9 +160,9 @@ final class ConnectionIo {
       MooValue value =
           switch (option) {
             case "binary" -> new IntegerValue(connection.binary ? 1 : 0);
-            case "flush-command" -> StringValue.of(connection.flushCommand.orElse(""));
-            case "hold-input" -> new IntegerValue(connection.holdInput ? 1 : 0);
-            case "disable-oob" -> new IntegerValue(connection.disableOob ? 1 : 0);
+            case "flush-command" -> StringValue.of(flushCommand);
+            case "hold-input" -> new IntegerValue(holdInput);
+            case "disable-oob" -> new IntegerValue(disableOob);
             case "keep-alive" -> connection.keepAlive.toValue();
             case "intrinsic-commands" ->
                 context.connections
@@ -303,9 +178,9 @@ final class ConnectionIo {
     options.add(connectionOptionPair("binary", new IntegerValue(connection.binary ? 1 : 0)));
     options.add(
         connectionOptionPair(
-            "flush-command", StringValue.of(connection.flushCommand.orElse(""))));
-    options.add(connectionOptionPair("hold-input", new IntegerValue(connection.holdInput ? 1 : 0)));
-    options.add(connectionOptionPair("disable-oob", new IntegerValue(connection.disableOob ? 1 : 0)));
+            "flush-command", StringValue.of(flushCommand)));
+    options.add(connectionOptionPair("hold-input", new IntegerValue(holdInput)));
+    options.add(connectionOptionPair("disable-oob", new IntegerValue(disableOob)));
     options.add(connectionOptionPair("keep-alive", connection.keepAlive.toValue()));
     options.add(
         connectionOptionPair(
@@ -342,8 +217,7 @@ final class ConnectionIo {
     source.switched = oldPlayer;
     if (destinationId.isPresent()) {
       long redirectedId = destinationId.orElseThrow();
-      ConnectionState redirected = context.sessions.remove(redirectedId);
-      context.connections.closeConnection(redirectedId);
+      ConnectionState redirected = runtime.removeSession(context, redirectedId);
       source.switched = newPlayer;
       if (!silent && redirected != null && redirected.printMessages) {
         context.effects.add(RuntimeEffect.write(redirectedId,
@@ -423,72 +297,6 @@ final class ConnectionIo {
                 StringValue.of(connection.prefix.orElse("")), StringValue.of(connection.suffix.orElse("")))));
   }
 
-  BuiltinResult queueInfo(AttemptContext context,
-      List<MooValue> arguments, WorldTxn world, long programmer, TaskRegistry taskRegistry) {
-    if (arguments.isEmpty()) {
-      Set<Long> players = new LinkedHashSet<>();
-      for (Map.Entry<Long, ConnectionState> entry : context.sessions.entrySet()) {
-        players.add(context.connections.connectionPlayer(entry.getKey()).orElse(entry.getKey()));
-      }
-      players.addAll(taskRegistry.queuePlayers());
-      return BuiltinResult.value(
-          new ListValue(players.stream().map(ObjectValue::new).map(MooValue.class::cast).toList()));
-    }
-
-    long target = ((ObjectValue) arguments.getFirst()).value();
-    long backgroundTasks = taskRegistry.backgroundTaskCount(target);
-    boolean wizard =
-        world.isWizard(programmer);
-    if (!wizard) {
-      return BuiltinResult.value(new IntegerValue(backgroundTasks));
-    }
-
-    Map.Entry<Long, ConnectionState> selected = null;
-    for (Map.Entry<Long, ConnectionState> entry : context.sessions.entrySet()) {
-      if (entry.getKey() == target
-          || context.connections.connectionPlayer(entry.getKey()).orElse(Long.MIN_VALUE)
-              == target) {
-        selected = entry;
-        break;
-      }
-    }
-    if (selected == null && backgroundTasks == 0) {
-      return BuiltinResult.value(new IntegerValue(0));
-    }
-
-    ConnectionState connection = selected == null ? null : selected.getValue();
-    long player =
-        selected == null
-            ? target
-            : context.connections.connectionPlayer(selected.getKey()).orElse(target);
-    long inputLength =
-        connection == null
-            ? 0
-            : connection.pendingInput.stream().mapToLong(String::length).sum();
-    Map<MooValue, MooValue> values = new LinkedHashMap<>();
-    values.put(StringValue.of("player"), new ObjectValue(player));
-    values.put(
-        StringValue.of("handler"),
-        new ObjectValue(connection == null ? -1 : connection.listenerHandler));
-    values.put(StringValue.of("connected"), BooleanValue.of(connection != null));
-    values.put(StringValue.of("total_input_length"), new IntegerValue(inputLength));
-    values.put(StringValue.of("last_input_task_id"), new IntegerValue(scheduler.lastInputTask(player)));
-    values.put(
-        StringValue.of("input_suspended"),
-        BooleanValue.of(connection != null && connection.holdInput));
-    values.put(StringValue.of("usage"), new IntegerValue(0));
-    values.put(StringValue.of("num_bg_tasks"), new IntegerValue(backgroundTasks));
-    // Toast's queue_info() exposes hold_input from its zero-valued usage field.
-    values.put(StringValue.of("hold_input"), BooleanValue.FALSE);
-    values.put(
-        StringValue.of("disable_oob"),
-        BooleanValue.of(connection != null && connection.disableOob));
-    values.put(StringValue.of("reading"), BooleanValue.FALSE);
-    values.put(StringValue.of("parsing"), BooleanValue.FALSE);
-    values.put(StringValue.of("reading_task_id"), new IntegerValue(0));
-    return BuiltinResult.value(new MapValue(values));
-  }
-
   BuiltinResult flushInput(AttemptContext context,
       List<MooValue> arguments, WorldTxn world, long programmer) {
     long target = ((ObjectValue) arguments.getFirst()).value();
@@ -498,32 +306,11 @@ final class ConnectionIo {
       return BuiltinResult.error(ErrorValue.E_PERM);
     }
 
-    Map.Entry<Long, ConnectionState> selected = null;
-    for (Map.Entry<Long, ConnectionState> entry : context.sessions.entrySet()) {
-      if (entry.getKey() == target
-          || context.connections.connectionPlayer(entry.getKey()).orElse(Long.MIN_VALUE)
-              == target) {
-        selected = entry;
-        break;
-      }
-    }
-    if (selected == null) {
-      return BuiltinResult.value(new IntegerValue(0));
-    }
-
-    ConnectionState connection = selected.getValue();
-    List<String> pending = List.copyOf(connection.pendingInput);
-    connection.pendingInput.clear();
-    if (arguments.size() == 2 && arguments.get(1).isTruthy()) {
-      List<String> output = new ArrayList<>();
-      if (pending.isEmpty()) {
-        output.add(">> No pending input to flush...");
-      } else {
-        output.add(">> Flushing the following pending input:");
-        pending.forEach(line -> output.add(">>     " + line));
-        output.add(">> (Done flushing)");
-      }
-      context.effects.add(RuntimeEffect.write(selected.getKey(), output));
+    List<String> report = tasks.flushInput(queuePlayer(context, target))
+        .orElse(List.of(">> No pending input to flush..."));
+    OptionalLong connectionId = context.connections.connectionId(target);
+    if (arguments.size() == 2 && arguments.get(1).isTruthy() && connectionId.isPresent()) {
+      context.effects.add(RuntimeEffect.write(connectionId.orElseThrow(), report));
     }
     return BuiltinResult.value(new IntegerValue(0));
   }
@@ -534,20 +321,8 @@ final class ConnectionIo {
 
   void applyForcedInputRequests(AttemptContext context, VmState task) {
     for (ConnectionBuiltins.ForcedInputRequest request : task.effects().drainForcedInputRequests()) {
-      long connectionId = request.target();
-      if (!context.sessions.containsKey(connectionId)) {
-        for (Map.Entry<Long, ConnectionState> entry : context.sessions.entrySet()) {
-          if (context.connections.connectionPlayer(entry.getKey()).orElse(Long.MIN_VALUE)
-              == request.target()) {
-            connectionId = entry.getKey();
-            break;
-          }
-        }
-      }
-      if (!context.sessions.containsKey(connectionId)) {
-        continue;
-      }
-      context.effects.add(RuntimeEffect.input(connectionId, request.line()));
+      scheduler.forceInput(queuePlayer(context, request.target()),
+          context.connections.connectionId(request.target()), request.line(), request.atFront());
     }
   }
 
@@ -573,7 +348,8 @@ final class ConnectionIo {
     }
   }
 
-  void applyBootPlayerTargets(AttemptContext context, VmState task, long taskPlayer) {
+  /** Marks connections to close once the task stops (server.cc boot_player sets disconnect_me). */
+  void applyBootPlayerTargets(AttemptContext context, VmState task) {
     for (long target : task.effects().drainBootPlayerTargets()) {
       long connectionId = target;
       ConnectionState connection = context.sessions.get(connectionId);
@@ -591,20 +367,26 @@ final class ConnectionIo {
         continue;
       }
 
-      long disconnectedPlayer = context.connections.connectionPlayer(connectionId).orElse(target);
-      if (disconnectedPlayer == taskPlayer) {
-        long outputConnectionId = connectionId;
-        if (listenerControl.isPresent()) {
-          context.effects.add(RuntimeEffect.write(outputConnectionId, task.effects().output()));
-        }
+      context.connections.markDisconnecting(connectionId);
+      context.disconnecting.add(connectionId);
+    }
+  }
+
+  /** Closes the connections a task booted (server.cc main_loop). */
+  void disconnectBooted(AttemptContext context) {
+    for (long connectionId : List.copyOf(context.disconnecting)) {
+      context.disconnecting.remove(connectionId);
+      ConnectionState connection = context.sessions.get(connectionId);
+      if (connection == null) {
+        continue;
       }
+      long disconnectedPlayer = context.connections.connectionPlayer(connectionId).orElse(connectionId);
       long listenerHandler = connection.listenerHandler;
       List<String> lines = new ArrayList<>();
       if (connection.printMessages) {
         lines.addAll(runtime.serverMessage(context, listenerHandler, "boot_msg", "*** Disconnected ***"));
       }
-      context.sessions.remove(connectionId);
-      context.connections.closeConnection(connectionId);
+      runtime.removeSession(context, connectionId);
       Optional<ResolvedVerb> disconnected = context.world.resolveVerb(listenerHandler, "user_disconnected", true);
       if (disconnected.isPresent()) {
         context.spawnedSteps
@@ -648,8 +430,7 @@ final class ConnectionIo {
       }
 
       ConnectionState connection = entry.getValue();
-      context.sessions.remove(connectionId);
-      context.connections.closeConnection(connectionId);
+      runtime.removeSession(context, connectionId);
       List<String> lines = new ArrayList<>();
       if (connection.printMessages) {
         lines.addAll(
@@ -657,21 +438,6 @@ final class ConnectionIo {
       }
       if (listenerControl.isPresent()) {
         context.effects.add(RuntimeEffect.boot(connectionId, lines));
-      }
-    }
-  }
-
-  void registerReads(List<ReadRegistration> readRegistrations, Set<Long> publishedConnections) {
-    synchronized (runtime) {
-      for (ReadRegistration registration : readRegistrations) {
-        if (!publishedConnections.contains(registration.connectionId())) {
-          registration.completion().complete(BuiltinResult.error(ErrorValue.E_INVARG));
-        } else if (pendingReads.putIfAbsent(
-                registration.connectionId(),
-                new PendingRead(registration.completion(), registration.http()))
-            != null) {
-          registration.completion().complete(BuiltinResult.error(ErrorValue.E_INVARG));
-        }
       }
     }
   }

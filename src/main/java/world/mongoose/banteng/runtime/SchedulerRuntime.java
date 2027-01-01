@@ -2,7 +2,6 @@ package world.mongoose.banteng.runtime;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalLong;
 import world.mongoose.banteng.builtin.BuiltinCatalog;
 import world.mongoose.banteng.builtin.BuiltinHosts;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
@@ -14,10 +13,11 @@ import world.mongoose.banteng.world.WorldTxn;
 
 /** Runtime callbacks used by the deterministic publication scheduler. */
 public interface SchedulerRuntime {
-  OptionalLong connectionPlayer(long connectionId);
   boolean loginTimeoutIsCurrent(long connectionId, long generation);
-  OptionalLong inputTaskPlayer(long connectionId, String line);
-  MooRuntime.AttemptContext openAttempt(WorldTxn transaction, long taskId);
+  MooRuntime.AttemptContext openAttempt(
+      WorldTxn transaction, long taskId, boolean irrevocableAuthorized);
+  /** Does what Toast's main loop does after each task: booted, recycled, switched players. */
+  void finishAttempt(MooRuntime.AttemptContext context);
   BuiltinHosts builtinHosts(MooRuntime.AttemptContext context);
   MooRuntime.RuntimeStep execute(MooRuntime.AttemptContext context,
       MooRuntime.RuntimeContinuation continuation, Optional<VmSnapshot> completedVm);
@@ -37,8 +37,13 @@ public interface SchedulerRuntime {
   Optional<List<String>> suspendedInputOutput(MooRuntime.AttemptContext context,
       MooRuntime.RuntimeContinuation continuation, VmState state);
   void writeConnectionOutput(long connectionId, List<String> output);
-  void writeDetachedOutput(long player, List<String> output);
+  void writeDetachedOutput(
+      MooRuntime.AttemptContext context, long player, List<String> output);
   boolean sessionsAreCurrent(MooRuntime.AttemptContext context);
   void publishAttempt(MooRuntime.AttemptContext context, WorldSnapshot committedWorld);
+  /** Closes connections and writes checkpoints, after the task's output and its own suspension. */
+  void publishDeferred(MooRuntime.AttemptContext context, WorldSnapshot committedWorld);
   List<MooRuntime.RuntimeStep> takeSpawnedSteps(MooRuntime.AttemptContext context);
+  /** Records a task that ended by an internal failure rather than a MOO error. Never throws. */
+  void reportTaskFailure(long taskId, Throwable failure);
 }

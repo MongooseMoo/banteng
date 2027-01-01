@@ -2,7 +2,8 @@ package world.mongoose.banteng.vm;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.OptionalLong;
+import java.util.Optional;
+import java.util.Set;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
@@ -135,22 +136,36 @@ final class ErrorOps {
       }
       return;
     }
-    details = completeErrorDetails(state, error, details);
+    // Toast raise_error (execute.cc:536-572): an error no active handler catches unwinds as
+    // FIN_UNCAUGHT, passing every except and running every finally.
+    boolean caught = state.activeFrames().stream().anyMatch(frame -> catchesHere(frame, error));
+    ListValue exception = exceptionTuple(error, completeErrorDetails(state, error, details));
+    if (!caught) {
+      state.keepUncaughtReport(error, exception);
+    }
+    unwind(
+        state,
+        caught ? new VmSnapshot.Raise(exception) : new VmSnapshot.Uncaught(exception),
+        world);
+  }
+
+  /** Unwinds the stack to the handler of a raised or uncaught error (execute.cc unwind_stack). */
+  static void unwind(VmState state, VmSnapshot.FinallyState reason, WorldTxn world) {
+    Optional<ListValue> exception = switch (reason) {
+      case VmSnapshot.Raise raise -> Optional.of(raise.exception());
+      case VmSnapshot.Uncaught uncaught when uncaught.value() instanceof ListValue tuple ->
+          Optional.of(tuple);
+      default -> Optional.empty();
+    };
+    MooValue error = exception.map(tuple -> tuple.elements().getFirst()).orElse(ErrorValue.E_NONE);
+    boolean catchable = reason instanceof VmSnapshot.Raise;
     state.beginError(error);
     while (true) {
       Frame frame = state.currentFrame();
       while (!frame.handlers.isEmpty()) {
         ActiveHandler handler = frame.handlers.getFirst();
-        if (handler.phase == HandlerPhase.TRY
-            && handler.specification.catchTarget() >= 0
-            && catches(handler, error)) {
-          while (frame.operandStack.size() > handler.operandDepth) {
-            frame.operandStack.pop();
-          }
-          while (!frame.indexCollections.isEmpty()
-              && frame.indexCollections.getFirst().operandDepth() > handler.operandDepth) {
-            frame.indexCollections.pop();
-          }
+        if (catchable && catchesHere(handler, error)) {
+          frame.cutOperands(handler.operandDepth);
           if (handler.specification.structuredCatchBinding()) {
             frame.handlers.pop();
             while (!frame.handlers.isEmpty()
@@ -162,10 +177,7 @@ final class ErrorOps {
           }
           MooValue catchValue = error;
           if (handler.specification.structuredCatchBinding()) {
-            List<MooValue> elements = new ArrayList<>();
-            elements.add(error);
-            elements.addAll(details.elements());
-            catchValue = new ListValue(elements);
+            catchValue = exception.orElseThrow();
           }
           MooValue boundValue = catchValue;
           if (handler.specification.structuredCatchBinding()
@@ -180,32 +192,48 @@ final class ErrorOps {
             frame.locals[handler.specification.catchSlot()] = boundValue;
           }
           state.clearPendingError();
-          frame.instructionPointer = handler.specification.catchTarget();
+          frame.leaveTo(handler.specification.catchTarget());
           return;
         }
         frame.handlers.pop();
         if (handler.specification.finallyTarget() >= 0) {
-          while (frame.operandStack.size() > handler.operandDepth) {
-            frame.operandStack.pop();
-          }
-          while (!frame.indexCollections.isEmpty()
-              && frame.indexCollections.getFirst().operandDepth() > handler.operandDepth) {
-            frame.indexCollections.pop();
-          }
-          frame.finallyContinuations.push(new VmSnapshot.Raise(exceptionTuple(error, details)));
+          frame.runFinally(handler, reason);
           state.clearPendingError();
-          frame.instructionPointer = handler.specification.finallyTarget();
           return;
         }
       }
-      OptionalLong recycleTarget = frame.recycleTarget;
       if (!state.unwindChildFrame()) {
-        state.failUncaught(error, exceptionTuple(error, details));
+        exception.ifPresentOrElse(
+            tuple -> state.failUncaught(error, tuple), state::abortSilently);
         return;
       }
-      if (recycleTarget.isPresent()) {
-        world.recycleObject(recycleTarget.orElseThrow());
-      }
+      finishAbandonedBuiltin(frame, world);
+    }
+  }
+
+  /**
+   * Finishes the builtins whose verbs an aborted task left running, innermost first
+   * (execute.cc abort_task, unwind_stack FIN_ABORT).
+   */
+  static void finishAbandonedBuiltins(VmState state, WorldTxn world) {
+    List<Frame> frames = state.activeFrames();
+    for (int index = 0; index + 1 < frames.size(); index++) {
+      finishAbandonedBuiltin(frames.get(index), world);
+    }
+  }
+
+  /**
+   * Finishes the builtin that called {@code abandoned}, which raised or was aborted: the builtin
+   * gets zero as the verb's answer and the verb's programmer as its own, calls no more verbs, and
+   * its own errors are dropped (execute.cc unwind_stack).
+   */
+  private static void finishAbandonedBuiltin(Frame abandoned, WorldTxn world) {
+    if (abandoned.recycleTarget.isPresent()) {
+      world.recycleObject(abandoned.recycleTarget.orElseThrow());
+    } else if (abandoned.anonymousRecycleTarget.isPresent()) {
+      world.removeAnonymousObjects(Set.of(abandoned.anonymousRecycleTarget.orElseThrow()));
+    } else if (abandoned.returnMode == VmState.ReturnMode.MOVE_ACCEPT) {
+      MoveOps.finishAbandonedAccept(abandoned, world);
     }
   }
 
@@ -230,14 +258,7 @@ final class ErrorOps {
     for (int index = 0; index < active.size(); index++) {
       Frame frame = active.get(index);
       frames.add(tracebackFrame(frame, origin));
-      boolean catchesHere =
-          frame.handlers.stream()
-              .anyMatch(
-                  handler ->
-                      handler.phase == HandlerPhase.TRY
-                          && handler.specification.catchTarget() >= 0
-                          && catches(handler, error));
-      if (catchesHere) {
+      if (catchesHere(frame, error)) {
         break;
       }
       if (index + 1 < active.size()) frame.builtinStackFrame(active.get(index + 1), true).ifPresent(frames::add);
@@ -271,6 +292,16 @@ final class ErrorOps {
 
   private static MooValue tracebackReference(MooValue value) {
     return value instanceof AnonymousObjectValue ? new AnonymousObjectValue() : value;
+  }
+
+  private static boolean catchesHere(Frame frame, MooValue error) {
+    return frame.handlers.stream().anyMatch(handler -> catchesHere(handler, error));
+  }
+
+  private static boolean catchesHere(ActiveHandler handler, MooValue error) {
+    return handler.phase == HandlerPhase.TRY
+        && handler.specification.catchTarget() >= 0
+        && catches(handler, error);
   }
 
   private static boolean catches(ActiveHandler handler, MooValue error) {

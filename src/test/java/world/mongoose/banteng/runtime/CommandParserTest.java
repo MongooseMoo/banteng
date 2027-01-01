@@ -6,6 +6,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
+import world.mongoose.banteng.world.CommandWords;
 import world.mongoose.banteng.world.Prepositions;
 import world.mongoose.banteng.world.PropertyPerms;
 import world.mongoose.banteng.world.WorldObject;
@@ -16,18 +17,18 @@ final class CommandParserTest {
   @Test
   void tokenizesLikeToastParseIntoWords() {
     // Expected values observed by compiling the original parse_cmd.cc:34-79 function.
-    assertEquals(List.of("foo\tbar", "baz"), CommandParser.words("foo\tbar baz"));
-    assertEquals(List.of("foo"), CommandParser.words("foo\\"));
-    assertEquals(List.of(""), CommandParser.words("\"\""));
-    assertEquals(List.of("abcd efgh", "ij"), CommandParser.words("ab\"cd ef\"gh ij"));
-    assertEquals(List.of("", "tail"), CommandParser.words("  \"\" tail  "));
-    assertEquals(List.of("a b", "c\"d"), CommandParser.words("a\\ b c\\\"d"));
-    assertEquals(List.of(), CommandParser.words("   "));
+    assertEquals(List.of("foo\tbar", "baz"), CommandWords.split("foo\tbar baz"));
+    assertEquals(List.of("foo"), CommandWords.split("foo\\"));
+    assertEquals(List.of(""), CommandWords.split("\"\""));
+    assertEquals(List.of("abcd efgh", "ij"), CommandWords.split("ab\"cd ef\"gh ij"));
+    assertEquals(List.of("", "tail"), CommandWords.split("  \"\" tail  "));
+    assertEquals(List.of("a b", "c\"d"), CommandWords.split("a\\ b c\\\"d"));
+    assertEquals(List.of(), CommandWords.split("   "));
   }
 
   @Test
   void preservesShortcutSpacingAndOriginalGateWords() {
-    assertEquals(List.of(":", "waves"), CommandParser.words(":  waves"));
+    assertEquals(List.of(":", "waves"), CommandWords.split(":  waves"));
     CommandParser.ParsedCommand parsed = CommandParser.parse("  :  waves");
     assertEquals("emote", parsed.verb());
     assertEquals("  waves", parsed.argstr());
@@ -64,6 +65,20 @@ final class CommandParserTest {
     assertEquals(-2, Prepositions.parse("any"));
     assertEquals(14, Prepositions.parse("#14"));
     assertEquals(Integer.MIN_VALUE, Prepositions.parse("15"));
+  }
+
+  @Test
+  void readsPrepositionsLikeToastMatchPrep() {
+    // verbs.cc:143-153 and db_verbs.cc:120-181.
+    assertEquals(1, Prepositions.parse("#at"));
+    assertEquals(1, Prepositions.parse("at/zzz"));
+    assertEquals(2, Prepositions.parse("in  front  of"));
+    assertEquals(1, Prepositions.parse("\"at\""));
+    assertEquals(3, Prepositions.parse("03"));
+    for (String rejected : List.of("#15", "+3", "#", "##3", "3 ", "/with", "3/with", "at home",
+        "\"in front of\"", "#any", "none/with")) {
+      assertEquals(Integer.MIN_VALUE, Prepositions.parse(rejected), rejected);
+    }
   }
 
   @Test

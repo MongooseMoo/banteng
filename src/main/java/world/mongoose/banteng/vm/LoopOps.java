@@ -3,6 +3,7 @@ package world.mongoose.banteng.vm;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import world.mongoose.banteng.bytecode.BytecodeProgram.Instruction;
 import world.mongoose.banteng.value.MooValue;
@@ -82,21 +83,24 @@ final class LoopOps {
             new ListValue(tuple.subList(1, tuple.size())),
             world);
       }
-      case VmSnapshot.Uncaught uncaught ->
-          state.failUncaught(uncaught.value());
+      case VmSnapshot.Uncaught uncaught -> ErrorOps.unwind(state, uncaught, world);
       case VmSnapshot.Return returned -> routeReturnInternal(state, returned.value(), world);
-      case VmSnapshot.Exit exit -> {
-        while (frame.operandStack.size() > exit.operandDepth()) {
-          frame.operandStack.pop();
-        }
-        frame.loops.entrySet().removeIf(
-            entry -> {
-              Instruction iterate = frame.program.instructions().get(entry.getKey());
-              return target(iterate) <= exit.target();
-            });
-        frame.instructionPointer = exit.target();
+      case VmSnapshot.Exit exit -> exit(frame, exit);
+    }
+  }
+
+  /** Leaves blocks for a break or continue, running each finally on the way (EOP_EXIT). */
+  static void exit(Frame frame, VmSnapshot.Exit exit) {
+    while (!frame.handlers.isEmpty()
+        && !frame.handlers.getFirst().specification.encloses(exit.target())) {
+      ActiveHandler handler = frame.handlers.pop();
+      if (handler.specification.finallyTarget() >= 0) {
+        frame.runFinally(handler, exit);
+        return;
       }
     }
+    frame.cutOperands(exit.operandDepth());
+    frame.leaveTo(exit.target());
   }
 
   static void iterate(Instruction instruction, Frame frame, VmState state, WorldTxn world) {
@@ -120,6 +124,10 @@ final class LoopOps {
                 map.orderedEntries().stream().map(Map.Entry::getKey).findFirst());
       } else {
         // Toast execute.cc EOP_FOR_LIST_1 and EOP_FOR_LIST_2.
+        if (!frame.debug) {
+          frame.instructionPointer = target(instruction);
+          return;
+        }
         ErrorOps.typeMismatch(state, iterable.type(), world,
             MooValue.Type.STRING, MooValue.Type.LIST, MooValue.Type.MAP);
         return;
@@ -202,6 +210,10 @@ final class LoopOps {
       } else {
         // Toast execute.cc OP_FOR_RANGE: the upper bound is blamed unless it is an integer or
         // object, then the lower.
+        if (!frame.debug) {
+          frame.instructionPointer = target(instruction);
+          return;
+        }
         boolean endScalar = endValue instanceof IntegerValue || endValue instanceof ObjectValue;
         ErrorOps.typeMismatch(state, endScalar ? startValue.type() : endValue.type(), world,
             MooValue.Type.INTEGER, MooValue.Type.OBJECT);
@@ -297,18 +309,10 @@ final class LoopOps {
 
   private static void routeReturnInternal(VmState state, MooValue value, WorldTxn world) {
     Frame frame = state.currentFrame();
-    if (!frame.finallyContinuations.isEmpty()) {
-      frame.finallyContinuations.pop();
-    }
     while (!frame.handlers.isEmpty()) {
       ActiveHandler handler = frame.handlers.pop();
       if (handler.specification.finallyTarget() >= 0) {
-        while (frame.operandStack.size() > handler.operandDepth) {
-          frame.operandStack.pop();
-        }
-        frame.finallyContinuations.push(
-            new VmSnapshot.Return(value));
-        frame.instructionPointer = handler.specification.finallyTarget();
+        frame.runFinally(handler, new VmSnapshot.Return(value));
         return;
       }
     }
@@ -324,6 +328,8 @@ final class LoopOps {
     }
     if (frame.anonymousRecycleTarget.isPresent()) {
       state.unwindChildFrame();
+      // The object may already be gone, as when its parents changed.
+      world.removeAnonymousObjects(Set.of(frame.anonymousRecycleTarget.orElseThrow()));
       state.currentFrame().operandStack.push(new IntegerValue(0));
       return;
     }

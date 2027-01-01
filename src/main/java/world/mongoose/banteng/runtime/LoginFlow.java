@@ -14,6 +14,7 @@ import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.vm.MooVm.RootVerbCall;
+import world.mongoose.banteng.world.CommandWords;
 import world.mongoose.banteng.world.WorldTxn.ResolvedVerb;
 import world.mongoose.banteng.vm.VmState;
 import world.mongoose.banteng.runtime.MooRuntime.AttemptContext;
@@ -123,7 +124,7 @@ final class LoginFlow {
     }
     ResolvedVerb login = context.world.resolveVerb(connection.listenerHandler, "do_login_command", true).orElseThrow();
     List<MooValue> arguments = new ArrayList<>();
-    for (String word : CommandParser.words(loginLine)) {
+    for (String word : CommandWords.split(loginLine)) {
       arguments.add(StringValue.of(word));
     }
     RootVerbCall locals =
@@ -218,8 +219,7 @@ final class LoginFlow {
           context.effects.add(RuntimeEffect.write(connectionId, newLines));
           context.effects.add(RuntimeEffect.boot(redirectedConnectionId, List.of()));
         }
-        context.sessions.remove(existingConnectionId);
-        context.connections.closeConnection(existingConnectionId);
+        runtime.removeSession(context, existingConnectionId);
 
         if (sameListener) {
           Optional<ResolvedVerb> userReconnected =
@@ -455,8 +455,7 @@ final class LoginFlow {
     if (listenerControl.isPresent()) {
       context.effects.add(RuntimeEffect.boot(connectionId, lines));
     }
-    context.sessions.remove(connectionId);
-    context.connections.closeConnection(connectionId);
+    runtime.removeSession(context, connectionId);
     return RuntimeStep.loginTimeout(new LoginTimeoutResult.TimedOut(lines), List.of());
   }
 

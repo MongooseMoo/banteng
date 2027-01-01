@@ -890,7 +890,7 @@ final class BuiltinCatalogTest {
                 Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
           Optional.of(ErrorValue.E_PERM),
@@ -1054,7 +1054,7 @@ final class BuiltinCatalogTest {
     for (BuiltinSpec spec : List.of(idle, connected)) {
       assertEquals(List.of(shape), spec.callShapes());
       assertSame(BuiltinPermissionRule.ANY, spec.permission());
-      assertEquals(false, spec.irrevocable());
+      assertEquals(true, spec.irrevocable());
     }
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
@@ -1518,7 +1518,7 @@ final class BuiltinCatalogTest {
                 Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       connections.openConnection(-2, info);
       connections.switchConnectionPlayer(-2, 2);
@@ -1591,7 +1591,7 @@ final class BuiltinCatalogTest {
                 Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       BuiltinResult negative =
           invoke(
@@ -1601,7 +1601,7 @@ final class BuiltinCatalogTest {
               transaction,
               1);
       assertEquals(
-          new BuiltinResult.ForceInput(-2, "audit-queue-login"), negative);
+          new BuiltinResult.ForceInput(-2, "audit-queue-login", false), negative);
 
       BuiltinResult self =
           invoke(
@@ -1610,7 +1610,7 @@ final class BuiltinCatalogTest {
               List.of(new ObjectValue(2), string("auditq"), new IntegerValue(1)),
               transaction,
               2);
-      assertEquals(new BuiltinResult.ForceInput(2, "auditq"), self);
+      assertEquals(new BuiltinResult.ForceInput(2, "auditq", true), self);
       assertEquals(
           Optional.of(ErrorValue.E_PERM),
           error(invoke(
@@ -2091,7 +2091,7 @@ final class BuiltinCatalogTest {
         List.of(new CallShape(List.of(), List.of(Set.of(ArgType.ANY)), Optional.empty())),
         listeners.callShapes());
     assertSame(BuiltinPermissionRule.ANY, listeners.permission());
-    assertEquals(false, listeners.irrevocable());
+    assertEquals(true, listeners.irrevocable());
 
     BuiltinSpec unlisten = catalog.spec("unlisten").orElseThrow();
     assertEquals(
@@ -4282,7 +4282,7 @@ final class BuiltinCatalogTest {
         List.of(
             new CallShape(
                 List.of(Set.of(ArgType.FLOAT)),
-                List.of(Set.of(ArgType.FLOAT)),
+                List.of(Set.of(ArgType.FLOAT), Set.of(ArgType.INTEGER)),
                 Optional.empty())),
         frandom.callShapes());
     BuiltinSpec randomBytes = catalog.spec("random_bytes").orElseThrow();
@@ -4396,6 +4396,17 @@ final class BuiltinCatalogTest {
                   transaction,
                   1)
               ));
+      for (var exact : Map.of(0.1, "0.10000000000000000555", -0.0, "-0.00000000000000000000")
+          .entrySet()) {
+        assertEquals(
+            Optional.of(string(exact.getValue())),
+            value(invoke(catalog, catalog.spec("floatstr").orElseThrow(),
+                List.of(new FloatValue(exact.getKey()), new IntegerValue(20)), transaction, 1)));
+      }
+      assertEquals(
+          Optional.of(string("-0.00")),
+          value(invoke(catalog, catalog.spec("floatstr").orElseThrow(),
+              List.of(new FloatValue(-0.001), new IntegerValue(2)), transaction, 1)));
       assertEquals(
           Optional.of(string("2e+00")),
           value(invoke(
@@ -4417,7 +4428,7 @@ final class BuiltinCatalogTest {
                   1)
               ));
       assertEquals(
-          Optional.of(ErrorValue.E_TYPE),
+          Optional.of(ErrorValue.E_INVARG),
           error(invoke(
                   catalog,
                   catalog.spec("distance").orElseThrow(),
@@ -4622,11 +4633,11 @@ final class BuiltinCatalogTest {
 
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
-          Optional.of(new FloatValue(10.0)),
+          Optional.of(new FloatValue(9.7)),
           value(invoke(
                   catalog,
                   catalog.spec("frandom").orElseThrow(),
-                  List.of(new FloatValue(5.0), new FloatValue(10.0)),
+                  List.of(new FloatValue(5.0), new FloatValue(9.7), new IntegerValue(0)),
                   transaction,
                   1)
               ));
@@ -5014,7 +5025,7 @@ final class BuiltinCatalogTest {
     assertEquals(
         List.of(new CallShape(List.of(), List.of(), Optional.empty())), spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
           new IntegerValue(0),
@@ -5057,7 +5068,7 @@ final class BuiltinCatalogTest {
     assertEquals(
         List.of(new CallShape(List.of(), List.of(), Optional.empty())), spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       BuiltinResult result = invoke(catalog, spec, List.of(), transaction, 2);
       ListValue usage = assertInstanceOf(ListValue.class, value(result).orElseThrow());
@@ -5078,7 +5089,7 @@ final class BuiltinCatalogTest {
     assertEquals(
         List.of(new CallShape(List.of(), List.of(), Optional.empty())), spec.callShapes());
     assertSame(BuiltinPermissionRule.WIZARD_ONLY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
           ErrorValue.E_PERM,
@@ -5102,7 +5113,7 @@ final class BuiltinCatalogTest {
     assertEquals(
         List.of(new CallShape(List.of(), List.of(), Optional.empty())), spec.callShapes());
     assertSame(BuiltinPermissionRule.WIZARD_ONLY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     WorldVerb look = new WorldVerb(
         "look",
         1,
@@ -7210,8 +7221,8 @@ final class BuiltinCatalogTest {
     private static final long serialVersionUID = 1L;
 
     @Override
-    public int nextInt() {
-      return -1;
+    public double nextDouble() {
+      return 0.99;
     }
   }
 

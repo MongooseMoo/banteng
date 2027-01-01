@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 final class MooUnparserTest {
@@ -120,5 +121,18 @@ final class MooUnparserTest {
     Ast.Program parsed = MooParser.parse(source);
     String canonical = MooUnparser.unparse(parsed);
     assertEquals(parsed, MooParser.parse(canonical));
+  }
+
+  @Test
+  void printsConstantNamesAndBuiltinsAsToastDoes() {
+    Map<String, String> cases = Map.of(
+        "return (1).(\"a\");", "return 1 .a;",
+        "(1).(\"a\") = 2;", "1 .a = 2;",
+        "return #0.(\"break\");", "return #0.(\"break\");",
+        "return #0:(\"Continue\")();", "return #0:(\"Continue\")();",
+        "return #1.(\"e_type\");", "return #1.(\"e_type\");",
+        "return Length(1);", "return length(1);");
+    cases.forEach((source, expected) ->
+        assertEquals(expected, MooUnparser.unparse(MooParser.parse(source)), source));
   }
 }

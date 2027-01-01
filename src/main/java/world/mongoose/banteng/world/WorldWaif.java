@@ -2,11 +2,25 @@ package world.mongoose.banteng.world;
 
 import java.util.List;
 
-/** An immutable WAIF property body whose identity, class, and owner are carried by its value key. */
-public record WorldWaif(List<WorldProperty> properties) {
+/**
+ * An immutable WAIF property body whose identity, class, and owner are carried by its value key.
+ * {@code finalized} says its class's {@code :recycle} has run: Toast calls it once per WAIF
+ * (server.cc recycle_waifs), so a WAIF the verb stored somewhere is freed silently later.
+ */
+public record WorldWaif(List<WorldProperty> properties, boolean finalized) {
   /** Creates a WAIF body by taking an immutable snapshot of its ordered property slots. */
   public WorldWaif {
     properties = WorldProperties.copyOf(properties);
+  }
+
+  /** Creates the body of a WAIF whose {@code :recycle} has not run. */
+  public WorldWaif(List<WorldProperty> properties) {
+    this(properties, false);
+  }
+
+  /** This body with other property slots. */
+  WorldWaif withProperties(List<WorldProperty> replacement) {
+    return new WorldWaif(replacement, finalized);
   }
 
   /**

@@ -31,6 +31,7 @@ final class ConcurrentSchedulerStressTest {
       // Drain polls admitted before login publication before capturing the idle ticket counts.
       assertTrue(harness.runtime.executeLine(connectionId, "; return 0;").contains("{1, 0}"));
       long generation = connectionGeneration(harness, connectionId);
+      SchedulerTestHarness.awaitIdle(harness.scheduler);
       long ticket = harness.scheduler.nextTicket();
       assertInstanceOf(MooRuntime.LoginTimeoutResult.Done.class,
           harness.scheduler.submitLoginTimeout(MooRuntime.RuntimeRequest.timeout(connectionId, generation)));
@@ -105,7 +106,8 @@ final class ConcurrentSchedulerStressTest {
       while (harness.readySize() == 0 && System.nanoTime() < saturationDeadline) {
         Thread.onSpinWait();
       }
-      assertEquals(harness.scheduler.queueCapacity(), executor.getQueue().size());
+      // One task has its turn and one runs early; the rest wait in the task queues.
+      assertTrue(executor.getQueue().size() <= 2, executor.getQueue().toString());
       assertTrue(harness.readySize() > 0);
       release.countDown();
 
@@ -140,7 +142,7 @@ final class ConcurrentSchedulerStressTest {
           attemptsByTicket.values().stream().allMatch(attempts -> attempts <= taskCount + 1L),
           attemptsByTicket.toString());
       assertEquals(0, harness.readySize());
-      assertEquals(harness.scheduler.nextTicket(), harness.scheduler.nextPublicationTicket());
+      SchedulerTestHarness.awaitIdle(harness.scheduler);
     }
   }
 

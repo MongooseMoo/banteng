@@ -4,7 +4,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.jspecify.annotations.Nullable;
+import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.value.MooValue;
+import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
@@ -76,6 +78,17 @@ final class HttpRead implements HttpParser.Callbacks {
       throw new IllegalStateException("read_http completed without a result");
     }
     return Optional.of(value);
+  }
+
+  /**
+   * The value the reading task gets when the connection closes: a response that ends with the
+   * connection is complete then, and anything else is E_INVARG (tasks.cc run_ready_tasks).
+   */
+  BuiltinResult disconnected() {
+    parser.execute(this, new byte[0]);
+    MooValue value = result;
+    return done && value != null
+        ? BuiltinResult.value(value) : BuiltinResult.error(ErrorValue.E_INVARG);
   }
 
   /**

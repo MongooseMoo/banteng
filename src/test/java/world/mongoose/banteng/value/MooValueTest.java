@@ -23,11 +23,12 @@ import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 final class MooValueTest {
   @Test
-  void familyIsClosedOverExactlyTheTenAuthorizedValues() {
+  void familyIsClosedOverExactlyTheAuthorizedValues() {
     assertTrue(MooValue.class.isSealed());
     assertEquals(
         Set.of(
@@ -40,10 +41,11 @@ final class MooValueTest {
             WaifValue.class,
             ErrorValue.class,
             ListValue.class,
-            MapValue.class),
+            MapValue.class,
+            MooValue.NoneValue.class),
         Set.of(MooValue.class.getPermittedSubclasses()));
     assertEquals(
-        List.of(0, 1, 2, 3, 4, 9, 10, 12, 13, 14),
+        List.of(0, 1, 2, 3, 4, 6, 9, 10, 12, 13, 14),
         List.of(MooValue.Type.values()).stream().map(MooValue.Type::code).toList());
   }
 
@@ -236,7 +238,7 @@ final class MooValueTest {
   }
 
   @Test
-  void mapsOwnInsertionOrderButUseOrderIndependentRecursiveEqualityAndHashing() {
+  void mapsOwnTheirEntriesInKeyOrderWithRecursiveEqualityAndHashing() {
     LinkedHashMap<MooValue, MooValue> firstEntries = new LinkedHashMap<>();
     firstEntries.put(
         StringValue.of("Key"),
@@ -256,7 +258,7 @@ final class MooValueTest {
     assertFalse(new MapValue(Map.of()).isTruthy());
     assertEquals(first, reversed);
     assertEquals(first.hashCode(), reversed.hashCode());
-    assertEquals(List.copyOf(firstEntries.keySet()), List.copyOf(first.entries().keySet()));
+    assertEquals(List.of(new FloatValue(0.0), StringValue.of("key")), List.copyOf(first.entries().keySet()));
     assertThrows(
         UnsupportedOperationException.class,
         () -> first.entries().put(new IntegerValue(3), new IntegerValue(4)));
@@ -279,11 +281,11 @@ final class MooValueTest {
     assertEquals(new IntegerValue(2), replaced.get(original).orElseThrow());
     assertArrayEquals(
         StringValue.of("Key").bytes(),
-        ((StringValue) List.copyOf(initial.entries().keySet()).getFirst()).bytes());
+        ((StringValue) List.copyOf(initial.entries().keySet()).getLast()).bytes());
     assertArrayEquals(
         StringValue.of("kEY").bytes(),
-        ((StringValue) List.copyOf(replaced.entries().keySet()).getFirst()).bytes());
-    assertEquals(new IntegerValue(9), List.copyOf(replaced.entries().keySet()).get(1));
+        ((StringValue) List.copyOf(replaced.entries().keySet()).getLast()).bytes());
+    assertEquals(new IntegerValue(9), List.copyOf(replaced.entries().keySet()).getFirst());
     assertThrows(
         IllegalArgumentException.class,
         () -> new MapValue(Map.of(new ListValue(List.of()), new IntegerValue(1))));
@@ -383,5 +385,27 @@ final class MooValueTest {
     assertTrue(frozen.containsCollectibleReferences());
     assertFalse(builder.build().containsCollectibleReferences());
     assertTrue(frozen.containsCollectibleReferences());
+  }
+
+  @Test
+  void emptyMapMarkerIsFalseEqualToItselfAndNoMapKey() {
+    MooValue none = MooValue.NoneValue.NONE;
+    assertFalse(none.isTruthy());
+    assertEquals(">>Unknown value<<", none.toLiteral());
+    assertEquals(16, none.valueBytesWithoutWaifProperties());
+    assertTrue(ValueSemantics.STANDARD.equal(none, none, true));
+    MapValue map = new MapValue(Map.of());
+    assertEquals(Optional.empty(), map.get(none));
+    assertThrows(IllegalArgumentException.class, () -> map.with(none, none));
+  }
+
+  @Test
+  void mapBuiltFromUnorderedEntriesKeepsKeyOrder() {
+    Map<MooValue, MooValue> entries = new LinkedHashMap<>();
+    for (String key : List.of("verb", "ANON", "args", "BOOL")) {
+      entries.put(StringValue.of(key), new IntegerValue(1));
+    }
+    assertEquals("[\"ANON\" -> 1, \"args\" -> 1, \"BOOL\" -> 1, \"verb\" -> 1]",
+        new MapValue(entries).toLiteral());
   }
 }

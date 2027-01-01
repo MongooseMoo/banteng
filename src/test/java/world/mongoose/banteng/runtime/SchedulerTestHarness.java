@@ -1,10 +1,12 @@
 package world.mongoose.banteng.runtime;
 
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -112,6 +114,18 @@ public final class SchedulerTestHarness implements AutoCloseable {
     runtime.executeLine(connectionId, "connect Wizard");
   }
 
+  /**
+   * Waits for the scheduler to be between turns with no ticket outstanding. A reply arrives just
+   * before the turn that made it ends.
+   */
+  static void awaitIdle(PublicationScheduler scheduler) {
+    assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+      while (scheduler.nextTicket() != scheduler.nextPublicationTicket()) {
+        Thread.onSpinWait();
+      }
+    });
+  }
+
   CompletableFuture<List<String>> lineAsync(long connectionId, String source) {
     return CompletableFuture.supplyAsync(() -> runtime.executeLine(connectionId, source));
   }
@@ -154,8 +168,14 @@ public final class SchedulerTestHarness implements AutoCloseable {
   }
 
   int readySize() {
+    return readySize(scheduler);
+  }
+
+  /** How many tasks and lines could run now. */
+  static int readySize(PublicationScheduler scheduler) {
     synchronized (scheduler) {
-      return field(scheduler, "ready", Queue.class).size();
+      return field(scheduler, "system", Queue.class).size()
+          + field(scheduler, "taskRegistry", TaskRegistry.class).peek(100).size();
     }
   }
 

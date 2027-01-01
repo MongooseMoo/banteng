@@ -146,7 +146,13 @@ public final class LayoutCompiler {
       List<Integer> unitOffsets,
       List<PendingCall> calls,
       List<PendingToastHandlerGroup> pendingHandlerGroups,
-      List<PendingToastFinally> pendingFinallyLabels) {
+      List<PendingToastFinally> pendingFinallyLabels,
+      int size) {
+    /**
+     * {@code size} is the vector's allocated length. Toast code_gen.cc stmt_to_code widens it for
+     * literal, fork, variable and label references but not for stack references, so it can differ
+     * from the last unit offset.
+     */
     List<CallBoundary> boundaries(int vector) {
       return calls.stream()
           .map(
@@ -407,6 +413,17 @@ public final class LayoutCompiler {
           "args", "argstr", "dobj", "dobjstr", "prepstr", "iobj", "iobjstr", "int",
           "float", "map", "anon", "waif", "bool", "true", "false");
 
+  /**
+   * Toast opcode.h OPTIM_NUM_LOW and OPTIM_NUM_HI. OPTIM_NUM_START is 148 with BYTECODE_REDUCE_REF,
+   * so the opcodes up to 255 hold 108 integers; the header's comment counts more.
+   */
+  private static final long FIRST_ONE_BYTE_INTEGER = -10;
+  private static final long LAST_ONE_BYTE_INTEGER = 97;
+
+  /** sizeof(Program) and sizeof(Bytecodes) in Toast's 64-bit program.h layout. */
+  private static final long PROGRAM_BYTES = 104;
+  private static final long BYTECODES_BYTES = 24;
+
   private final Ast.Program program;
   private final Map<String, Integer> symbols = new LinkedHashMap<>();
   private final List<String> symbolSpellings = new ArrayList<>();
@@ -511,6 +528,26 @@ public final class LayoutCompiler {
     Objects.requireNonNull(boundary, "boundary");
     Objects.requireNonNull(bantengProgram, "bantengProgram");
     return compile().vector(vector).structuralStackShape(boundary, bantengProgram);
+  }
+
+  /** Toast program.cc program_bytes: the program, its literals, its vectors and its variable names. */
+  public long programBytes() {
+    ProgramLayout layout = compile();
+    long bytes = PROGRAM_BYTES + layout.main().size();
+    for (LiteralKey literal : global.literals.keySet()) {
+      bytes += switch (literal.value()) {
+        case String text when literal.type().equals("string") -> 17L + text.length();
+        case Double _ -> 24;
+        default -> 16;
+      };
+    }
+    for (VectorLayout fork : layout.forks()) {
+      bytes += BYTECODES_BYTES + fork.size();
+    }
+    for (String name : symbolSpellings) {
+      bytes += Long.BYTES + name.length() + 1;
+    }
+    return bytes;
   }
 
   private ProgramLayout compile() {
@@ -1091,7 +1128,7 @@ public final class LayoutCompiler {
   private void emitExpression(
       Ast.Expression expression, List<Integer> path, VectorBuilder vector) {
     if (expression instanceof Ast.IntegerLiteral integer) {
-      if (integer.value() >= -10 && integer.value() <= 132) {
+      if (integer.value() >= FIRST_ONE_BYTE_INTEGER && integer.value() <= LAST_ONE_BYTE_INTEGER) {
         vector.bytecode();
         vector.push(1);
       } else {
@@ -1100,8 +1137,9 @@ public final class LayoutCompiler {
       return;
     }
     if (expression instanceof Ast.FloatLiteral floating) {
+      // Toast add_literal finds an existing literal by equality, so -0.0 and 0.0 are one literal.
       vector.literal(
-          new LiteralKey("float", Double.doubleToRawLongBits(floating.value())));
+          new LiteralKey("float", floating.value() == 0.0 ? 0.0 : floating.value()));
       return;
     }
     if (expression instanceof Ast.StringLiteral string) {
@@ -1199,7 +1237,11 @@ public final class LayoutCompiler {
     }
     if (expression instanceof Ast.Unary unary) {
       emitExpression(unary.operand(), append(path, 0), vector);
-      vector.bytecode();
+      if (unary.operator() == Ast.UnaryOperator.COMPLEMENT) {
+        vector.extended();
+      } else {
+        vector.bytecode();
+      }
       return;
     }
     if (expression instanceof Ast.Binary binary) {
@@ -1212,10 +1254,10 @@ public final class LayoutCompiler {
         emitExpression(binary.right(), append(path, 1), vector);
       } else {
         emitExpression(binary.right(), append(path, 1), vector);
-        if (binary.operator() == Ast.BinaryOperator.POWER) {
-          vector.extended();
-        } else {
-          vector.bytecode();
+        // Toast code_gen.cc emits these operators as extended opcodes.
+        switch (binary.operator()) {
+          case POWER, BITOR, BITAND, BITXOR, BITSHL, BITSHR -> vector.extended();
+          default -> vector.bytecode();
         }
         vector.pop(1);
       }

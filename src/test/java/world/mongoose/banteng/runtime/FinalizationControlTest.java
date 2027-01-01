@@ -172,6 +172,52 @@ final class FinalizationControlTest {
   }
 
   @Test
+  void everyWaifDroppedTogetherIsRecycledOnceEvenWhenItsHookSuspends() throws Exception {
+    WorldTxn world = new LambdaMooV4Reader(new LambdaMooV17Codec()).read(FIXTURE).world();
+    try (MooRuntime runtime = connectedRuntime(world)) {
+      runtime.executeLine(
+          CONNECTION_ID,
+          "; class = create($waif); "
+              + "add_property(class, \"recycle_called\", 0, {player, \"\"}); "
+              + "add_verb(class, {player, \"xd\", \":recycle\"}, {\"this\", \"none\", \"this\"}); "
+              + "set_verb_code(class, \":recycle\", {"
+              + "\"this.class.recycle_called = this.class.recycle_called + 1;\", "
+              + "\"suspend(0);\"}); "
+              + "add_property(#0, \"typed_waif_class\", class, {player, \"rw\"}); "
+              + "kept = {}; for n in [1..8] kept = {@kept, class:new()}; endfor "
+              + "add_property(#0, \"typed_waifs\", kept, {player, \"rw\"}); return 0;");
+      long waifClass = objectPropertyId(world, "typed_waif_class");
+
+      runtime.executeLine(CONNECTION_ID, "; #0.typed_waifs = 0; run_gc(); return 0;");
+      awaitProperty(world, waifClass, "recycle_called", new IntegerValue(8));
+      for (int again = 0; again < 3; again++) {
+        runtime.executeLine(CONNECTION_ID, "; suspend(0); run_gc(); return 0;");
+      }
+
+      assertEquals(new IntegerValue(8), readProperty(world, waifClass, "recycle_called"));
+      assertTrue(world.snapshot().pendingFinalization().isEmpty());
+    }
+  }
+
+  @Test
+  void anObjectWhoseRecycleVerbFailsIsDestroyedAfterTheVerbSawItValid() throws Exception {
+    WorldTxn world = new LambdaMooV4Reader(new LambdaMooV17Codec()).read(FIXTURE).world();
+    try (MooRuntime runtime = connectedRuntime(world)) {
+      assertContains(
+          runtime.executeLine(
+              CONNECTION_ID,
+              "; class = create(#-1); add_property(#0, \"saw\", {}, {player, \"rw\"}); "
+                  + "add_verb(class, {player, \"xd\", \"recycle\"}, {\"this\", \"none\", \"this\"}); "
+                  + "set_verb_code(class, \"recycle\", {"
+                  + "\"#0.saw = {@#0.saw, valid(this), `recycle(this) ! ANY'};\", \"raise(E_RANGE);\"}); "
+                  + "one = create(class); two = create(class, 1); "
+                  + "errors = {`recycle(one) ! ANY', `recycle(two) ! ANY'}; "
+                  + "return {errors, valid(one), valid(two), #0.saw[1], @#0.saw[3..4]};"),
+          "{1, {{E_RANGE, E_RANGE}, 0, 0, 1, 1, E_INVARG}}");
+    }
+  }
+
+  @Test
   void anonymousControlSurvivesForkWakeIrrevocableRetryAndZeroDelayWake() throws Exception {
     WorldTxn world = new LambdaMooV4Reader(new LambdaMooV17Codec()).read(FIXTURE).world();
     try (MooRuntime runtime = connectedRuntime(world)) {
@@ -222,7 +268,7 @@ final class FinalizationControlTest {
   }
 
   @Test
-  void ordinaryZeroDelayWakeWaitsForActiveAnonymousFinalizer() throws Exception {
+  void ordinaryZeroDelayWakeRunsWhileAnAnonymousFinalizerReads() throws Exception {
     WorldTxn world = new LambdaMooV4Reader(new LambdaMooV17Codec()).read(FIXTURE).world();
     try (MooRuntime runtime = connectedRuntime(world)) {
       connect(runtime, SECOND_CONNECTION_ID);
@@ -277,7 +323,7 @@ final class FinalizationControlTest {
       assertContains(
           runtime.executeLine(
               THIRD_CONNECTION_ID,
-              "; return {#"
+              "; suspend(0); suspend(0); return {#"
                   + anonymousClass
                   + ".observer_entered, #"
                   + anonymousClass
@@ -286,7 +332,7 @@ final class FinalizationControlTest {
                   + ".observer_saw_finished, #"
                   + anonymousClass
                   + ".recycle_finished, threads()};"),
-          "{1, {1, 0, -1, 0, {}}}");
+          "{1, {1, 1, 0, 0, {}}}");
       assertFalse(world.snapshot().pendingFinalization().isEmpty());
 
       assertEquals(List.of(), runtime.executeLine(CONNECTION_ID, "release"));
@@ -295,7 +341,7 @@ final class FinalizationControlTest {
               THIRD_CONNECTION_ID,
               "; while (#"
                   + anonymousClass
-                  + ".observer_woke == 0) suspend(0); endwhile "
+                  + ".recycle_finished == 0) suspend(0); endwhile "
                   + "return {#"
                   + anonymousClass
                   + ".recycle_finished, #"
@@ -303,7 +349,7 @@ final class FinalizationControlTest {
                   + ".observer_woke, #"
                   + anonymousClass
                   + ".observer_saw_finished};"),
-          "{1, {1, 1, 1}}");
+          "{1, {1, 1, 0}}");
       assertTrue(world.snapshot().pendingFinalization().isEmpty());
     }
   }

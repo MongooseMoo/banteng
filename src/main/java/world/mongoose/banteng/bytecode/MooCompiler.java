@@ -23,6 +23,8 @@ import world.mongoose.banteng.value.MooValue.FloatValue;
 /** Lowers parsed MOO syntax directly into executable bytecode. */
 public final class MooCompiler {
   private int catchSequence;
+  /** Each variable's spelling in the program's name table, by its lower-case name. */
+  private final Map<String, String> variableSpellings = new HashMap<>();
   private final Map<FloatValue, FloatValue> floatLiterals = new HashMap<>();
   /**
    * One String instance per distinct (case-sensitive) string literal of a program, as Toast's
@@ -251,6 +253,11 @@ public final class MooCompiler {
   public BytecodeProgram compile(Ast.Program program) {
     List<Instruction> instructions = new ArrayList<>();
     List<BytecodeProgram> forkVectors = new ArrayList<>();
+    LayoutCompiler.Variables variables = LayoutCompiler.variables(program);
+    variableSpellings.clear();
+    for (int slot = 0; slot < variables.names().size(); slot++) {
+      variableSpellings.put(variables.names().get(slot), variables.spellings().get(slot));
+    }
     catchSequence = 0;
     floatLiterals.clear();
     stringLiterals.clear();
@@ -275,12 +282,17 @@ public final class MooCompiler {
               ? OptionalInt.of(1)
               : OptionalInt.of(instructions.get(firstImplicitInstruction - 1).sourceLine()));
     }
-    LayoutCompiler.Variables variables = LayoutCompiler.variables(program);
     List<String> names = new ArrayList<>(variables.names());
     List<String> spellings = new ArrayList<>(variables.spellings());
     collectTemporaryNames(instructions, forkVectors, names);
     spellings.addAll(names.subList(spellings.size(), names.size()));
-    return slotProgram(new BytecodeProgram(instructions, forkVectors, MooUnparser.unparse(program)), names, spellings);
+    return slotProgram(new BytecodeProgram(instructions, forkVectors, unparse(program)), names, spellings);
+  }
+
+  /** Toast unparse.cc prints a variable from the program's name table, so with its first spelling. */
+  private String unparse(Ast.Program program) {
+    return MooUnparser.unparse(program, name ->
+        Objects.requireNonNull(variableSpellings.get(name.toLowerCase(java.util.Locale.ROOT))));
   }
 
   private static void collectTemporaryNames(List<Instruction> instructions,
@@ -313,7 +325,8 @@ public final class MooCompiler {
       Optional<HandlerSpec> handler = instruction.handler().map(spec -> new HandlerSpec(
           spec.catchTarget(), spec.catchVariable(), spec.catchesAny(), spec.caughtErrors(),
           spec.structuredCatchBinding(), spec.finallyTarget(), spec.endTarget(),
-          spec.catchVariable().map(names::indexOf).orElse(-1), spec.dynamicErrors()));
+          spec.catchVariable().map(names::indexOf).orElse(-1), spec.dynamicErrors(),
+          spec.start()));
       int slot = local ? names.indexOf(instruction.text().orElseThrow()
           .toLowerCase(java.util.Locale.ROOT)) : -1;
       code.add(new Instruction(opcode,
@@ -325,7 +338,7 @@ public final class MooCompiler {
     }
     clearLastReads(code);
     return new BytecodeProgram(code, program.forkVectors().stream()
-        .map(fork -> slotProgram(fork, names, spellings)).toList(), program.source(), names);
+        .map(fork -> slotProgram(fork, names, spellings)).toList(), program.source(), names, spellings);
   }
 
   /** Toast's reverse basic-block pass: only definite replacement/end makes a read clearable. */
@@ -635,6 +648,12 @@ public final class MooCompiler {
     if (statement instanceof Ast.While whileStatement) {
       int conditionTarget = instructions.size();
       compileExpression(whileStatement.condition(), instructions);
+      // Toast EOP_WHILE_ID keeps the condition's value in the loop's own variable.
+      whileStatement.loopVariable().ifPresent(variable -> {
+        instructions.add(new Instruction(Opcode.DUP));
+        instructions.add(
+            new Instruction(Opcode.STORE_LOCAL, BytecodeProgram.UNCOUNTED_STORE, variable));
+      });
       int exitJump = addJump(Opcode.JUMP_IF_FALSE, instructions);
       List<Integer> breakJumps = new ArrayList<>();
       activeLoopVariables.add(
@@ -738,12 +757,13 @@ public final class MooCompiler {
           new BytecodeProgram(
               childInstructions,
               childForkVectors,
-              MooUnparser.unparse(new Ast.Program(forkStatement.body()))));
+              unparse(new Ast.Program(forkStatement.body()))));
       instructions.add(new Instruction(Opcode.FORK, vectorIndex));
       instructions.add(
           forkStatement
               .taskIdVariable()
-              .<Instruction>map(variable -> new Instruction(Opcode.STORE_LOCAL, variable))
+              .<Instruction>map(variable -> new Instruction(
+                  Opcode.STORE_LOCAL, BytecodeProgram.UNCOUNTED_STORE, variable))
               .orElseGet(() -> new Instruction(Opcode.POP)));
       return;
     }
@@ -821,7 +841,8 @@ public final class MooCompiler {
         ownerEnter,
         new Instruction(
             new HandlerSpec(
-                -1, Optional.empty(), false, List.of(), false, finallyTarget, endTarget),
+                -1, Optional.empty(), false, List.of(), false, finallyTarget, endTarget, -1, false,
+                ownerEnter),
             controlPath(statement), (int) statement.exceptClauses().stream()
                 .filter(clause -> dynamicErrors(clause.errors())).count()));
 
@@ -843,7 +864,7 @@ public final class MooCompiler {
                   caughtErrors,
                   true,
                   -1,
-                  nextCleanupTarget, -1, dynamicErrors(clause.errors())),
+                  nextCleanupTarget, -1, dynamicErrors(clause.errors()), clauseEnters[index]),
               controlPath(clause), pendingSelectors));
       if (dynamicErrors(clause.errors())) pendingSelectors++;
     }
@@ -1133,7 +1154,8 @@ public final class MooCompiler {
         ownerEnter,
         new Instruction(
             new HandlerSpec(
-                -1, Optional.empty(), false, List.of(), false, -1, endTarget), ownerPath,
+                -1, Optional.empty(), false, List.of(), false, -1, endTarget, -1, false, ownerEnter),
+            ownerPath,
             dynamicErrors(expression.errors()) ? 1 : 0));
     instructions.set(
         clauseEnter,
@@ -1145,7 +1167,7 @@ public final class MooCompiler {
                 caughtErrors,
                 false,
                 -1,
-                ownerCleanupTarget, -1, dynamicErrors(expression.errors())),
+                ownerCleanupTarget, -1, dynamicErrors(expression.errors()), clauseEnter),
             ownerPath.child(2, 0)));
   }
 

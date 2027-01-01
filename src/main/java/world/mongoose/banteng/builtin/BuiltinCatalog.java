@@ -206,6 +206,11 @@ public final class BuiltinCatalog {
     return spec.implementation().invoke(call);
   }
 
+  /** The cached $server_options.max_queued_output, in bytes. */
+  public long maxQueuedOutput() {
+    return serverOptions.maxQueuedOutput();
+  }
+
   /** Loads the cached builtin protection flags and output capacity. */
   public void reloadServerOptions(WorldTxn world) {
     Set<String> protectedNames = new LinkedHashSet<>();

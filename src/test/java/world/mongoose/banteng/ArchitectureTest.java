@@ -259,30 +259,33 @@ final class ArchitectureTest {
         productionClasses,
         "runtime.PublicationScheduler",
         "this",
-        "ready",
-        "completed",
-        "ingress",
-        "lastInputTasks",
-        "timedWork",
-        "checkpointingWork",
-        "finalizationBlocked",
+        "system",
+        "turn",
+        "speculations",
         "activeFinalizations",
         "nextTicket",
         "nextTaskId",
-        "nextPublicationTicket",
-        "publicationDraining",
         "restoredTasksActivated",
+        "timerStarted",
         "closed");
     assertGuardedFields(
         productionClasses,
         "runtime.TaskRegistry",
         "this",
         "tasks",
-        "hostWork",
-        "cancellationActions",
-        "canceled",
+        "waiting",
+        "external",
+        "active",
+        "idle",
+        "byPlayer",
+        "byConnection",
+        "running",
+        "runningSince",
         "nextHostHandle",
-        "nextQueueSequence");
+        "nextSequence",
+        "held");
+    assertGuardedFields(
+        productionClasses, "runtime.HostPool", "this", "queued", "running", "size");
     assertGuardedFields(
         productionClasses,
         "world.WorldHistory",
@@ -292,8 +295,7 @@ final class ArchitectureTest {
         productionClasses,
         "runtime.MooRuntime",
         "this",
-        "publishedConnections", "sessionRevision");
-    assertGuardedFields(productionClasses, "runtime.ConnectionIo", "runtime", "pendingReads");
+        "publishedConnections", "sessionRevision", "nameRewrites");
   }
 
   private static void assertGuardedFields(

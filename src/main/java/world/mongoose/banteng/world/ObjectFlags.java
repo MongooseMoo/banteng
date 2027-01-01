@@ -12,6 +12,7 @@ public final class ObjectFlags {
   public static final int FLAG_FERTILE = 1 << 7;
   public static final int FLAG_ANONYMOUS = 1 << 8;
   public static final int FLAG_INVALID = 1 << 9;
+  /** An anonymous object whose recycle() has begun; it stays valid until its :recycle ends. */
   public static final int FLAG_RECYCLED = 1 << 10;
 
   private ObjectFlags() {}

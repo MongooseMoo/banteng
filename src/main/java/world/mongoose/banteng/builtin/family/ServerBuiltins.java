@@ -18,6 +18,7 @@ import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
 
 import static world.mongoose.banteng.builtin.ValueLimits.valueBytes;
+import world.mongoose.banteng.bytecode.LayoutCompiler;
 import world.mongoose.banteng.host.Libc;
 import world.mongoose.banteng.host.NativeCallException;
 import world.mongoose.banteng.logging.ServerLog;
@@ -61,21 +62,21 @@ public final class ServerBuiltins {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
         registrar.builtin("server_log", List.of(new CallShape(List.of(STRING), List.of(ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> serverLog(call.arguments(), serverLog));
         registrar.builtin("log_cache_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> logCacheStats(call.world(), serverLog));
-        registrar.builtin("verb_cache_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> verbCacheStats(call.world()));
-        registrar.builtin("usage", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> usage());
-        registrar.builtin("memory_usage", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).implementation(call -> memoryUsage());
+        registrar.builtin("verb_cache_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> verbCacheStats(call.world()));
+        registrar.builtin("usage", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> usage());
+        registrar.builtin("memory_usage", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).irrevocable().implementation(call -> memoryUsage());
         registrar.builtin("load_server_options", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> {
             catalog.reloadServerOptions(call.world());
             return BuiltinResult.value(new IntegerValue(0));
         });
         registrar.builtin("run_gc", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> BuiltinResult.value(new IntegerValue(0)));
-        registrar.builtin("gc_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> gcStats());
+        registrar.builtin("gc_stats", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> gcStats());
     }
 
     public static void registerShutdownAndDatabase(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
         registrar.builtin("shutdown", List.of(new CallShape(List.of(), List.of(STRING, ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> shutdown(call.arguments()));
-        registrar.builtin("db_disk_size", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).implementation(call -> call.hosts().dbDiskSize().invoke(call));
+        registrar.builtin("db_disk_size", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).irrevocable().implementation(call -> call.hosts().dbDiskSize().invoke(call));
         registrar.builtin("dump_database", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(ServerBuiltins::dumpDatabase);
     }
 
@@ -299,11 +300,13 @@ public final class ServerBuiltins {
         if (object == null) return BuiltinResult.error(ErrorValue.E_INVIND);
         if (!world.isWizard(programmer)) return BuiltinResult.error(ErrorValue.E_PERM);
 
-        // Logical 64-bit object layout, consistent with value_bytes. Banteng owns
-        // source text rather than Toast's Program allocation for each stored verb.
+        // Toast db_objects.cc db_object_bytes, with its 64-bit structure sizes.
         long bytes = 160L + object.name().length() + 1;
         for (WorldVerb verb : object.verbs()) {
-            bytes += 40L + verb.names().length() + 1 + verb.programSource().length() + 1;
+            bytes += 40L + verb.names().length() + 1;
+            if (verb.programmed()) {
+                bytes += new LayoutCompiler(verb.programSource(), verb.languageVersion()).programBytes();
+            }
         }
         for (WorldProperty property : object.properties()) {
             if (property.defined()) bytes += 16L + property.name().length() + 1;

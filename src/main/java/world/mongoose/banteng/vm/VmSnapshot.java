@@ -329,6 +329,7 @@ public record VmSnapshot(
     return switch (value) {
       case IntegerValue ignored -> Byte.BYTES + Long.BYTES;
       case BooleanValue ignored -> Byte.BYTES + Byte.BYTES;
+      case MooValue.NoneValue _ -> Byte.BYTES;
       case FloatValue ignored -> Byte.BYTES + Double.BYTES;
       case StringValue string -> add(Byte.BYTES + Integer.BYTES, string.length());
       case ObjectValue ignored -> Byte.BYTES + Long.BYTES;
@@ -541,7 +542,10 @@ public record VmSnapshot(
     }
   }
 
-  /** Continue unwinding an already-recorded uncaught exception. */
+  /**
+   * Continue unwinding an uncaught exception: the four-element tuple to report, or 0, as in a
+   * ToastStunt database, once a suspension has discarded the report.
+   */
   public record Uncaught(MooValue value) implements FinallyState {
     public Uncaught {
       Objects.requireNonNull(value, "value");

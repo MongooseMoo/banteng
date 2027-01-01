@@ -3,14 +3,16 @@ package world.mongoose.banteng.runtime;
 import world.mongoose.banteng.vm.TaskOrigin;
 import world.mongoose.banteng.vm.TaskBudget;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
-import java.lang.reflect.Modifier;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalLong;
-import java.util.concurrent.FutureTask;
+import java.util.Optional;
 import world.mongoose.banteng.builtin.BuiltinCall;
 import world.mongoose.banteng.builtin.BuiltinCatalog;
 import world.mongoose.banteng.builtin.BuiltinHosts;
@@ -25,134 +27,198 @@ import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.vm.MooVm;
-import world.mongoose.banteng.vm.VmSnapshot;
 import world.mongoose.banteng.vm.VmState;
+import world.mongoose.banteng.world.DurableTask;
 import world.mongoose.banteng.world.ObjectFlags;
+import world.mongoose.banteng.world.SuspendedTask;
 import world.mongoose.banteng.world.WorldObject;
 import world.mongoose.banteng.world.WorldTxn;
 import org.junit.jupiter.api.Test;
 
 final class TaskRegistryTest {
-  @Test
-  void classifiesTaskControlWithOneSynchronizedDecision() throws ReflectiveOperationException {
-    TaskRegistry registry = new TaskRegistry();
-    registry.registerFork(
-        17,
-        1234,
-        2,
-        new ObjectValue(7),
-        Map.of("verb", string("alpha"), "this", new ObjectValue(8)));
-
-    assertEquals(
-        List.of(
-            TaskRegistry.TaskControlDecision.ALLOWED,
-            TaskRegistry.TaskControlDecision.DENIED,
-            TaskRegistry.TaskControlDecision.MISSING),
-        List.of(TaskRegistry.TaskControlDecision.values()));
-    assertEquals(
-        true,
-        Modifier.isSynchronized(
-            TaskRegistry.class
-                .getDeclaredMethod(
-                    "taskControlDecision", long.class, WorldTxn.class, long.class)
-                .getModifiers()));
-
-    try (WorldTxn transaction = world().begin()) {
-      assertEquals(
-          TaskRegistry.TaskControlDecision.ALLOWED,
-          registry.taskControlDecision(17, transaction, 2));
-      assertEquals(
-          TaskRegistry.TaskControlDecision.ALLOWED,
-          registry.taskControlDecision(17, transaction, 1));
-      assertEquals(
-          TaskRegistry.TaskControlDecision.DENIED,
-          registry.taskControlDecision(17, transaction, 3));
-      registry.remove(17);
-      assertEquals(
-          TaskRegistry.TaskControlDecision.MISSING,
-          registry.taskControlDecision(17, transaction, 2));
-    }
-  }
+  private static final Map<String, MooValue> LOCALS =
+      Map.of("verb", string("alpha"), "this", new ObjectValue(8));
 
   @Test
-  void exposesEveryOtherDurableSnapshotAsAGarbageCollectionRoot() {
+  void exposesEveryStoppedTaskAsAGarbageCollectionRoot() {
     TaskRegistry registry = new TaskRegistry();
-    VmSnapshot first =
-        new VmState(new TaskOrigin(Map.of("held", new IntegerValue(1)), 2, new ObjectValue(7),
-        TaskOrigin.calledVerb(Map.of("held", new IntegerValue(1))), TaskOrigin.calledVerb(Map.of("held", new IntegerValue(1))), true), new TaskBudget(60_000, 5, 50)).snapshot();
-    VmSnapshot second =
-        new VmState(new TaskOrigin(Map.of("held", new IntegerValue(2)), 2, new ObjectValue(7),
-        TaskOrigin.calledVerb(Map.of("held", new IntegerValue(2))), TaskOrigin.calledVerb(Map.of("held", new IntegerValue(2))), true), new TaskBudget(60_000, 5, 50)).snapshot();
-    registry.registerFork(
-        17,
-        1234,
-        2,
-        new ObjectValue(7),
-        first.initialLocals(),
-        first.initialFullVerbName(),
-        0,
-        first);
-    registry.registerFork(
-        18,
-        1234,
-        2,
-        new ObjectValue(7),
-        second.initialLocals(),
-        second.initialFullVerbName(),
-        0,
-        second);
+    TaskRegistry.Work first = forkWork(17, 2, 7, Map.of("held", new IntegerValue(1)));
+    TaskRegistry.Work second = forkWork(18, 2, 7, Map.of("held", new IntegerValue(2)));
+    registry.fork(first, at(1234));
+    registry.fork(second, at(1234));
 
-    assertEquals(List.of(second), registry.snapshotsExcluding(17));
-    assertEquals(List.of(first), registry.snapshotsExcluding(18));
+    assertEquals(List.of(first.snapshot(), second.snapshot()), registry.snapshots());
   }
 
   @Test
   void ordersWaitingTasksByScheduledStartThenInsertionRatherThanTaskId() {
     TaskRegistry registry = new TaskRegistry();
-    Map<String, MooValue> locals =
-        Map.of("verb", string("alpha"), "this", new ObjectValue(8));
-    registry.registerFork(30, 2345, 2, new ObjectValue(7), locals);
-    registry.registerFork(20, 1234, 2, new ObjectValue(7), locals);
-    registry.registerFork(10, 1234, 2, new ObjectValue(7), locals);
+    registry.fork(forkWork(30, 2, 7, LOCALS), at(2345));
+    registry.fork(forkWork(20, 2, 7, LOCALS), at(1234));
+    registry.fork(forkWork(10, 2, 7, LOCALS), at(1234));
 
     try (WorldTxn transaction = world().begin()) {
-      ListValue rows = value(registry, List.of(), transaction, 2);
-      assertEquals(3, rows.size());
-      assertEquals(
-          List.of(new IntegerValue(20), new IntegerValue(10), new IntegerValue(30)),
-          rows.elements().stream()
-              .map(ListValue.class::cast)
-              .map(row -> row.get(1).orElseThrow())
-              .toList());
+      assertEquals(List.of(20L, 10L, 30L), ids(registry, transaction, 2));
     }
+    assertEquals(List.of(20L, 10L, 30L), runAll(registry));
   }
 
   @Test
-  void hostWaitReplacesForkRowWithExactExternalMetadata() {
+  void readyTasksOfTwoPlayersTakeTurns() {
     TaskRegistry registry = new TaskRegistry();
-    Map<String, MooValue> locals =
-        Map.of(
-            "verb", string("alpha"),
-            "this", new ObjectValue(8));
-    BytecodeProgram program =
-        new MooCompiler().compile("x = 1;\nreturn all_members(\"a\", {\"A\", \"b\"});");
-    VmState state = new VmState(new TaskOrigin(locals, 2, new ObjectValue(7),
-        TaskOrigin.calledVerb(locals), TaskOrigin.calledVerb(locals), true), new TaskBudget(60_000, 5, 50));
+    registry.fork(forkWork(11, 2, 7, LOCALS), at(1));
+    registry.fork(forkWork(12, 2, 7, LOCALS), at(1));
+    registry.fork(forkWork(13, 3, 7, LOCALS), at(1));
+
+    assertEquals(List.of(11L, 13L, 12L), runAll(registry));
+  }
+
+  @Test
+  void connectionLinesAndTasksOfOnePlayerRunLinesFirst() {
+    TaskRegistry registry = connected();
+    registry.fork(forkWork(11, 2, 7, LOCALS), at(1));
+    List<Long> dropped = new ArrayList<>();
+    enqueue(registry, 12, "look", dropped);
+    enqueue(registry, 13, "#$#mcp", dropped);
+
+    TaskRegistry.Next.Line line = line(registry);
+    assertEquals(12, line.taskId());
+    assertEquals("look", line.text());
+    assertEquals(false, line.outOfBand());
+    registry.finishTurn();
+    line = line(registry);
+    assertEquals(13, line.taskId());
+    assertEquals(true, line.outOfBand());
+    registry.finishTurn();
+    assertEquals(List.of(11L), runAll(registry));
+    assertEquals(List.of(), dropped);
+  }
+
+  @Test
+  void heldInputRunsOnlyOutOfBandLinesUntilItIsReleased() {
+    TaskRegistry registry = connected();
+    registry.setHoldInput(2, true);
+    List<Long> dropped = new ArrayList<>();
+    enqueue(registry, 12, "look", dropped);
+    enqueue(registry, 13, "#$#mcp", dropped);
+
+    assertEquals(13, line(registry).taskId());
+    registry.finishTurn();
+    assertEquals(Optional.empty(), registry.take());
+    registry.setHoldInput(2, false);
+    assertEquals(12, line(registry).taskId());
+    registry.finishTurn();
+  }
+
+  @Test
+  void flushingAQueueReportsAndDropsItsLines() {
+    TaskRegistry registry = connected();
+    List<Long> dropped = new ArrayList<>();
+    enqueue(registry, 12, "look", dropped);
+
+    assertEquals(
+        List.of(">> Flushing the following pending input:", ">>     look", ">> (Done flushing)"),
+        registry.flushInput(2).orElseThrow());
+    assertEquals(List.of(12L), dropped);
+    assertEquals(
+        List.of(">> No pending input to flush..."), registry.flushInput(2).orElseThrow());
+    assertEquals(Optional.empty(), registry.take());
+  }
+
+  @Test
+  void aReaderGetsTheNextLineAndAnErrorOnceItsConnectionCloses() {
+    TaskRegistry registry = connected();
+    registry.startReading(2, suspendedWork(17), Optional.empty());
+    assertEquals(Optional.empty(), registry.take());
+    assertEquals(false, registry.canRead(2));
+    List<Long> dropped = new ArrayList<>();
+    enqueue(registry, 12, "answer", dropped);
+
+    assertEquals(
+        Optional.of(BuiltinResult.value(string("answer"))), background(registry).wake());
+    assertEquals(List.of(12L), dropped);
+    registry.finishTurn();
+
+    registry.startReading(2, suspendedWork(18), Optional.empty());
+    registry.disconnect(CONNECTION, null);
+    assertEquals(
+        Optional.of(BuiltinResult.error(ErrorValue.E_INVARG)), background(registry).wake());
+    registry.finishTurn();
+    assertEquals(ErrorValue.E_INVARG, error(registry.readNow(2)));
+  }
+
+  @Test
+  void inputPastTheHighWaterMarkStopsTheReaderUntilHalfIsGone() {
+    TaskRegistry registry = connected();
+    TaskRegistry.TaskQueue queue = registry.connectionQueue(CONNECTION).orElseThrow();
+    for (int index = 0; index < 9; index++) {
+      enqueue(registry, 100 + index, "x".repeat(8_192), new ArrayList<>());
+    }
+    Thread reader = Thread.startVirtualThread(() -> registry.awaitInputRoom(queue));
+    while (reader.getState() != Thread.State.WAITING) {
+      Thread.onSpinWait();
+    }
+    for (int index = 0; index < 6; index++) {
+      assertEquals(Thread.State.WAITING, reader.getState());
+      line(registry);
+      registry.finishTurn();
+    }
+    assertDoesNotThrow(() -> assertEquals(true, reader.join(Duration.ofSeconds(3))));
+  }
+
+  @Test
+  void countsAProgrammersWaitingAndReadyTasksAgainstTheLimit() {
+    TaskRegistry registry = new TaskRegistry();
+    registry.fork(forkWork(11, 2, 7, LOCALS), at(1));
+    registry.fork(forkWork(12, 2, 7, LOCALS), TaskRegistry.Start.NEVER);
+    registry.fork(forkWork(13, 3, 7, LOCALS), TaskRegistry.Start.NEVER);
+
+    assertEquals(2, registry.backgroundTaskCount(2));
+    assertEquals(11, background(registry).taskId());
+    assertEquals(1, registry.backgroundTaskCount(2));
+    registry.finishTurn();
+  }
+
+  @Test
+  void delaysTooLongForTheClockWrapLikeToast() {
+    long now = Instant.now().getEpochSecond();
+    assertEquals(true, TaskRegistry.Start.after(1e300).seconds() < 0);
+    assertEquals(true, TaskRegistry.Start.after(Double.NaN).seconds() < 0);
+    assertEquals(true, TaskRegistry.Start.after(9.2e18).seconds() > now);
+    assertEquals(Long.MAX_VALUE, TaskRegistry.Start.NEVER.rounded());
+    assertEquals(2, new TaskRegistry.Start(1, 500_001).rounded());
+    assertEquals(1, new TaskRegistry.Start(1, 500_000).rounded());
+  }
+
+  @Test
+  void resumeMovesOnlyASuspendedTaskToTheReadyList() {
+    TaskRegistry registry = new TaskRegistry();
+    registry.suspend(suspendedWork(17), TaskRegistry.Start.NEVER);
+    registry.fork(forkWork(18, 2, 7, LOCALS), TaskRegistry.Start.NEVER);
 
     try (WorldTxn transaction = world().begin()) {
-      new MooVm().execute(program, state, transaction, new BuiltinCatalog(BuiltinHosts.builder().build()), BuiltinHosts.builder().build(), 17);
+      assertEquals(ErrorValue.E_PERM, error(resumeResult(registry, 17, 5, transaction, 3)));
+      assertEquals(ErrorValue.E_INVARG, error(resumeResult(registry, 18, 5, transaction, 1)));
+      assertEquals(new IntegerValue(0), value(resumeResult(registry, 17, 5, transaction, 2)));
+      assertEquals(new IntegerValue(0), value(resumeResult(registry, 17, 6, transaction, 2)));
     }
-    VmSnapshot snapshot = state.snapshot();
-    FutureTask<BuiltinResult> submitted =
-        new FutureTask<>(() -> BuiltinResult.value(new IntegerValue(1)));
-    registry.registerFork(17, 1234, 2, new ObjectValue(7), locals);
+    TaskRegistry.Next.Background next = background(registry);
+    assertEquals(17, next.taskId());
+    assertEquals(Optional.of(BuiltinResult.value(new IntegerValue(6))), next.wake());
+    registry.finishTurn();
+  }
 
-    assertEquals(true, registry.registerHost(17, snapshot, submitted));
+  @Test
+  void hostWorkIsListedAsExternalUntilItEndsOrIsKilled() {
+    TaskRegistry registry = new TaskRegistry();
+    TaskRegistry.Work work =
+        stoppedWork(17, "x = 1;\nreturn all_members(\"a\", {\"A\", \"b\"});");
+    registry.startExternal(work, Optional.empty());
+
     try (WorldTxn transaction = world().begin()) {
       ListValue rows =
           value(registry, List.of(new IntegerValue(1)), transaction, 1);
       ListValue row = assertInstanceOf(ListValue.class, rows.get(1).orElseThrow());
-
       assertEquals(10, row.size());
       assertEquals(new IntegerValue(17), row.get(1).orElseThrow());
       assertEquals(string("waiting on thread 1"), row.get(2).orElseThrow());
@@ -161,61 +227,34 @@ final class TaskRegistryTest {
       assertEquals(string("alpha"), row.get(7).orElseThrow());
       assertEquals(new IntegerValue(2), row.get(8).orElseThrow());
       assertEquals(new ObjectValue(8), row.get(9).orElseThrow());
-      assertEquals(new IntegerValue(snapshot.byteSize()), row.get(10).orElseThrow());
+      assertEquals(new IntegerValue(work.snapshot().byteSize()), row.get(10).orElseThrow());
       assertEquals(
           new ListValue(List.of(new IntegerValue(1))),
           handles(registry, transaction));
     }
-    assertEquals(true, registry.claimHostTerminal(17));
+    assertEquals(true, registry.finishExternal(17, Optional.of(BuiltinResult.value(string("ok")))));
+    assertEquals(Optional.of(BuiltinResult.value(string("ok"))), background(registry).wake());
+    registry.finishTurn();
     assertEquals(0, registry.size());
+
+    registry.startExternal(stoppedWork(18, "all_members(1, {});"), Optional.empty());
     try (WorldTxn transaction = world().begin()) {
+      assertEquals(new IntegerValue(0), value(killResult(registry, 18, transaction, 1)));
       assertEquals(new ListValue(List.of()), handles(registry, transaction));
     }
-
-    registry.registerFork(18, 1234, 2, new ObjectValue(7), locals);
-    try (WorldTxn transaction = world().begin()) {
-      assertEquals(
-          new IntegerValue(0),
-          value(killResult(registry, 18, transaction, 1)));
-    }
-    assertEquals(
-        false,
-        registry.registerHost(
-            18,
-            snapshot,
-            new FutureTask<>(() -> BuiltinResult.value(new IntegerValue(2)))));
-    assertEquals(true, registry.discardIfCanceled(18));
+    assertEquals(false, registry.finishExternal(18, Optional.empty()));
     assertEquals(0, registry.size());
   }
 
   @Test
-  void readWaitListsLikeToastReadingTaskWithPlayerAndVariables() {
+  void aReadingTaskIsListedUnderThePlayerItReadsWithVariables() {
     TaskRegistry registry = new TaskRegistry();
-    Map<String, MooValue> locals =
-        Map.of(
-            "verb", string("alpha"),
-            "this", new ObjectValue(8));
-    BytecodeProgram program =
-        new MooCompiler()
-            .compile("marker = \"reading\";\nreturn all_members(\"a\", {\"A\", \"b\"});");
-    VmState state = new VmState(new TaskOrigin(locals, 2, new ObjectValue(7),
-        TaskOrigin.calledVerb(locals), TaskOrigin.calledVerb(locals), true), new TaskBudget(60_000, 5, 50));
-    try (WorldTxn transaction = world().begin()) {
-      new MooVm().execute(program, state, transaction, new BuiltinCatalog(BuiltinHosts.builder().build()), BuiltinHosts.builder().build(), 17);
-    }
-    VmSnapshot snapshot = state.snapshot();
+    registry.connect(3, 0, ".flush", 0);
+    registry.startReading(3, stoppedWork(17, "marker = \"reading\";\nsuspend();"), Optional.empty());
 
-    assertEquals(
-        true,
-        registry.registerHost(
-            17,
-            snapshot,
-            new FutureTask<>(() -> BuiltinResult.value(new IntegerValue(1))),
-            OptionalLong.of(3)));
     try (WorldTxn transaction = world().begin()) {
       ListValue rows = value(registry, List.of(new IntegerValue(1)), transaction, 3);
       ListValue row = assertInstanceOf(ListValue.class, rows.get(1).orElseThrow());
-
       assertEquals(11, row.size());
       assertEquals(new IntegerValue(17), row.get(1).orElseThrow());
       assertEquals(new IntegerValue(-1), row.get(2).orElseThrow());
@@ -225,26 +264,35 @@ final class TaskRegistryTest {
       assertEquals(string("reading"), variables.get(string("marker")).orElseThrow());
       assertEquals(0, value(registry, List.of(), transaction, 2).size());
       assertEquals(new ListValue(List.of()), handles(registry, transaction));
+      assertEquals(new IntegerValue(0), value(killResult(registry, 17, transaction, 3)));
     }
-    assertEquals(true, registry.claimHostTerminal(17));
     assertEquals(0, registry.size());
+  }
+
+  @Test
+  void savesReadingAndExternalTasksAsInterrupted() {
+    TaskRegistry registry = new TaskRegistry();
+    registry.connect(3, 0, ".flush", 0);
+    registry.startReading(3, suspendedWork(17), Optional.empty());
+    registry.startExternal(suspendedWork(18), Optional.of("sleep"));
+    registry.suspend(suspendedWork(19), at(77));
+
+    List<DurableTask> saved = registry.durableTasks();
+    assertEquals(List.of(19L, 18L, 17L), saved.stream().map(task -> ((SuspendedTask) task).taskId()).toList());
+    assertEquals(77, ((SuspendedTask) saved.get(0)).scheduledEpochSecond());
+    assertEquals(
+        List.of(Optional.empty(), Optional.of("sleep"), Optional.of("interrupted reading task")),
+        saved.stream().map(task -> ((SuspendedTask) task).interruptionStatus()).toList());
   }
 
   @Test
   void returnsCompleteToastRowsWithVisibilityVariablesAndCountModes() {
     TaskRegistry registry = new TaskRegistry();
-    registry.registerFork(
-        17,
-        1234,
-        2,
-        new ObjectValue(7),
-        Map.of("verb", string("alpha"), "this", new ObjectValue(8), "x", new IntegerValue(9)));
-    registry.registerFork(
-        18,
-        2345,
-        3,
-        new ObjectValue(9),
-        Map.of("verb", string("beta"), "this", new ObjectValue(10)));
+    registry.fork(forkWork(17, 2, 7,
+        Map.of("verb", string("alpha"), "this", new ObjectValue(8), "x", new IntegerValue(9))),
+        at(1234));
+    registry.fork(forkWork(18, 3, 9,
+        Map.of("verb", string("beta"), "this", new ObjectValue(10))), at(2345));
 
     try (WorldTxn transaction = world().begin()) {
       ListValue programmerRows = value(registry, List.of(), transaction, 2);
@@ -272,42 +320,18 @@ final class TaskRegistryTest {
           result(registry, List.of(new IntegerValue(0), new IntegerValue(1)), transaction, 1));
       assertEquals(2, value(registry, List.of(), transaction, 1).size());
 
-      assertEquals(
-          ErrorValue.E_PERM,
-          error(killResult(registry, 18, transaction, 2)));
-      assertEquals(
-          ErrorValue.E_INVARG,
-          error(killResult(registry, 99, transaction, 1)));
-      assertEquals(
-          new IntegerValue(0),
-          value(killResult(registry, 18, transaction, 1)));
-      assertEquals(1, registry.size());
-      assertEquals(true, registry.discardIfCanceled(18));
+      assertEquals(ErrorValue.E_PERM, error(killResult(registry, 18, transaction, 2)));
+      assertEquals(ErrorValue.E_INVARG, error(killResult(registry, 99, transaction, 1)));
+      assertEquals(new IntegerValue(0), value(killResult(registry, 18, transaction, 1)));
+      assertEquals(new IntegerValue(0), value(killResult(registry, 17, transaction, 2)));
     }
-
-    registry.remove(17);
     assertEquals(0, registry.size());
   }
 
   @Test
   void taskStackRendersSuspendedSnapshotAndEnforcesOwnerOrWizardAccess() {
     TaskRegistry registry = new TaskRegistry();
-    Map<String, MooValue> locals =
-        Map.of(
-            "player", new ObjectValue(2),
-            "verb", string("alpha"),
-            "this", new ObjectValue(8));
-    BytecodeProgram program = new MooCompiler().compile("x = 9;\nsuspend(100);");
-    VmState state = new VmState(new TaskOrigin(locals, 2, new ObjectValue(7),
-        TaskOrigin.calledVerb(locals), TaskOrigin.calledVerb(locals), true), new TaskBudget(60_000, 5, 50));
-    try (WorldTxn transaction = world().begin()) {
-      new MooVm().execute(program, state, transaction, new BuiltinCatalog(BuiltinHosts.builder().build()), BuiltinHosts.builder().build(), 17);
-    }
-    VmSnapshot snapshot = state.snapshot();
-    registry.updateSuspended(99, 1234, snapshot);
-    assertEquals(1, registry.size());
-    registry.remove(99);
-    registry.registerSuspended(17, 1234, snapshot);
+    registry.suspend(stoppedWork(17, "x = 9;\nsuspend(100);"), at(1234));
 
     try (WorldTxn transaction = world().begin()) {
       BuiltinResult owner =
@@ -334,17 +358,106 @@ final class TaskRegistryTest {
           error(
               taskStackResult(
                   registry, List.of(new IntegerValue(17)), transaction, 3, 99)));
-      assertEquals(
-          ErrorValue.E_INVARG,
-          error(
-              taskStackResult(
-                  registry, List.of(new IntegerValue(17)), transaction, 2, 17)));
       assertInstanceOf(
           ListValue.class,
           value(
               taskStackResult(
                   registry, List.of(new IntegerValue(17)), transaction, 1, 99)));
     }
+    assertEquals(17, background(registry).taskId());
+    registry.finishTurn();
+    try (WorldTxn transaction = world().begin()) {
+      assertEquals(
+          ErrorValue.E_INVARG,
+          error(taskStackResult(registry, List.of(new IntegerValue(17)), transaction, 2, 99)));
+    }
+  }
+
+  private static final long CONNECTION = -5;
+
+  /** A registry with one connection, logged in as #2. */
+  private static TaskRegistry connected() {
+    TaskRegistry registry = new TaskRegistry();
+    registry.connect(CONNECTION, 0, ".flush", 0);
+    registry.switchPlayer(CONNECTION, 2);
+    return registry;
+  }
+
+  private static void enqueue(
+      TaskRegistry registry, long taskId, String text, List<Long> dropped) {
+    registry.enqueueInput(
+        registry.connectionQueue(CONNECTION).orElseThrow(),
+        new TaskRegistry.Input(taskId, taskId, text, TaskRegistry.inputKind(text, false),
+            () -> dropped.add(taskId)),
+        false);
+  }
+
+  private static TaskRegistry.Next.Line line(TaskRegistry registry) {
+    return assertInstanceOf(TaskRegistry.Next.Line.class, registry.take().orElseThrow());
+  }
+
+  private static TaskRegistry.Next.Background background(TaskRegistry registry) {
+    return assertInstanceOf(TaskRegistry.Next.Background.class, registry.take().orElseThrow());
+  }
+
+  private static List<Long> runAll(TaskRegistry registry) {
+    List<Long> order = new ArrayList<>();
+    for (var next = registry.take(); next.isPresent(); next = registry.take()) {
+      order.add(next.orElseThrow().taskId());
+      registry.finishTurn();
+    }
+    return order;
+  }
+
+  private static List<Long> ids(TaskRegistry registry, WorldTxn world, long programmer) {
+    return value(registry, List.of(), world, programmer).elements().stream()
+        .map(ListValue.class::cast)
+        .map(row -> ((IntegerValue) row.get(1).orElseThrow()).value())
+        .toList();
+  }
+
+  private static TaskRegistry.Start at(long second) {
+    return new TaskRegistry.Start(second, 0);
+  }
+
+  private static TaskRegistry.Work forkWork(
+      long taskId, long programmer, long location, Map<String, MooValue> locals) {
+    return work(taskId, new MooCompiler().compile("return 1;"), state(programmer, location, locals));
+  }
+
+  private static TaskRegistry.Work suspendedWork(long taskId) {
+    return stoppedWork(taskId, "suspend();");
+  }
+
+  /** A task of #2 that ran until it had to wait. */
+  private static TaskRegistry.Work stoppedWork(long taskId, String source) {
+    BytecodeProgram program = new MooCompiler().compile(source);
+    VmState state = state(2, 7,
+        Map.of("player", new ObjectValue(2), "verb", string("alpha"), "this", new ObjectValue(8)));
+    BuiltinHosts hosts = BuiltinHosts.builder().build();
+    try (WorldTxn transaction = world().begin()) {
+      new MooVm().execute(program, state, transaction, new BuiltinCatalog(hosts), hosts, taskId);
+    }
+    assertEquals(VmState.Outcome.SUSPENDED, state.outcome());
+    return work(taskId, program, state);
+  }
+
+  private static VmState state(long programmer, long location, Map<String, MooValue> locals) {
+    return new VmState(
+        new TaskOrigin(locals, programmer, new ObjectValue(location),
+            TaskOrigin.calledVerb(locals), TaskOrigin.calledVerb(locals), true),
+        new TaskBudget(60_000, 5, 50));
+  }
+
+  private static TaskRegistry.Work work(long taskId, BytecodeProgram program, VmState state) {
+    return new TaskRegistry.Work(
+        taskId, program, state.snapshot(), 2, Optional.empty(), Optional.empty(), true);
+  }
+
+  private static BuiltinResult resumeResult(
+      TaskRegistry registry, long taskId, long value, WorldTxn world, long programmer) {
+    return registry.resumeTask(
+        call(List.of(new IntegerValue(taskId), new IntegerValue(value)), world, programmer, 0));
   }
 
   private static BuiltinResult killResult(

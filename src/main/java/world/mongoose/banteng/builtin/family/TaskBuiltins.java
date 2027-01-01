@@ -56,7 +56,7 @@ public final class TaskBuiltins {
                         !call.arguments().isEmpty() && call.arguments().getFirst().isTruthy()),
                 call.world(), call.programmer()));
         registrar.builtin("call_function", List.of(new CallShape(List.of(STRING), List.of(), Optional.of(ANY)))).irrevocable().implementation(call -> callFunction(call, catalog));
-        registrar.builtin("queue_info", List.of(new CallShape(List.of(), List.of(OBJECT), Optional.empty()))).implementation(call -> call.hosts().queueInfo().invoke(call));
+        registrar.builtin("queue_info", List.of(new CallShape(List.of(), List.of(OBJECT), Optional.empty()))).irrevocable().implementation(call -> call.hosts().queueInfo().invoke(call));
         registrar.builtin("queued_tasks", List.of(new CallShape(List.of(), List.of(Set.of(ArgType.FLAG), Set.of(ArgType.FLAG)), Optional.empty()))).irrevocable().implementation(call -> call.hosts().queuedTasks().invoke(call));
         registrar.builtin("task_stack", List.of(new CallShape(List.of(INTEGER), List.of(ANY, ANY), Optional.empty()))).irrevocable().implementation(call -> call.hosts().taskStack().invoke(call));
         registrar.builtin("kill_task", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).irrevocable().implementation(call -> call.hosts().killTask().invoke(call));
@@ -137,7 +137,7 @@ public final class TaskBuiltins {
 
     private static BuiltinResult suspend(List<MooValue> arguments) {
         if (arguments.isEmpty()) {
-            return new BuiltinResult.Suspend(Double.POSITIVE_INFINITY);
+            return new BuiltinResult.Suspend(BuiltinResult.Suspend.UNTIL_RESUMED);
         }
         MooValue delay = arguments.getFirst();
         double seconds =

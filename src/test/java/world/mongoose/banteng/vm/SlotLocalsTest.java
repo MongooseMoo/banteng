@@ -48,9 +48,9 @@ final class SlotLocalsTest {
         saved.builtinFunctionCounter(), saved.errorCounter());
     var imported = world.mongoose.banteng.persistence.DurableTaskCodec.importActivation(old, -1, true);
     assertEquals(new IntegerValue(9), imported.locals().get("value"));
-    assertEquals(new IntegerValue(77), imported.locals().get("num"));
-    assertEquals(new IntegerValue(0), imported.locals().get("int"));
-    assertFalse(imported.locals().containsKey("float"));
+    assertEquals(new IntegerValue(77), imported.locals().get("NUM"));
+    assertEquals(new IntegerValue(0), imported.locals().get("INT"));
+    assertFalse(imported.locals().containsKey("FLOAT"));
   }
 
   @Test
@@ -126,9 +126,40 @@ final class SlotLocalsTest {
     VmState state = new VmState(new TaskOrigin(Map.of("undeclared", new IntegerValue(7)), 0,
         new world.mongoose.banteng.value.MooValue.ObjectValue(-1), "", "", true), new TaskBudget(60000, 5, 50));
     state.ensureRoot(program);
-    state.currentFrame().locals[16] = null;
+    state.currentFrame().locals[16] = world.mongoose.banteng.value.MooValue.NoneValue.NONE;
     VmState restored = VmState.restore(state.snapshot(0));
-    assertNull(restored.currentFrame().locals[16]);
+    assertEquals(world.mongoose.banteng.value.MooValue.NoneValue.NONE, restored.currentFrame().locals[16]);
     assertFalse(restored.currentFrame().namedLocals().containsKey("undeclared"));
+  }
+
+  @Test
+  void storedEmptyMapMarkerLeavesTheVariableUnassigned() {
+    for (String source : List.of(
+        "x = 1; try [][(x = ^) && 1]; except (E_RANGE) endtry return `x ! E_VARNF => 7';",
+        "{x} = {1}; try [][{x} = {$}]; except (ANY) endtry return `x ! E_VARNF => 7';",
+        "for x in ({1}) endfor try [][toliteral(x = $)]; except (ANY) endtry return `x ! E_VARNF => 7';")) {
+      assertEquals(new IntegerValue(7), run(source), source);
+    }
+  }
+
+  @Test
+  void namedLocalsKeepTheSpellingOfTheProgramsNameTable() {
+    BytecodeProgram program = new MooCompiler().compile("Foo = 1; foo = 2; return 0;");
+    VmState state = new VmState(new TaskOrigin(Map.of(), 0,
+        new world.mongoose.banteng.value.MooValue.ObjectValue(-1), "", "", true), new TaskBudget(60000, 5, 50));
+    new PureVmFixture().execute(program, state);
+    state = new VmState(new TaskOrigin(Map.of("FOO", new IntegerValue(3)), 0,
+        new world.mongoose.banteng.value.MooValue.ObjectValue(-1), "", "", true), new TaskBudget(60000, 5, 50));
+    state.ensureRoot(program);
+    assertEquals(List.of("NUM", "OBJ", "STR", "LIST", "ERR", "INT", "FLOAT", "MAP", "ANON", "WAIF",
+        "BOOL", "true", "false", "Foo"), List.copyOf(state.currentFrame().namedLocals().keySet()));
+    assertEquals(new IntegerValue(3), state.currentFrame().namedLocals().get("Foo"));
+  }
+
+  private static world.mongoose.banteng.value.MooValue run(String source) {
+    VmState state = new VmState(new TaskOrigin(Map.of(), 0,
+        new world.mongoose.banteng.value.MooValue.ObjectValue(-1), "", "", true), new TaskBudget(60000, 5, 50));
+    new PureVmFixture().execute(new MooCompiler().compile(source), state);
+    return state.returnValue().orElseThrow();
   }
 }

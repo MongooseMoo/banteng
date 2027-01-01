@@ -108,9 +108,15 @@ final class FinalizationCollector {
         remaining.add(value);
       }
     }
+    Optional<Unreachable> unreachable = context.unreachable;
+    context.unreachable = Optional.empty();
     Set<AnonymousObjectValue> withoutHook = new LinkedHashSet<>();
     for (AnonymousObjectValue anonymous : finalizing) {
-      ResolvedVerb recycle = context.world.resolveVerb(anonymous, "recycle", true).orElse(null);
+      // A recycle() that never finished has called the verb already.
+      boolean recycled =
+          context.world.anonymousObject(anonymous).map(WorldAnonymousObject::recycled).orElse(false);
+      ResolvedVerb recycle = recycled ? null
+          : context.world.resolveVerb(anonymous, "recycle", true).orElse(null);
       if (recycle == null) {
         withoutHook.add(anonymous);
         continue;
@@ -126,14 +132,35 @@ final class FinalizationCollector {
                   RuntimeContinuation.anonymousFinalization(anonymous)));
     }
     context.world.removeAnonymousObjects(withoutHook);
-    WorldSnapshot waifSnapshot = context.world.snapshot();
-    Set<WaifValue> withoutWaifHook = new LinkedHashSet<>();
-    Set<AnonymousObjectValue> waifAnonymous = new LinkedHashSet<>();
-    Set<MooValue> waifTraversal = identitySet();
-    for (WaifValue waif : finalizingWaifs) {
-      ResolvedVerb recycle = context.world.resolveVerb(waif.classObject().value(), ":recycle", true).orElse(null);
+    finalizeWaifs(context, finalizingWaifs, unreachable, remaining);
+    context.world.replacePendingFinalization(remaining);
+  }
+
+  /**
+   * Starts the {@code :recycle} of each WAIF that has one and has not run it, and frees the
+   * others. Freeing a WAIF drops what it holds (Toast free_waif), so a WAIF only it held follows
+   * at once when the scan that queued it says which bodies are unreachable, else at the next scan.
+   */
+  private void finalizeWaifs(AttemptContext context, List<WaifValue> waifs,
+      Optional<Unreachable> unreachable, List<MooValue> remaining) {
+    Map<MooValue, Integer> holders = null;
+    Deque<WaifValue> ready = new ArrayDeque<>(waifs);
+    while (!ready.isEmpty()) {
+      WaifValue waif = ready.removeFirst();
+      WorldWaif body = context.world.waif(waif).orElse(null);
+      if (body == null) continue;
+      ResolvedVerb recycle = body.finalized() ? null
+          : context.world.resolveVerb(waif.classObject().value(), ":recycle", true).orElse(null);
       if (recycle == null) {
-        markReachableAnonymous(waif, waifSnapshot, waifAnonymous, withoutWaifHook, waifTraversal);
+        Set<MooValue> held = WorldSnapshot.references(body);
+        if (!held.isEmpty() && unreachable.isPresent()) {
+          if (holders == null) holders = holders(context.world.snapshot(), unreachable.orElseThrow());
+          for (MooValue value : held) {
+            Integer left = holders.computeIfPresent(value, (key, count) -> count - 1);
+            if (left != null && left == 0 && value instanceof WaifValue inner) ready.add(inner);
+          }
+        }
+        context.world.removeWaifs(Set.of(waif));
         continue;
       }
       remaining.add(waif);
@@ -146,9 +173,39 @@ final class FinalizationCollector {
                   locals,
                   RuntimeContinuation.backgroundWaifFinalization(waif)));
     }
-    context.world.removeWaifs(withoutWaifHook);
+  }
+
+  /** Frees the queued WAIFs that have run their {@code :recycle}, and what only they held. */
+  void freeFinalizedWaifs(AttemptContext context) {
+    List<WaifValue> finalized = new ArrayList<>();
+    List<MooValue> remaining = new ArrayList<>();
+    for (MooValue value : context.world.pendingFinalization()) {
+      if (value instanceof WaifValue waif
+          && context.world.waif(waif).map(WorldWaif::finalized).orElse(true)) {
+        finalized.add(waif);
+      } else {
+        remaining.add(value);
+      }
+    }
+    if (finalized.isEmpty()) return;
+    Optional<Unreachable> unreachable = context.unreachable;
+    context.unreachable = Optional.empty();
+    finalizeWaifs(context, finalized, unreachable, remaining);
     context.world.replacePendingFinalization(remaining);
   }
+
+  /** How many unreachable bodies hold each unreachable WAIF that is held by one. */
+  private static Map<MooValue, Integer> holders(WorldSnapshot snapshot, Unreachable unreachable) {
+    Map<MooValue, Integer> holders = new HashMap<>();
+    Stream.<MooValue>concat(unreachable.waifs().stream(), unreachable.anonymous().stream())
+        .flatMap(holder -> WorldSnapshot.references(body(snapshot, holder)).stream())
+        .filter(value -> value instanceof WaifValue waif && unreachable.waifs().contains(waif))
+        .forEach(value -> holders.merge(value, 1, Integer::sum));
+    return holders;
+  }
+
+  /** The bodies one scan found unreachable, each of them queued or held by a queued one. */
+  record Unreachable(Set<AnonymousObjectValue> anonymous, Set<WaifValue> waifs) {}
 
   void finishAnonymousFinalization(AttemptContext context, AnonymousObjectValue anonymous) {
     context.world.removeAnonymousObjects(Set.of(anonymous));
@@ -180,24 +237,32 @@ final class FinalizationCollector {
     }
   }
 
+  /**
+   * Ends a WAIF's {@code :recycle}: frees the WAIF unless the verb stored it somewhere, and queues
+   * what only it held (Toast server.cc recycle_waifs).
+   */
   void finishWaifFinalization(AttemptContext context, WaifValue root) {
-    Set<WaifValue> component = removeWaifComponent(context, root);
+    context.world.markWaifFinalized(root);
     List<MooValue> remaining = new ArrayList<>();
     for (MooValue value : context.world.pendingFinalization()) {
-      if (value instanceof WaifValue waif && component.contains(waif)) {
-        continue;
+      if (value != root) {
+        remaining.add(value);
       }
-      remaining.add(value);
     }
     context.world.replacePendingFinalization(remaining);
-  }
-
-  Set<WaifValue> removeWaifComponent(AttemptContext context, WaifValue root) {
+    WorldWaif body = context.world.waif(root).orElse(null);
+    if (body == null) return;
+    if (!body.collectibleProperties().isEmpty()) {
+      queueUnreachableAnonymousObjects(context, context.otherTaskRoots);
+      return;
+    }
     WorldSnapshot snapshot = context.world.snapshot();
-    Set<WaifValue> component = new LinkedHashSet<>();
-    FinalizationCollector.markReachableAnonymous(root, snapshot, new LinkedHashSet<>(), component, identitySet());
-    context.world.removeWaifs(component);
-    return component;
+    PermanentReachability permanent = permanentReachability(context.world.baseSnapshot(), snapshot);
+    if (!permanent.contains(root)
+        && !heldByTasks(snapshot, permanent, context.otherTaskRoots, List.of()).waifs().contains(root)) {
+      context.foundUnreachable = true;
+      context.world.removeWaifs(Set.of(root));
+    }
   }
 
   void queueUnreachableAnonymousObjects(AttemptContext context,
@@ -209,6 +274,7 @@ final class FinalizationCollector {
       List<VmSnapshot> otherTaskRoots,
       List<MooValue> transientRoots,
       VmSnapshot... taskRoots) {
+    context.unreachable = Optional.empty();
     WorldSnapshot snapshot = context.world.snapshot();
     if (snapshot.anonymousObjects().isEmpty() && snapshot.waifs().isEmpty()) return;
     @Nullable FinalizationScanEvent scan = null;
@@ -230,6 +296,81 @@ final class FinalizationCollector {
     // Other roots can only reduce the set of bodies eligible for finalization.
     if (unclaimed.isEmpty() && unclaimedWaifs.isEmpty()) return;
 
+    Held held = heldByTasks(snapshot, permanent,
+        Stream.concat(otherTaskRoots.stream(), Arrays.stream(taskRoots)).toList(), transientRoots);
+    Set<AnonymousObjectValue> reachable = held.anonymous();
+    Set<WaifValue> visitedWaifs = held.waifs();
+    context.foundUnreachable |= !reachable.containsAll(unclaimed)
+        || !visitedWaifs.containsAll(unclaimedWaifs);
+
+    List<MooValue> pending = new ArrayList<>(snapshot.pendingFinalization());
+    unclaimed.removeIf(reachable::contains);
+    Set<AnonymousObjectValue> unreachableAnonymous = Set.copyOf(unclaimed);
+    Set<AnonymousObjectValue> referenced = new LinkedHashSet<>();
+    Set<WaifValue> referenceWaifs = new LinkedHashSet<>();
+    Set<MooValue> referenceTraversal = identitySet();
+    for (AnonymousObjectValue identity : unclaimed) {
+      WorldAnonymousObject body = Objects.requireNonNull(snapshot.anonymousObjects().get(identity));
+      for (WorldProperty property : body.collectibleProperties()) {
+        collectAnonymousReferences(
+            property.value(), snapshot, referenced, referenceWaifs, referenceTraversal);
+      }
+    }
+    Set<AnonymousObjectValue> roots = new LinkedHashSet<>(unclaimed);
+    roots.removeAll(referenced);
+    Set<MooValue> componentTraversal = identitySet();
+    while (!unclaimed.isEmpty()) {
+      AnonymousObjectValue root = roots.isEmpty()
+          ? unclaimed.iterator().next() : roots.iterator().next();
+      pending.add(root);
+      Set<AnonymousObjectValue> component = new LinkedHashSet<>();
+      markReachableAnonymous(root, snapshot, component, new LinkedHashSet<>(), componentTraversal);
+      unclaimed.removeAll(component);
+      roots.removeAll(component);
+    }
+
+    unclaimedWaifs.removeIf(visitedWaifs::contains);
+    context.unreachable = Optional.of(new Unreachable(unreachableAnonymous, Set.copyOf(unclaimedWaifs)));
+    Set<WaifValue> referencedWaifs = new LinkedHashSet<>();
+    Set<WaifValue> traversedWaifs = new LinkedHashSet<>();
+    Set<AnonymousObjectValue> traversedAnonymous = new LinkedHashSet<>();
+    Set<MooValue> waifReferenceTraversal = identitySet();
+    for (WaifValue identity : unclaimedWaifs) {
+      WorldWaif body = Objects.requireNonNull(snapshot.waifs().get(identity));
+      for (WorldProperty property : body.collectibleProperties()) {
+        collectWaifReferences(property.value(), snapshot, referencedWaifs,
+            traversedWaifs, traversedAnonymous, waifReferenceTraversal);
+      }
+    }
+    Set<WaifValue> waifRoots = new LinkedHashSet<>(unclaimedWaifs);
+    waifRoots.removeAll(referencedWaifs);
+    Set<MooValue> waifComponentTraversal = identitySet();
+    while (!unclaimedWaifs.isEmpty()) {
+      WaifValue root = waifRoots.isEmpty()
+          ? unclaimedWaifs.iterator().next() : waifRoots.iterator().next();
+      pending.add(root);
+      Set<WaifValue> component = new LinkedHashSet<>();
+      markReachableAnonymous(root, snapshot, new LinkedHashSet<>(), component, waifComponentTraversal);
+      unclaimedWaifs.removeAll(component);
+      waifRoots.removeAll(component);
+    }
+    context.world.replacePendingFinalization(pending);
+    if (scan != null) {
+      scan.traversedValues = permanent.nodes().size() + held.traversed();
+      scan.reachableAnonymous = permanent.anonymous().size() + reachable.size();
+      scan.reachableWaifs = permanent.waifs().size() + visitedWaifs.size();
+      scan.worldAnonymous = snapshot.anonymousObjects().size();
+      scan.worldWaifs = snapshot.waifs().size();
+      scan.commit();
+    }
+  }
+
+  /** The anonymous objects and WAIFs {@link #heldByTasks} found, and how many values it read. */
+  private record Held(Set<AnonymousObjectValue> anonymous, Set<WaifValue> waifs, int traversed) {}
+
+  /** What the tasks, the transient roots and the values already queued hold beyond {@code permanent}. */
+  private static Held heldByTasks(WorldSnapshot snapshot, PermanentReachability permanent,
+      List<VmSnapshot> tasks, List<MooValue> transientRoots) {
     Set<AnonymousObjectValue> reachable = new LinkedHashSet<>();
     Set<MooValue> traversed = identitySet();
     Set<WaifValue> visitedWaifs = new LinkedHashSet<>();
@@ -238,7 +379,7 @@ final class FinalizationCollector {
     for (MooValue value : transientRoots) {
       mark.accept(value);
     }
-    for (VmSnapshot task : Stream.concat(otherTaskRoots.stream(), Arrays.stream(taskRoots)).toList()) {
+    for (VmSnapshot task : tasks) {
       for (MooValue value : task.initialLocals().values()) {
         mark.accept(value);
       }
@@ -323,68 +464,10 @@ final class FinalizationCollector {
               });
       mark.accept(task.taskLocal());
     }
-
-    List<MooValue> pending = new ArrayList<>(snapshot.pendingFinalization());
-    for (MooValue value : pending) {
+    for (MooValue value : snapshot.pendingFinalization()) {
       mark.accept(value);
     }
-    unclaimed.removeIf(reachable::contains);
-    Set<AnonymousObjectValue> referenced = new LinkedHashSet<>();
-    Set<WaifValue> referenceWaifs = new LinkedHashSet<>();
-    Set<MooValue> referenceTraversal = identitySet();
-    for (AnonymousObjectValue identity : unclaimed) {
-      WorldAnonymousObject body = Objects.requireNonNull(snapshot.anonymousObjects().get(identity));
-      for (WorldProperty property : body.collectibleProperties()) {
-        collectAnonymousReferences(
-            property.value(), snapshot, referenced, referenceWaifs, referenceTraversal);
-      }
-    }
-    Set<AnonymousObjectValue> roots = new LinkedHashSet<>(unclaimed);
-    roots.removeAll(referenced);
-    Set<MooValue> componentTraversal = identitySet();
-    while (!unclaimed.isEmpty()) {
-      AnonymousObjectValue root = roots.isEmpty()
-          ? unclaimed.iterator().next() : roots.iterator().next();
-      pending.add(root);
-      Set<AnonymousObjectValue> component = new LinkedHashSet<>();
-      markReachableAnonymous(root, snapshot, component, new LinkedHashSet<>(), componentTraversal);
-      unclaimed.removeAll(component);
-      roots.removeAll(component);
-    }
-
-    unclaimedWaifs.removeIf(visitedWaifs::contains);
-    Set<WaifValue> referencedWaifs = new LinkedHashSet<>();
-    Set<WaifValue> traversedWaifs = new LinkedHashSet<>();
-    Set<AnonymousObjectValue> traversedAnonymous = new LinkedHashSet<>();
-    Set<MooValue> waifReferenceTraversal = identitySet();
-    for (WaifValue identity : unclaimedWaifs) {
-      WorldWaif body = Objects.requireNonNull(snapshot.waifs().get(identity));
-      for (WorldProperty property : body.collectibleProperties()) {
-        collectWaifReferences(property.value(), snapshot, referencedWaifs,
-            traversedWaifs, traversedAnonymous, waifReferenceTraversal);
-      }
-    }
-    Set<WaifValue> waifRoots = new LinkedHashSet<>(unclaimedWaifs);
-    waifRoots.removeAll(referencedWaifs);
-    Set<MooValue> waifComponentTraversal = identitySet();
-    while (!unclaimedWaifs.isEmpty()) {
-      WaifValue root = waifRoots.isEmpty()
-          ? unclaimedWaifs.iterator().next() : waifRoots.iterator().next();
-      pending.add(root);
-      Set<WaifValue> component = new LinkedHashSet<>();
-      markReachableAnonymous(root, snapshot, new LinkedHashSet<>(), component, waifComponentTraversal);
-      unclaimedWaifs.removeAll(component);
-      waifRoots.removeAll(component);
-    }
-    context.world.replacePendingFinalization(pending);
-    if (scan != null) {
-      scan.traversedValues = permanent.nodes().size() + traversed.size();
-      scan.reachableAnonymous = permanent.anonymous().size() + reachable.size();
-      scan.reachableWaifs = permanent.waifs().size() + visitedWaifs.size();
-      scan.worldAnonymous = snapshot.anonymousObjects().size();
-      scan.worldWaifs = snapshot.waifs().size();
-      scan.commit();
-    }
+    return new Held(reachable, visitedWaifs, traversed.size());
   }
 
   /**

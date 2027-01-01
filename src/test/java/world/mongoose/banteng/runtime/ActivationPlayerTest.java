@@ -199,7 +199,7 @@ final class ActivationPlayerTest {
       run(program, state, world);
       assertEquals(VmState.Outcome.ABORTED, state.outcome());
       var context = new MooRuntime.AttemptContext(world, 12, new java.util.LinkedHashMap<>(),
-          new ConnectionRegistry(), 0, new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+          new ConnectionRegistry(), 0, true);
       var step = runtime.execute(context, MooRuntime.RuntimeContinuation.timeout(state.snapshot(), 1, List.of()),
           Optional.empty());
       var args = (ListValue) java.util.Objects.requireNonNull(

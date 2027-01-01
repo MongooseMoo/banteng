@@ -3807,17 +3807,17 @@ final class MooVmTest {
     assertEquals(1.0, request.delaySeconds());
     assertEquals(
         Map.ofEntries(
-            Map.entry("num", new IntegerValue(0)),
-            Map.entry("obj", new IntegerValue(1)),
-            Map.entry("str", new IntegerValue(2)),
-            Map.entry("list", new IntegerValue(4)),
-            Map.entry("err", new IntegerValue(3)),
-            Map.entry("int", new IntegerValue(0)),
-            Map.entry("float", new IntegerValue(9)),
-            Map.entry("map", new IntegerValue(10)),
-            Map.entry("anon", new IntegerValue(12)),
-            Map.entry("waif", new IntegerValue(13)),
-            Map.entry("bool", new IntegerValue(14)),
+            Map.entry("NUM", new IntegerValue(0)),
+            Map.entry("OBJ", new IntegerValue(1)),
+            Map.entry("STR", new IntegerValue(2)),
+            Map.entry("LIST", new IntegerValue(4)),
+            Map.entry("ERR", new IntegerValue(3)),
+            Map.entry("INT", new IntegerValue(0)),
+            Map.entry("FLOAT", new IntegerValue(9)),
+            Map.entry("MAP", new IntegerValue(10)),
+            Map.entry("ANON", new IntegerValue(12)),
+            Map.entry("WAIF", new IntegerValue(13)),
+            Map.entry("BOOL", new IntegerValue(14)),
             Map.entry("true", BooleanValue.TRUE),
             Map.entry("false", BooleanValue.FALSE),
             Map.entry("marker", captured)),
@@ -5892,7 +5892,8 @@ final class MooVmTest {
       assertEquals(-1, world.object(2).orElseThrow().location());
       assertEquals(3, world.object(4).orElseThrow().parent());
       assertEquals(List.of(8L, 9L), world.object(10).orElseThrow().contents());
-      assertEquals(List.of(7L, 4L, 6L), world.object(3).orElseThrow().children());
+      // Toast db_change_parents appends a moved child with setadd.
+      assertEquals(List.of(7L, 6L, 4L), world.object(3).orElseThrow().children());
       assertTrue(world.commit().isCommitted());
     }
   }

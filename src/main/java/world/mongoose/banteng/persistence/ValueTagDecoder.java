@@ -67,6 +67,7 @@ final class ValueTagDecoder {
         yield Optional.of(new ListValue(values));
       }
       case FLOAT -> Optional.of(new FloatValue(readDouble(input, "float value")));
+      case NONE -> Optional.of(MooValue.NoneValue.NONE);
       case null, default -> Optional.empty();
     };
   }

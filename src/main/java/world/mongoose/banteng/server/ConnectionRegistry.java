@@ -1,12 +1,14 @@
 package world.mongoose.banteng.server;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import world.mongoose.banteng.builtin.ConnectionRegistryAccess;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
@@ -27,6 +29,7 @@ public final class ConnectionRegistry implements ConnectionRegistryAccess {
   private final Map<Long, Long> players;
   private final Map<Long, MapValue> connectionInfo;
   private final Map<Long, ListValue> intrinsicCommands;
+  private final Set<Long> disconnecting = new HashSet<>();
 
   /** Creates an empty registry. */
   public ConnectionRegistry() {
@@ -120,6 +123,12 @@ public final class ConnectionRegistry implements ConnectionRegistryAccess {
     players.remove(connectionId);
     connectionInfo.remove(connectionId);
     intrinsicCommands.remove(connectionId);
+    disconnecting.remove(connectionId);
+  }
+
+  @Override
+  public void markDisconnecting(long connectionId) {
+    disconnecting.add(connectionId);
   }
 
   /** Returns the player currently attached to a connection. */
@@ -133,11 +142,11 @@ public final class ConnectionRegistry implements ConnectionRegistryAccess {
   @Override
   public List<Long> connectedPlayers(boolean showAll) {
     List<Long> connected = new ArrayList<>();
-    for (long player : players.values()) {
-      if (showAll || player >= 0) {
+    players.forEach((connectionId, player) -> {
+      if ((showAll || player >= 0) && !disconnecting.contains(connectionId)) {
         connected.addFirst(player);
       }
-    }
+    });
     return List.copyOf(connected);
   }
 
@@ -173,11 +182,11 @@ public final class ConnectionRegistry implements ConnectionRegistryAccess {
   /** Resolves a live connection object or its attached player to the connection ID. */
   @Override
   public OptionalLong connectionId(long objectId) {
-    if (players.containsKey(objectId)) {
+    if (players.containsKey(objectId) && !disconnecting.contains(objectId)) {
       return OptionalLong.of(objectId);
     }
     for (Map.Entry<Long, Long> connection : players.entrySet()) {
-      if (connection.getValue() == objectId) {
+      if (connection.getValue() == objectId && !disconnecting.contains(connection.getKey())) {
         return OptionalLong.of(connection.getKey());
       }
     }

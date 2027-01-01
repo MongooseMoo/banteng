@@ -745,7 +745,7 @@ public final class ObjectBuiltins {
         MooValue receiver = arguments.getFirst();
         if (receiver instanceof AnonymousObjectValue anonymous) {
             WorldAnonymousObject target = world.anonymousObject(anonymous).orElse(null);
-            if (target == null) {
+            if (target == null || target.recycled()) {
                 return BuiltinResult.error(ErrorValue.E_INVARG);
             }
             if (target.owner() != programmer && !wizard) {

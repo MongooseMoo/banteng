@@ -83,11 +83,13 @@ final class MooServerTest {
       writeLine(output, "; return dump_database();");
       assertEquals(
           List.of(CONNECTION_PREFIX, "{1, 0}", CONNECTION_SUFFIX), readLines(input, 3));
+      // The reply to dump_database() may come before the file is written, as from Toast.
       writeLine(output, "; return db_disk_size();");
+      List<String> size = readLines(input, 3);
       assertEquals(
           List.of(
               CONNECTION_PREFIX, "{1, " + Files.size(checkpoint) + "}", CONNECTION_SUFFIX),
-          readLines(input, 3));
+          size);
     } finally {
       first.close();
       firstServing.join(Duration.ofSeconds(5));
@@ -178,6 +180,60 @@ final class MooServerTest {
       writeLine(output, "; return buffered_output_length(player);");
       assertEquals(
           List.of(CONNECTION_PREFIX, "{1, 0}", CONNECTION_SUFFIX), readLines(input, 3));
+    } finally {
+      server.close();
+      serving.join(Duration.ofSeconds(5));
+      assertFalse(serving.isAlive());
+    }
+  }
+
+  @Test
+  void erasesTakesOutTelnetCommandsAndDropsAnUnfinishedLine(@TempDir Path temporaryDirectory)
+      throws Exception {
+    MooServer server =
+        SchedulerTestHarness.server(new LambdaMooV4Reader(new LambdaMooV17Codec()).read(TEST_DATABASE).world(), Optional.empty(), temporaryDirectory.resolve("Test.db.new"), List.of(), List.of());
+    Thread serving = Thread.startVirtualThread(server::serve);
+    try {
+      try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.port());
+          BufferedReader input =
+              new BufferedReader(
+                  new InputStreamReader(socket.getInputStream(), StringValue.charset()));
+          BufferedWriter output =
+              new BufferedWriter(
+                  new OutputStreamWriter(socket.getOutputStream(), StringValue.charset()))) {
+        socket.setSoTimeout((int) Duration.ofSeconds(5).toMillis());
+        writeLine(output, "connect Wizard");
+        assertEquals("*** Connected ***", input.readLine());
+
+        // Backspace and delete each erase one character.
+        writeLine(output, "; return 19\b\u007f42;");
+        assertEquals(
+            List.of(CONNECTION_PREFIX, "{1, 42}", CONNECTION_SUFFIX), readLines(input, 3));
+
+        // IAC WILL 1, then IAC SB 24 1 IAC SE, inside a line.
+        writeLine(output, "; return 4\u00ff\u00fb\u00012\u00ff\u00fa\u0018\u0001\u00ff\u00f0;");
+        assertEquals(
+            List.of(CONNECTION_PREFIX, "{1, 42}", CONNECTION_SUFFIX), readLines(input, 3));
+
+        output.write("; add_property(#0, \"unfinished_line\", 1, {player, \"r\"});");
+        output.flush();
+        socket.shutdownOutput();
+        assertEquals(null, input.readLine());
+      }
+      try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), server.port());
+          BufferedReader input =
+              new BufferedReader(
+                  new InputStreamReader(socket.getInputStream(), StringValue.charset()));
+          BufferedWriter output =
+              new BufferedWriter(
+                  new OutputStreamWriter(socket.getOutputStream(), StringValue.charset()))) {
+        socket.setSoTimeout((int) Duration.ofSeconds(5).toMillis());
+        writeLine(output, "connect Wizard");
+        assertEquals("*** Connected ***", input.readLine());
+        writeLine(output, "; return \"unfinished_line\" in properties(#0);");
+        assertEquals(
+            List.of(CONNECTION_PREFIX, "{1, 0}", CONNECTION_SUFFIX), readLines(input, 3));
+      }
     } finally {
       server.close();
       serving.join(Duration.ofSeconds(5));

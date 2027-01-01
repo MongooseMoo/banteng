@@ -54,7 +54,7 @@ final class BuiltinResultTest {
             Map.entry("Checkpoint", List.of()),
             Map.entry("DynamicEval", List.of("program", "continuation")),
             Map.entry("ErrorResult", List.of("error")),
-            Map.entry("ForceInput", List.of("target", "input")),
+            Map.entry("ForceInput", List.of("target", "input", "atFront")),
             Map.entry("HostWork", List.of("work")),
             Map.entry("Initialize", List.of("created", "arguments", "continuation")),
             Map.entry("KillAbort", List.of()),

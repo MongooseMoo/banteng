@@ -1,4 +1,5 @@
 package world.mongoose.banteng.builtin.family;
+import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
@@ -243,13 +244,16 @@ public final class MathBuiltins {
     }
 
     private static BuiltinResult round(List<MooValue> arguments) {
-        double value = ((FloatValue) arguments.getFirst()).value();
+        return BuiltinResult.value(
+                new FloatValue(roundHalfAway(((FloatValue) arguments.getFirst()).value())));
+    }
+
+    /** C's round(): halfway cases go away from zero. */
+    static double roundHalfAway(double value) {
         double truncated = value < 0.0 ? Math.ceil(value) : Math.floor(value);
-        double result =
-                Math.abs(value - truncated) >= 0.5
-                        ? truncated + Math.copySign(1.0, value)
-                        : truncated;
-        return BuiltinResult.value(new FloatValue(result));
+        return Math.abs(value - truncated) >= 0.5
+                ? truncated + Math.copySign(1.0, value)
+                : truncated;
     }
 
     private static double sine(double value) {
@@ -290,8 +294,8 @@ public final class MathBuiltins {
     private static BuiltinResult distance(List<MooValue> arguments) {
         ListValue from = (ListValue) arguments.get(0);
         ListValue to = (ListValue) arguments.get(1);
-        if (to.size() < from.size()) {
-            return BuiltinResult.error(ErrorValue.E_TYPE);
+        if (to.size() != from.size()) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         double squared = 0.0;
         for (int index = 0; index < from.size(); index++) {
@@ -334,7 +338,9 @@ public final class MathBuiltins {
         DecimalFormat formatter = new DecimalFormat(pattern.toString(), symbols);
         formatter.setGroupingUsed(false);
         formatter.setRoundingMode(RoundingMode.HALF_EVEN);
-        String formatted = formatter.format(value);
+        // DecimalFormat rounds a double's shortest decimal form; printf prints its exact value.
+        String formatted = Double.isFinite(value) && value != 0.0
+                ? formatter.format(new BigDecimal(value)) : formatter.format(value);
         if (scientific) {
             int exponent = formatted.indexOf('E');
             char sign = exponent + 1 < formatted.length() ? formatted.charAt(exponent + 1) : '+';
@@ -351,7 +357,7 @@ public final class MathBuiltins {
         ListValue from = (ListValue) arguments.get(0);
         ListValue to = (ListValue) arguments.get(1);
         if (from.size() < 3 || to.size() < 3) {
-            return BuiltinResult.error(ErrorValue.E_TYPE);
+            return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         for (int index = 0; index < 3; index++) {
             if (!(from.elements().get(index) instanceof FloatValue)

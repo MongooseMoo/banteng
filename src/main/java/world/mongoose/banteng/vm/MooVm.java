@@ -213,6 +213,17 @@ public final class MooVm {
           hosts,
           taskId);
     }
+    switch (state.outcome()) {
+      case ABORTED, SECONDS_EXHAUSTED, KILLED -> {
+        ErrorOps.finishAbandonedBuiltins(state, world);
+        if (state.outcome() == VmState.Outcome.KILLED) {
+          state.sendUncaughtReport();
+        }
+      }
+      default -> {
+        // The task goes on or ended by itself.
+      }
+    }
   }
 
   private void executeInstruction(
@@ -229,7 +240,7 @@ public final class MooVm {
       state.abortSecondsExhaustion();
       return;
     }
-    for (int tick = 0; tick < instructionTicks(opcode, instruction, frame); tick++) {
+    for (int tick = 0; tick < instructionTicks(opcode, instruction); tick++) {
       state.budget().decrementRemainingTicks();
       if (state.budget().remainingTicks() <= 0) {
         state.abortTickExhaustion();
@@ -382,7 +393,15 @@ public final class MooVm {
           ArithmeticOps.comparison(instruction.opcode(), frame, state, world, valueSemantics);
       case IN -> ArithmeticOps.membership(frame, state, world, valueSemantics);
       case FORK -> LoopOps.fork(instruction, frame, state, world);
-      case JUMP -> frame.instructionPointer = LoopOps.target(instruction);
+      case JUMP -> {
+        // Only a break or a continue has a path of its own.
+        if (instruction.astPath().isPresent()) {
+          LoopOps.exit(frame,
+              new VmSnapshot.Exit(frame.operandStack.size(), LoopOps.target(instruction)));
+        } else {
+          frame.instructionPointer = LoopOps.target(instruction);
+        }
+      }
       case JUMP_IF_FALSE -> LoopOps.conditionalJump(instruction, frame, false);
       case JUMP_IF_TRUE -> LoopOps.conditionalJump(instruction, frame, true);
       case ENTER_HANDLER -> {
@@ -412,14 +431,12 @@ public final class MooVm {
     }
   }
 
-  private static int instructionTicks(BytecodeProgram.Opcode opcode, Instruction instruction, Frame frame) {
+  private static int instructionTicks(BytecodeProgram.Opcode opcode, Instruction instruction) {
     return switch (opcode) {
       case LIST_APPEND, LIST_EXTEND -> Math.toIntExact(instruction.operand().orElse(1));
       case LOAD_LOCAL, PUSH_CLEAR -> instruction.localAux();
       case INDEX -> instruction.operand().isPresent() ? 0 : 1;
-      case STORE_LOCAL -> frame.instructionPointer > 0
-          && frame.program.instructions().get(frame.instructionPointer - 1).opcode()
-              == BytecodeProgram.Opcode.FORK ? 0 : 1;
+      case STORE_LOCAL -> instruction.localAux() == BytecodeProgram.UNCOUNTED_STORE ? 0 : 1;
       case JUMP -> instruction.astPath().isPresent() ? 1 : 0;
       case ENTER_HANDLER -> {
         var handler = instruction.handler().orElseThrow();
@@ -584,7 +601,7 @@ public final class MooVm {
         frame.operandStack.push(new IntegerValue(0));
       }
       case BuiltinResult.ForceInput request -> {
-        state.effects().stageForcedInputRequest(new ConnectionBuiltins.ForcedInputRequest(request.target(), request.input()));
+        state.effects().stageForcedInputRequest(new ConnectionBuiltins.ForcedInputRequest(request.target(), request.input(), request.atFront()));
         frame.operandStack.push(new IntegerValue(0));
       }
     }
@@ -604,8 +621,7 @@ public final class MooVm {
     ListValue arguments = call.arguments();
     MooValue thisValue = frame.locals[6];
     MooValue verbValue = frame.locals[8];
-    if (thisValue == null
-        || (!(thisValue instanceof ObjectValue)
+    if ((!(thisValue instanceof ObjectValue)
             && !(thisValue instanceof AnonymousObjectValue)
             && primitivePrototypeProperty(thisValue).isEmpty())
         || !(verbValue instanceof StringValue verbNameValue)) {
@@ -748,12 +764,12 @@ public final class MooVm {
       }
     }
     state.effects().deferAnonymousCollection(collectionDeferrals);
-    if (!ErrorOps.propagateWorldFailure(world.removeAnonymousObjects(Set.of(recycleTarget)), state, world)) {
-      return;
-    }
+    world.markAnonymousRecycled(recycleTarget);
     if (!callVerb(state, recycleTarget, hook, new ListValue(List.of()), "recycle",
         VerbCallKind.HOOK_ANONYMOUS_RECYCLE, Optional.empty(), Optional.empty(), Optional.empty(), world)) {
-      ErrorOps.raise(state, ErrorValue.E_MAXREC, world, false);
+      // bf_recycle destroys the object all the same.
+      world.removeAnonymousObjects(Set.of(recycleTarget));
+      frame.operandStack.push(new IntegerValue(0));
     }
   }
 
@@ -784,6 +800,12 @@ public final class MooVm {
           ErrorOps.raise(state, error.error(), world, false);
       default -> throw new IllegalArgumentException("completion is not a MOO error");
     }
+  }
+
+  /** Raises an error in place of a fork the server will not queue. */
+  public void refuseFork(VmState state, ErrorValue error, WorldTxn world) {
+    state.refuseFork();
+    ErrorOps.raise(state, error, world, false);
   }
 
   private static void collectAnonymousReferences(

@@ -36,6 +36,11 @@ public record WorldAnonymousObject(
         properties);
   }
 
+  /** Whether recycle() has begun on it, so that it cannot be recycled again. */
+  public boolean recycled() {
+    return (flags & ObjectFlags.FLAG_RECYCLED) != 0;
+  }
+
   /** Returns the deprecated singular view: the first parent, or #-1. */
   public long parent() {
     return parents.isEmpty() ? -1 : parents.getFirst();

@@ -7,7 +7,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.value.MooValue;
+import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
@@ -36,6 +38,22 @@ final class HttpReadTest {
 
   private static String errorName(MooValue result) {
     return ((StringValue) ((ListValue) field(result, "error")).elements().getFirst()).text();
+  }
+
+  @Test
+  void aResponseWithoutALengthEndsWithTheConnection() {
+    HttpRead http = new HttpRead(false);
+    assertEquals(Optional.empty(), http.feed(StringValue.of("HTTP/1.0 200 OK~0D~0A~0D~0Abody")));
+    BuiltinResult.Value ended = (BuiltinResult.Value) http.disconnected();
+    assertEquals(StringValue.of("body"), field(ended.value(), "body"));
+    assertEquals(new IntegerValue(200), field(ended.value(), "status"));
+  }
+
+  @Test
+  void aConnectionClosedInsideTheHeadersIsAnError() {
+    HttpRead http = new HttpRead(false);
+    assertEquals(Optional.empty(), http.feed(StringValue.of("HTTP/1.0 200 OK~0D~0A")));
+    assertEquals(BuiltinResult.error(ErrorValue.E_INVARG), http.disconnected());
   }
 
   @Test

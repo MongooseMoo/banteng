@@ -12,7 +12,7 @@ final class CompiledVerbLoadTest {
   @Test
   void persistedSourceCompilesWithoutReplacingItsSpelling() throws Exception {
     String source = " /* persisted comment */ return 7;";
-    var verb = DatabaseVerbCompiler.PRESERVE_SOURCE.compile(0, new RawVerb("work", 1, 12, -1), source);
+    var verb = DatabaseVerbCompiler.PRESERVE_SOURCE.compile(0, new RawVerb("work", 1, 12, -1), source, 17);
     assertEquals(source, verb.programSource());
     assertFalse(verb.program().instructions().isEmpty());
   }
@@ -20,7 +20,7 @@ final class CompiledVerbLoadTest {
   @Test
   void invalidPersistedProgramIsAnIoFailure() {
     IOException error = assertThrows(IOException.class,
-        () -> DatabaseVerbCompiler.PRESERVE_SOURCE.compile(0, new RawVerb("work", 1, 12, -1), "if ("));
+        () -> DatabaseVerbCompiler.PRESERVE_SOURCE.compile(0, new RawVerb("work", 1, 12, -1), "if (", 17));
     assertInstanceOf(IllegalArgumentException.class, error.getCause());
   }
 }

@@ -22,6 +22,7 @@ import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
+import world.mongoose.banteng.value.MooValue.NoneValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 
@@ -126,21 +127,25 @@ public final class VmState {
     return frame == null ? origin.programmer() : frame.programmer;
   }
 
-  MooValue taskLocal() {
+  /** Returns the value set_task_local() stored for this task. */
+  public MooValue taskLocal() {
     return taskLocal;
   }
 
-  void setTaskLocal(MooValue value) {
+  /** Replaces the value task_local() returns. */
+  public void setTaskLocal(MooValue value) {
     taskLocal = value;
   }
 
   void abortTickExhaustion() {
+    dropUncaughtReport();
     pendingError = Optional.empty();
     effects.stageOutput("Task ran out of ticks");
     outcome = Outcome.ABORTED;
   }
 
   void abortSecondsExhaustion() {
+    dropUncaughtReport();
     pendingError = Optional.empty();
     effects.stageOutput("Task ran out of seconds");
     outcome = Outcome.SECONDS_EXHAUSTED;
@@ -153,7 +158,7 @@ public final class VmState {
 
   public void ensureRoot(BytecodeProgram program) {
     if (frames.isEmpty()) {
-      MooValue receiver = origin.locals().getOrDefault("this", new ObjectValue(-1));
+      MooValue receiver = origin.receiver();
       pushFrame(program, origin.locals(), new FrameOrigin(
           ReturnMode.ROOT, origin.programmer(), receiver, origin.verbLocation(),
           origin.calledVerb(), origin.fullVerbName(), Optional.empty(), OptionalLong.empty(),
@@ -282,19 +287,59 @@ public final class VmState {
     pendingError = Optional.empty();
   }
 
-  void failUncaught(MooValue error) {
-    failUncaught(error, Optional.empty());
+  /**
+   * Keeps the report of an uncaught error until the task ends, suspends or runs out: a finally that
+   * replaces the error and then kills the task still gets it sent (execute.cc run_interpreter).
+   */
+  void keepUncaughtReport(MooValue error, ListValue exception) {
+    uncaughtError = Optional.of(error);
+    returnValue = Optional.of(exception);
+  }
+
+  private void dropUncaughtReport() {
+    if (uncaughtError.isPresent()) {
+      uncaughtError = Optional.empty();
+      returnValue = Optional.empty();
+    }
+  }
+
+  /** Ends a killed task as an uncaught error when one is still to be reported. */
+  void sendUncaughtReport() {
+    if (uncaughtError.isPresent()) {
+      outcome = Outcome.ERRORED;
+    }
   }
 
   void failUncaught(MooValue error, ListValue exception) {
-    failUncaught(error, Optional.of(exception));
-  }
-
-  private void failUncaught(MooValue error, Optional<ListValue> exception) {
     pendingError = Optional.empty();
     uncaughtError = Optional.of(error);
-    returnValue = exception.map(value -> (MooValue) value);
+    returnValue = Optional.of(exception);
     outcome = Outcome.ERRORED;
+  }
+
+  /** Ends the task after an uncaught error whose report a suspension discarded. */
+  void abortSilently() {
+    pendingError = Optional.empty();
+    outcome = Outcome.KILLED;
+  }
+
+  /**
+   * Toast keeps an uncaught error's report in a variable that every run_interpreter call clears
+   * (execute.cc:3103-3106) and keeps 0 on the stack, so a finally that suspends loses the report.
+   */
+  private void discardUncaughtReports() {
+    dropUncaughtReport();
+    for (Frame frame : frames) {
+      if (frame.finallyContinuations.stream().noneMatch(VmSnapshot.Uncaught.class::isInstance)) {
+        continue;
+      }
+      List<VmSnapshot.FinallyState> kept = frame.finallyContinuations.stream()
+          .map(reason -> reason instanceof VmSnapshot.Uncaught
+              ? new VmSnapshot.Uncaught(new IntegerValue(0)) : reason)
+          .toList();
+      frame.finallyContinuations.clear();
+      frame.finallyContinuations.addAll(kept);
+    }
   }
 
   void setProgrammer(long programmer) {
@@ -328,7 +373,7 @@ public final class VmState {
     // The compiler emits the fork's named binding immediately after FORK.
     var binding = frame.program.instructions().get(frame.instructionPointer);
     if (binding.opcode() == BytecodeProgram.Opcode.STORE_LOCAL) {
-      childLocals.put(frame.program.variableNames().get(Math.toIntExact(binding.operand().orElseThrow())), taskId);
+      childLocals.put(frame.program.variableSpellings().get(Math.toIntExact(binding.operand().orElseThrow())), taskId);
     }
     forkRequest = Optional.empty();
     currentFrame().operandStack.push(taskId);
@@ -338,6 +383,14 @@ public final class VmState {
         request.debug(), request.delaySeconds(), request.player());
   }
 
+  void refuseFork() {
+    if (outcome != Outcome.FORKED) {
+      throw new IllegalStateException("VM is not at a fork boundary");
+    }
+    forkRequest = Optional.empty();
+    outcome = Outcome.RUNNING;
+  }
+
   void suspend(OptionalDouble delaySeconds, Optional<Callable<BuiltinResult>> externalWork) {
     if (delaySeconds.isPresent() == externalWork.isPresent()) {
       throw new IllegalArgumentException("suspension requires exactly one wake source");
@@ -345,6 +398,7 @@ public final class VmState {
     suspensionDelaySeconds = delaySeconds;
     hostWork = externalWork;
     awaitingHostResult = externalWork.isPresent();
+    discardUncaughtReports();
     outcome = Outcome.SUSPENDED;
   }
 
@@ -567,7 +621,7 @@ public final class VmState {
     frame.temporary = snapshot.temporary();
     Map<String, MooValue> normalized = normalizedLocals(snapshot.locals());
     for (int slot = 0; slot < frame.locals.length; slot++) {
-      frame.locals[slot] = normalized.get(frame.program.variableNames().get(slot));
+      frame.locals[slot] = normalized.getOrDefault(frame.program.variableNames().get(slot), NoneValue.NONE);
     }
     frame.operandStack.addAll(snapshot.operandStack());
     for (VmSnapshot.IndexState index : snapshot.indexCollections()) {
@@ -611,16 +665,53 @@ public final class VmState {
     Map<String, MooValue> constants = new LinkedHashMap<>();
     for (int slot = 0; slot < Frame.CONSTANT_VALUES.length; slot++) {
       MooValue value = Frame.CONSTANT_VALUES[slot];
-      if (value != null) constants.put(program.variableNames().get(slot), value);
+      if (value != NoneValue.NONE) constants.put(program.variableSpellings().get(slot), value);
     }
     return constants;
   }
 
   static final class Frame {
-    private static final @org.jspecify.annotations.Nullable MooValue[] CONSTANT_VALUES = constantValues();
+    private static final MooValue[] CONSTANT_VALUES = constantValues();
 
-    private static @org.jspecify.annotations.Nullable MooValue[] constantValues() {
-      @org.jspecify.annotations.Nullable MooValue[] values = new MooValue[24];
+    /**
+     * Goes on at {@code target}, dropping the loops and finally bodies it lies outside, as Toast
+     * does by cutting its runtime stack (execute.cc unwind_stack).
+     */
+    void leaveTo(int target) {
+      leaveTo(target, finallyContinuations.isEmpty() ? 0 : program.finallyBodiesAround(target));
+    }
+
+    /** Runs a handler's finally body, which ends by going on with {@code reason}. */
+    void runFinally(ActiveHandler handler, VmSnapshot.FinallyState reason) {
+      cutOperands(handler.operandDepth);
+      int target = handler.specification.finallyTarget();
+      leaveTo(target, finallyContinuations.isEmpty() ? 0 : program.finallyBodiesAround(target) - 1);
+      finallyContinuations.push(reason);
+    }
+
+    void cutOperands(int depth) {
+      while (operandStack.size() > depth) {
+        operandStack.pop();
+      }
+      while (!indexCollections.isEmpty() && indexCollections.getFirst().operandDepth() > depth) {
+        indexCollections.pop();
+      }
+    }
+
+    private void leaveTo(int target, int finallyBodies) {
+      while (finallyContinuations.size() > finallyBodies) {
+        finallyContinuations.pop();
+      }
+      if (!loops.isEmpty()) {
+        loops.keySet().removeIf(iterate -> target < iterate
+            || target >= program.instructions().get(iterate).operand().orElseThrow());
+      }
+      instructionPointer = target;
+    }
+
+    private static MooValue[] constantValues() {
+      MooValue[] values = new MooValue[24];
+      java.util.Arrays.fill(values, NoneValue.NONE);
       int[] slots = {0, 1, 2, 3, 4, 16, 17, 18, 19, 20, 21};
       MooValue.Type[] types = {MooValue.Type.INTEGER, MooValue.Type.OBJECT,
           MooValue.Type.STRING, MooValue.Type.LIST, MooValue.Type.ERROR, MooValue.Type.INTEGER,
@@ -637,7 +728,8 @@ public final class VmState {
     final BytecodeProgram program;
     final Deque<MooValue> operandStack = new ArrayDeque<>();
     final Deque<IndexContext> indexCollections = new ArrayDeque<>();
-    final @org.jspecify.annotations.Nullable MooValue[] locals;
+    /** One value per slot of the program; {@link NoneValue#NONE} is an unassigned variable. */
+    final MooValue[] locals;
     final Deque<ActiveHandler> handlers = new ArrayDeque<>();
     final Deque<VmSnapshot.FinallyState> finallyContinuations = new ArrayDeque<>();
     final Map<Integer, LoopCursor> loops = new LinkedHashMap<>();
@@ -670,14 +762,14 @@ public final class VmState {
 
     MooValue localOrDefault(int slot, MooValue fallback) {
       MooValue value = locals[slot];
-      return value == null ? fallback : value;
+      return value == NoneValue.NONE ? fallback : value;
     }
 
     Map<String, MooValue> namedLocals() {
       Map<String, MooValue> named = new LinkedHashMap<>();
       for (int slot = 0; slot < locals.length; slot++) {
         MooValue value = locals[slot];
-        if (value != null) named.put(program.variableNames().get(slot), value);
+        if (value != NoneValue.NONE) named.put(program.variableSpellings().get(slot), value);
       }
       return named;
     }
@@ -736,7 +828,11 @@ public final class VmState {
         boolean threadMode, long player) {
       this.player = player;
       this.program = program;
-      this.locals = java.util.Arrays.copyOf(CONSTANT_VALUES, program.variableNames().size());
+      int slots = program.variableNames().size();
+      this.locals = new MooValue[slots];
+      int constants = Math.min(slots, CONSTANT_VALUES.length);
+      System.arraycopy(CONSTANT_VALUES, 0, this.locals, 0, constants);
+      java.util.Arrays.fill(this.locals, constants, slots, NoneValue.NONE);
       Map<String, MooValue> normalized = normalizedLocals(locals);
       for (int slot = 0; slot < this.locals.length; slot++) {
         String name = program.variableNames().get(slot);

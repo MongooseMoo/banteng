@@ -62,12 +62,7 @@ final class ConcurrentSchedulerPropertyTest {
       for (TaskResult result : results) {
         assertEquals(1 + expected.nextLong(1_000_000L), result.randomValue());
       }
-      long quiescenceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-      while (harness.scheduler.nextTicket() != harness.scheduler.nextPublicationTicket()
-          && System.nanoTime() < quiescenceDeadline) {
-        Thread.onSpinWait();
-      }
-      assertEquals(harness.scheduler.nextTicket(), harness.scheduler.nextPublicationTicket());
+      SchedulerTestHarness.awaitIdle(harness.scheduler);
     }
   }
 

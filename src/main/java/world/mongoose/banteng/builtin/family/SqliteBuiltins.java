@@ -36,6 +36,7 @@ import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
+import world.mongoose.banteng.world.WorldTxn;
 import org.jspecify.annotations.Nullable;
 import org.sqlite.Function;
 import org.sqlite.SQLiteConnection;
@@ -49,16 +50,16 @@ public final class SqliteBuiltins {
   private static final Set<ArgType> STRING = Set.of(ArgType.STRING);
   public void register(List<BuiltinSpec> entries) {
     BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-    registrar.builtin("sqlite_open", List.of(new CallShape(List.of(STRING), List.of(INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> open(call.arguments()));
+    registrar.builtin("sqlite_open", List.of(new CallShape(List.of(STRING), List.of(INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> open(call.arguments(), call.world()));
     registrar.builtin("sqlite_close", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> close(call.arguments()));
-    registrar.builtin("sqlite_handles", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> handles());
-    registrar.builtin("sqlite_info", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> info(call.arguments()));
+    registrar.builtin("sqlite_handles", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> handles());
+    registrar.builtin("sqlite_info", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> info(call.arguments()));
     registrar.builtin("sqlite_query", List.of(new CallShape(List.of(INTEGER, STRING), List.of(ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> query(call.arguments(), call.threadMode()));
     registrar.builtin("sqlite_execute", List.of(new CallShape(
     List.of(INTEGER, STRING, Set.of(ArgType.LIST)),
     List.of(),
     Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> execute(call.arguments(), call.threadMode()));
-    registrar.builtin("sqlite_last_insert_row_id", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> lastInsertRowId(call.arguments()));
+    registrar.builtin("sqlite_last_insert_row_id", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> lastInsertRowId(call.arguments()));
     registrar.builtin("sqlite_limit", List.of(new CallShape(List.of(INTEGER, ANY, INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> limit(call.arguments()));
     registrar.builtin("sqlite_interrupt", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> interrupt(call.arguments()));
   }
@@ -69,6 +70,8 @@ public final class SqliteBuiltins {
   private static final int SANITIZE_STRINGS = 8;
   private static final Map<String, Integer> LIMIT_CATEGORIES = limitCategories();
   private static final Pattern DECIMAL_INTEGER = Pattern.compile("[+-]?[0-9]+");
+  /** The spellings strtod reads as a NaN. */
+  private static final Pattern NOT_A_NUMBER = Pattern.compile("[+-]?nan(\\([a-z0-9_]*\\))?");
   private static final Pattern DECIMAL_REAL = Pattern.compile(
       "[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:e[+-]?[0-9]+)?");
   private static final Pattern HEX_REAL = Pattern.compile(
@@ -82,9 +85,10 @@ public final class SqliteBuiltins {
     this.files = files;
   }
 
-  private synchronized BuiltinResult open(List<MooValue> arguments) {
-    if (databases.size() >= MAX_HANDLES) {
-      return BuiltinResult.error(ErrorValue.E_QUOTA);
+  private synchronized BuiltinResult open(List<MooValue> arguments, WorldTxn world) {
+    if (databases.size() >= HostBuiltins.serverIntegerOption(world, "sqlite_max_handles", MAX_HANDLES)) {
+      return BuiltinResult.raised(ErrorValue.E_QUOTA,
+          StringValue.of("Too many database connections open."), new IntegerValue(0));
     }
     String unresolved = ((StringValue) arguments.get(0)).text();
     int options =
@@ -384,7 +388,7 @@ public final class SqliteBuiltins {
       if (index > available) break;
       switch (parameter) {
         case StringValue string -> bindText(statement, index, string.text(), lengthLimit);
-        case IntegerValue integer -> statement.setInt(index, (int) integer.value());
+        case IntegerValue integer -> statement.setLong(index, integer.value());
         case FloatValue floating -> statement.setDouble(index, floating.value());
         case ObjectValue object -> bindText(statement, index, "#" + object.value(), lengthLimit);
         default -> statement.setObject(index, null);
@@ -453,6 +457,9 @@ public final class SqliteBuiltins {
     }
     if (number.equals("-inf") || number.equals("-infinity")) {
       return new FloatValue(Double.NEGATIVE_INFINITY);
+    }
+    if (NOT_A_NUMBER.matcher(number).matches()) {
+      return new FloatValue(Double.NaN);
     }
     if (DECIMAL_REAL.matcher(number).matches()) {
       return new FloatValue(Double.parseDouble(number));

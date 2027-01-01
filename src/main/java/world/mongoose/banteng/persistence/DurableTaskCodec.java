@@ -54,7 +54,8 @@ public final class DurableTaskCodec {
         program.forkVectors().stream()
             .map(vector -> shiftSourceLines(vector, offset))
             .toList();
-    return new BytecodeProgram(instructions, forkVectors, program.source(), program.variableNames());
+    return new BytecodeProgram(instructions, forkVectors, program.source(),
+        program.variableNames(), program.variableSpellings());
   }
 
   public static VmSnapshot.Frame importActivation(
@@ -88,9 +89,10 @@ public final class DurableTaskCodec {
         importStructuralStack(structural, activation.operandStack());
     Map<String, MooValue> locals = VmState.constantLocals(selected);
     activation.locals().forEach((name, value) -> {
-      String normalized = name.toLowerCase(java.util.Locale.ROOT);
-      if (value.isPresent()) locals.put(normalized, value.orElseThrow());
-      else locals.remove(normalized);
+      int slot = selected.variableNames().indexOf(name.toLowerCase(java.util.Locale.ROOT));
+      String spelling = slot < 0 ? name : selected.variableSpellings().get(slot);
+      if (value.isPresent()) locals.put(spelling, value.orElseThrow());
+      else locals.remove(spelling);
     });
     return new VmSnapshot.Frame(
         site.call().program(),
@@ -254,6 +256,10 @@ public final class DurableTaskCodec {
       int baseDepth = topToBase.size() - topIndex - 1;
       if (!consumed[baseDepth]) {
         SuspendedStackSlot slot = topToBase.get(topIndex);
+        if (slot.kind() == SuspendedStackSlot.Kind.NONE) {
+          ordinary.add(MooValue.NoneValue.NONE);
+          continue;
+        }
         if (slot.value().isEmpty()) {
           throw new IllegalArgumentException(
               "unclaimed v17 runtime control tag " + V17Format.stackTag(slot.kind()));
@@ -503,10 +509,10 @@ public final class DurableTaskCodec {
   }
 
   public static QueuedTask exportQueuedTask(
-      long taskId, long scheduledEpochMilli, BytecodeProgram program, VmSnapshot snapshot) {
+      long taskId, long scheduledEpochSecond, BytecodeProgram program, VmSnapshot snapshot) {
     return new QueuedTask(
         taskId,
-        Math.floorDiv(scheduledEpochMilli, 1_000L),
+        scheduledEpochSecond,
         program.instructions().isEmpty() ? 1 : program.sourceLine(0),
         snapshot.initialCalledVerb(),
         snapshot.initialFullVerbName(),
@@ -520,8 +526,19 @@ public final class DurableTaskCodec {
   }
 
   public static SuspendedTask durableSuspension(
-      long taskId, long scheduledEpochMilli, VmSnapshot snapshot,
+      long taskId, long scheduledEpochSecond, VmSnapshot snapshot,
       MooValue resumeValue) {
+    return suspendedVm(taskId, scheduledEpochSecond, snapshot, resumeValue, Optional.empty());
+  }
+
+  /** A task that was reading or waiting for a process, which a restart interrupts. */
+  public static SuspendedTask interrupted(long taskId, VmSnapshot snapshot, String status) {
+    return suspendedVm(taskId, 0, snapshot, MooValue.ErrorValue.E_INTRPT, Optional.of(status));
+  }
+
+  private static SuspendedTask suspendedVm(
+      long taskId, long scheduledEpochSecond, VmSnapshot snapshot,
+      MooValue resumeValue, Optional<String> interruptionStatus) {
     if (!snapshot.anonymousCollectionDeferrals().isEmpty()) {
       throw new IllegalStateException(
           "suspended task has anonymous collection deferrals with no v17 representation");
@@ -537,13 +554,13 @@ public final class DurableTaskCodec {
     }
     return new SuspendedTask(
         taskId,
-        Math.floorDiv(scheduledEpochMilli, 1_000L),
+        scheduledEpochSecond,
         resumeValue,
         snapshot.taskLocal(),
         -1,
         0,
         snapshot.maxStackDepth(),
-        Optional.empty(),
+        interruptionStatus,
         rootToCurrent);
   }
 
@@ -725,7 +742,7 @@ public final class DurableTaskCodec {
             canonical.catchTarget(), canonical.catchVariable(), canonical.catchesAny(),
             canonical.caughtErrors(), canonical.structuredCatchBinding(), canonical.finallyTarget(),
             canonical.endTarget(), canonical.catchVariable().map(variableNames::indexOf).orElse(-1),
-            canonical.dynamicErrors());
+            canonical.dynamicErrors(), canonical.start());
         if (!actual.specification().equals(rebound)
             || actual.operandDepth() != operandDepth
             || actual.phase() != expected.phase()) {
@@ -942,7 +959,7 @@ public final class DurableTaskCodec {
         layout.resolveStructuralStack(frame.program().source(), -1, canonical, boundary);
     List<SuspendedStackSlot> stack = exportStructuralStack(structural, frame);
     Map<String, Optional<MooValue>> locals = new LinkedHashMap<>();
-    for (String name : frame.program().variableNames()) {
+    for (String name : frame.program().variableSpellings()) {
       locals.put(name, Optional.ofNullable(frame.locals().get(name)));
     }
     Optional<SuspendedActivation.BuiltinContinuation> builtin = exportBuiltin(frame);

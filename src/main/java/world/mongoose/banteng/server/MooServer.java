@@ -2,11 +2,9 @@ package world.mongoose.banteng.server;
 
 import world.mongoose.banteng.world.DurableTask;
 import world.mongoose.banteng.world.ActiveConnection;
-import java.io.BufferedWriter;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStreamWriter;
 import java.io.UncheckedIOException;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -143,11 +141,8 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
   private void handleConnection(Socket socket, long connectionId, Listener listener) {
     boolean opened = false;
     try (socket;
-        InputStream input = socket.getInputStream();
-        BufferedWriter output =
-            new BufferedWriter(
-                new OutputStreamWriter(socket.getOutputStream(), StringValue.charset()))) {
-      ConnectionOutput connectionOutput = new ConnectionOutput(output);
+        InputStream input = socket.getInputStream()) {
+      ConnectionOutput connectionOutput = newOutput(socket);
       outputs.put(connectionId, connectionOutput);
       List<String> initialOutput =
           runtime.get().acceptConnection(
@@ -156,10 +151,8 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
       connectionOutput.writeLines(initialOutput);
       ByteArrayOutputStream line = new ByteArrayOutputStream();
       boolean afterCarriageReturn = false;
-      boolean afterIac = false;
-      int negotiationCommand = -1;
-      ByteArrayOutputStream subnegotiation = null;
-      boolean afterSubnegotiationIac = false;
+      TelnetState telnet = TelnetState.NORMAL;
+      ByteArrayOutputStream command = new ByteArrayOutputStream();
       byte[] inputBuffer = new byte[1024];
       while (true) {
         int inputCount = input.read(inputBuffer);
@@ -176,88 +169,43 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
                   StringValue.of(inputBuffer, 0, inputCount).encodeBinary().text()));
           continue;
         }
+        // Toast network.cc process_telnet_byte. The commands of one read are one out-of-band line.
+        StringBuilder outOfBand = new StringBuilder();
         for (int inputIndex = 0; inputIndex < inputCount; inputIndex++) {
           int inputByte = Byte.toUnsignedInt(inputBuffer[inputIndex]);
-          if (subnegotiation != null) {
-            if (subnegotiation.size() >= MAX_LINE_BYTES) {
-              logInputLimit(socket, "exceeded MAX_LINE_BYTES in telnet command!", subnegotiation.size());
-              return;
-            }
-            subnegotiation.write(inputByte);
-            if (afterSubnegotiationIac) {
-              afterSubnegotiationIac = false;
-              if (inputByte == 0xF0) {
-                StringBuilder encodedCommand = new StringBuilder();
-                for (byte commandByte : subnegotiation.toByteArray()) {
-                  int unsignedByte = Byte.toUnsignedInt(commandByte);
-                  if (unsignedByte != '~'
-                      && (unsignedByte == ' ' || (unsignedByte >= 33 && unsignedByte <= 126))) {
-                    encodedCommand.append((char) unsignedByte);
-                  } else {
-                    encodedCommand.append("~%02X".formatted(unsignedByte));
-                  }
-                }
-                subnegotiation = null;
-                connectionOutput.writeLines(
-                    runtime.get().executeTransportOutOfBand(connectionId, encodedCommand.toString()));
-              }
-            } else if (inputByte == 0xFF) {
-              afterSubnegotiationIac = true;
-            }
-            continue;
+          if (command.size() >= MAX_LINE_BYTES) {
+            logInputLimit(socket, "exceeded MAX_LINE_BYTES in telnet command!", command.size());
+            return;
           }
-          if (negotiationCommand >= 0) {
-            int completedCommand = negotiationCommand;
-            negotiationCommand = -1;
-            connectionOutput.writeLines(
-                runtime.get().executeTransportOutOfBand(
-                    connectionId, "~FF~%02X~%02X".formatted(completedCommand, inputByte)));
-            continue;
-          }
-          if (afterIac) {
-            afterIac = false;
-            if (inputByte >= 0xFB && inputByte <= 0xFE) {
-              negotiationCommand = inputByte;
-            } else if (inputByte == 0xFA) {
-              subnegotiation = new ByteArrayOutputStream();
-              subnegotiation.write(0xFF);
-              subnegotiation.write(0xFA);
-            } else if (inputByte == 0xF1) {
+          if (telnet != TelnetState.NORMAL) {
+            command.write(inputByte);
+            telnet = telnet.after(inputByte);
+            if (telnet == TelnetState.COMPLETE) {
+              outOfBand.append(StringValue.of(command.toByteArray()).encodeBinary().text());
+              telnet = TelnetState.NORMAL;
+            }
+          } else if (inputByte == TelnetState.IAC) {
+            telnet = TelnetState.COMMAND;
+            command.reset();
+            command.write(inputByte);
+          } else {
+            if ((inputByte >= ' ' && inputByte < 0x7F) || inputByte == '\t') {
+              line.write(inputByte);
+            } else if ((inputByte == '\b' || inputByte == 0x7F) && line.size() > 0) {
+              byte[] kept = line.toByteArray();
+              line.reset();
+              line.write(kept, 0, kept.length - 1);
+            } else if (inputByte == '\r' || (inputByte == '\n' && !afterCarriageReturn)) {
               connectionOutput.writeLines(
-                  runtime.get().executeTransportOutOfBand(connectionId, "~FF~F1"));
+                  runtime.get().receiveLine(connectionId, line.toString(StringValue.charset())));
+              line.reset();
             }
-            continue;
-          }
-          if (inputByte == 0xFF) {
-            afterIac = true;
-            continue;
-          }
-          if (inputByte == '\r') {
-            connectionOutput.writeLines(
-                runtime.get().receiveLine(connectionId, line.toString(StringValue.charset())));
-            line.reset();
-            afterCarriageReturn = true;
-            continue;
-          }
-          if (inputByte == '\n') {
-            if (afterCarriageReturn) {
-              afterCarriageReturn = false;
-              continue;
-            }
-            connectionOutput.writeLines(
-                runtime.get().receiveLine(connectionId, line.toString(StringValue.charset())));
-            line.reset();
-            continue;
-          }
-          afterCarriageReturn = false;
-          if (inputByte < 0x80) {
-            line.write(inputByte);
+            afterCarriageReturn = inputByte == '\r';
           }
         }
-      }
-      if (line.size() > 0) {
-        connectionOutput.writeLines(
-            runtime.get().receiveLine(connectionId, line.toString(StringValue.charset())));
+        if (!outOfBand.isEmpty()) {
+          runtime.get().receiveOutOfBand(connectionId, outOfBand.toString());
+        }
       }
     } catch (IOException error) {
       if (!closed.get() && !socket.isClosed()) {
@@ -271,6 +219,35 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
       binaryConnections.remove(connectionId);
       connections.remove(connectionId, socket);
     }
+  }
+
+  /** Where a connection's input is within a telnet command. */
+  private enum TelnetState {
+    NORMAL, COMMAND, OPTION, SUBNEGOTIATION, SUBNEGOTIATION_IAC, COMPLETE;
+
+    private static final int IAC = 0xFF;
+    private static final int SUBNEGOTIATION_END = 0xF0;
+    private static final int SUBNEGOTIATION_BEGIN = 0xFA;
+    private static final int WILL = 0xFB;
+    private static final int DONT = 0xFE;
+
+    private TelnetState after(int input) {
+      return switch (this) {
+        case COMMAND -> input == IAC ? NORMAL
+            : input == SUBNEGOTIATION_BEGIN ? SUBNEGOTIATION
+            : input >= WILL && input <= DONT ? OPTION : COMPLETE;
+        case OPTION -> COMPLETE;
+        case SUBNEGOTIATION -> input == IAC ? SUBNEGOTIATION_IAC : SUBNEGOTIATION;
+        case SUBNEGOTIATION_IAC -> input == SUBNEGOTIATION_END ? COMPLETE : SUBNEGOTIATION;
+        case NORMAL, COMPLETE -> throw new IllegalStateException("not in a telnet command");
+      };
+    }
+  }
+
+  private ConnectionOutput newOutput(Socket socket) throws IOException {
+    socket.setTcpNoDelay(true);
+    return new ConnectionOutput(
+        socket.getOutputStream(), () -> runtime.get().builtins().maxQueuedOutput());
   }
 
   private void logInputLimit(Socket socket, String message, int bytes) {
@@ -412,11 +389,9 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
     long connectionId = nextConnectionId.getAndDecrement();
     try {
       connectWithAlarm(socket, new InetSocketAddress(remote, port), timeoutMillis);
-      BufferedWriter output =
-          new BufferedWriter(
-              new OutputStreamWriter(socket.getOutputStream(), StringValue.charset()));
+      ConnectionOutput output = newOutput(socket);
       connections.put(connectionId, socket);
-      outputs.put(connectionId, new ConnectionOutput(output));
+      outputs.put(connectionId, output);
       registration.register(
           connectionId, listenerHandler, connectionInfo(socket, true));
       return connectionId;
@@ -460,28 +435,21 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
   @Override
   public void writeConnection(long connectionId, List<String> lines) {
     ConnectionOutput output = outputs.get(connectionId);
-    if (output == null) {
-      return;
-    }
-    try {
+    if (output != null) {
       output.writeLines(lines);
-    } catch (IOException ignored) {
-      // The connection reader owns physical cleanup after a failed write.
     }
   }
 
-  /** Publishes one notify call with Toast's flush and newline controls. */
+  /**
+   * Queues one notify call's text. {@code noFlush} only decides whether notify() itself may drop
+   * queued lines (network.cc enqueue_output's flush_ok), which the builtin has already checked.
+   */
   @Override
   public void notifyConnection(
       long connectionId, String line, boolean noFlush, boolean noNewline) {
     ConnectionOutput output = outputs.get(connectionId);
-    if (output == null) {
-      return;
-    }
-    try {
-      output.notify(line, noFlush, noNewline);
-    } catch (IOException ignored) {
-      // The connection reader owns physical cleanup after a failed write.
+    if (output != null) {
+      output.enqueue(line, !noNewline);
     }
   }
 
@@ -493,15 +461,11 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
     if (socket == null) {
       return;
     }
-    try {
-      if (output != null) {
-        output.writeLines(lines);
-      }
-    } catch (IOException ignored) {
-      // The logical connection is already gone; closing the socket completes the boot.
-    } finally {
-      closeSocket(socket);
+    if (output != null) {
+      output.writeLines(lines);
+      output.finish();
     }
+    closeSocket(socket);
   }
 
   /** Selects delimiter-free binary reads for one accepted socket. */
@@ -528,11 +492,11 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
     }
   }
 
-  /** Returns the exact Latin-1 bytes retained by no-flush notifications. */
+  /** Returns the bytes this client has not taken yet. */
   @Override
   public long bufferedOutputLength(long connectionId) {
     ConnectionOutput output = outputs.get(connectionId);
-    return output == null ? 0L : output.bufferedLength();
+    return output == null ? 0L : output.queuedBytes();
   }
 
   /** Closes the production server after a committed shutdown checkpoint. */
@@ -664,6 +628,7 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
       }
     }
     listeners.clear();
+    outputs.values().forEach(ConnectionOutput::finish);
     for (Socket connection : connections.values()) {
       try {
         connection.close();
@@ -684,44 +649,6 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
       socket.close();
     } catch (IOException ignored) {
       // The server is already closing; there is no remaining socket state to preserve.
-    }
-  }
-
-  private static final class ConnectionOutput {
-    private final BufferedWriter output;
-    private final StringBuilder queued = new StringBuilder();
-
-    ConnectionOutput(BufferedWriter output) {
-      this.output = Objects.requireNonNull(output, "output");
-    }
-
-    synchronized void writeLines(List<String> lines) throws IOException {
-      for (String line : lines) {
-        queued.append(line).append("\r\n");
-      }
-      flush();
-    }
-
-    synchronized void notify(String line, boolean noFlush, boolean noNewline) throws IOException {
-      queued.append(line);
-      if (!noNewline) {
-        queued.append("\r\n");
-      }
-      if (!noFlush) {
-        flush();
-      }
-    }
-
-    synchronized long bufferedLength() {
-      return queued.length();
-    }
-
-    private void flush() throws IOException {
-      if (!queued.isEmpty()) {
-        output.write(queued.toString());
-        queued.setLength(0);
-      }
-      output.flush();
     }
   }
 
