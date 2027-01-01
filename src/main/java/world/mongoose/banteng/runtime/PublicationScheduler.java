@@ -348,32 +348,37 @@ public final class PublicationScheduler implements AutoCloseable {
    */
   List<String> submitLine(
       long connectionId, String line, TaskRegistry.InputKind kind, boolean socketInput) {
-    TaskRegistry.TaskQueue queue;
+    TaskRegistry.Submitted submitted;
     CompletableFuture<PublishedOutput> published = new CompletableFuture<>();
     synchronized (this) {
       if (closed && socketInput) {
         return List.of();
       }
       ensureOpen();
-      queue = taskRegistry.connectionQueue(connectionId).orElse(null);
-      if (queue == null) {
-        if (socketInput) {
-          return List.of();
+      submitted = taskRegistry.submit(connectionId, line, () -> newInput(line, kind, published,
+          socketInput ? OptionalLong.of(connectionId) : OptionalLong.empty()));
+      switch (submitted) {
+        case TaskRegistry.Submitted.Unconnected _ -> {
+          if (socketInput) {
+            return List.of();
+          }
+          throw new IllegalArgumentException("unknown connection #" + connectionId);
         }
-        throw new IllegalArgumentException("unknown connection #" + connectionId);
+        case TaskRegistry.Submitted.Flushed flushed -> {
+          return flushed.report();
+        }
+        case TaskRegistry.Submitted.Queued queued -> {
+          if (!queued.runnable()) {
+            published.complete(new PublishedOutput(List.of(), Optional.empty()));
+          }
+          advance();
+        }
       }
-      if (taskRegistry.isFlushCommand(queue, line)) {
-        return taskRegistry.flushInput(queue);
-      }
-      TaskRegistry.Input input = newInput(
-          line, kind, published, socketInput ? OptionalLong.of(connectionId) : OptionalLong.empty());
-      if (!taskRegistry.enqueueInput(queue, input, false)) {
-        published.complete(new PublishedOutput(List.of(), Optional.empty()));
-      }
-      advance();
     }
     if (socketInput) {
-      taskRegistry.awaitInputRoom(queue);
+      if (submitted instanceof TaskRegistry.Submitted.Queued queued) {
+        taskRegistry.awaitInputRoom(queued.queue());
+      }
       return List.of();
     }
     return await(published).lines();
@@ -385,8 +390,7 @@ public final class PublicationScheduler implements AutoCloseable {
         new CompletableFuture<>(), connectionId), atFront);
   }
 
-  @GuardedBy("this")
-  private TaskRegistry.Input newInput(String line, TaskRegistry.InputKind kind,
+  private synchronized TaskRegistry.Input newInput(String line, TaskRegistry.InputKind kind,
       CompletableFuture<PublishedOutput> published, OptionalLong connectionId) {
     long taskId = nextTaskId++;
     ingress.put(taskId, new Ingress(
@@ -395,6 +399,22 @@ public final class PublicationScheduler implements AutoCloseable {
       ingress.remove(taskId);
       published.complete(new PublishedOutput(List.of(), Optional.empty()));
     });
+  }
+
+  /** Takes the task out of a state that has reached a fork, and lets the state go on. */
+  private synchronized TaskRegistry.Forked forkedTask(VmState state) {
+    long taskId = nextTaskId++;
+    VmSnapshot.Fork fork = state.continueAfterFork(new IntegerValue(taskId));
+    VmState child = new VmState(
+        new TaskOrigin(fork.locals(), fork.programmer(), fork.verbLocation(), fork.calledVerb(),
+            fork.fullVerbName(), fork.debug(), fork.player()),
+        new TaskBudget(MooRuntime.DEFAULT_BACKGROUND_TICKS, MooRuntime.DEFAULT_BACKGROUND_SECONDS,
+            state.snapshot().maxStackDepth()));
+    child.ensureRoot(fork.program());
+    return new TaskRegistry.Forked(
+        new TaskRegistry.Work(taskId, fork.program(), child.snapshot(), fork.player(),
+            Optional.empty(), Optional.empty(), true),
+        TaskRegistry.Start.after(fork.delaySeconds()));
   }
 
   // ---- Turns ----
@@ -739,23 +759,14 @@ public final class PublicationScheduler implements AutoCloseable {
           if (!start.irrevocableAuthorized()) {
             return SegmentResult.irrevocable(finalizationControl);
           }
-          if (taskRegistry.atTaskLimit(transaction, state.programmer())) {
+          boolean forked;
+          synchronized (this) { // This lock is always taken before the registry's.
+            forked = taskRegistry.forkWithinLimit(
+                transaction, state.programmer(), () -> forkedTask(state));
+          }
+          if (!forked) {
             runtime.get().vm().refuseFork(state, ErrorValue.E_QUOTA, transaction);
-            continue;
           }
-          long childTaskId;
-          synchronized (this) {
-            childTaskId = nextTaskId++;
-          }
-          VmSnapshot.Fork fork = state.continueAfterFork(new IntegerValue(childTaskId));
-          VmState child =
-              new VmState(new TaskOrigin(fork.locals(), fork.programmer(), fork.verbLocation(),
-        fork.calledVerb(), fork.fullVerbName(), fork.debug(), fork.player()), new TaskBudget(MooRuntime.DEFAULT_BACKGROUND_TICKS, MooRuntime.DEFAULT_BACKGROUND_SECONDS, state.snapshot().maxStackDepth()));
-          child.ensureRoot(fork.program());
-          taskRegistry.fork(
-              new TaskRegistry.Work(childTaskId, fork.program(), child.snapshot(), fork.player(),
-                  Optional.empty(), Optional.empty(), true),
-              TaskRegistry.Start.after(fork.delaySeconds()));
           continue;
         }
         if (state.outcome() == VmState.Outcome.PENDING_BUILTIN) {

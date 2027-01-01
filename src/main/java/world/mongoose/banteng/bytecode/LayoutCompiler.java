@@ -537,7 +537,7 @@ public final class LayoutCompiler {
     for (LiteralKey literal : global.literals.keySet()) {
       bytes += switch (literal.value()) {
         case String text when literal.type().equals("string") -> 17L + text.length();
-        case Double ignored -> 24;
+        case Double _ -> 24;
         default -> 16;
       };
     }

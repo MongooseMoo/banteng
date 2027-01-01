@@ -67,7 +67,7 @@ public record ValueSemantics(boolean promoteNumbers) {
       }
       case MooValue.AnonymousObjectValue anonymous -> anonymous == right;
       case MooValue.WaifValue waif -> waif == right;
-      case MooValue.NoneValue ignored -> true;
+      case MooValue.NoneValue _ -> true;
     };
   }
 
@@ -91,7 +91,7 @@ public record ValueSemantics(boolean promoteNumbers) {
       case MooValue.WaifValue waif ->
           Long.compareUnsigned(waif.keyOrder(), ((MooValue.WaifValue) right).keyOrder());
       // Toast utils.cc compare() panics here; two empty markers are the same value.
-      case MooValue.NoneValue ignored -> 0;
+      case MooValue.NoneValue _ -> 0;
       case ListValue ignored -> throw new IllegalArgumentException("list comparison");
       case MapValue ignored -> throw new IllegalArgumentException("map comparison");
     };

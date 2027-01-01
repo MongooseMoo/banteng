@@ -15,6 +15,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinCall;
 import world.mongoose.banteng.builtin.BuiltinResult;
@@ -580,6 +581,29 @@ public final class TaskRegistry {
     return queue != null && queue.connected ? Optional.of(queue) : Optional.empty();
   }
 
+  /** What became of a line from a connection. */
+  sealed interface Submitted {
+    record Unconnected() implements Submitted {}
+
+    /** The line was the flush command; this is what the player is told. */
+    record Flushed(List<String> report) implements Submitted {}
+
+    /** A line that is not runnable waits for hold-input to end or a read(). */
+    record Queued(TaskQueue queue, boolean runnable) implements Submitted {}
+  }
+
+  /** Queues a connection's line, or obeys it if it is the flush command (tasks.cc new_input_task). */
+  synchronized Submitted submit(long connectionId, String line, Supplier<Input> input) {
+    TaskQueue queue = connectionQueue(connectionId).orElse(null);
+    if (queue == null) {
+      return new Submitted.Unconnected();
+    }
+    if (isFlushCommand(queue, line)) {
+      return new Submitted.Flushed(flushInput(queue));
+    }
+    return new Submitted.Queued(queue, enqueueInput(queue, input.get(), false));
+  }
+
   /**
    * Queues a line (tasks.cc enqueue_input_task). Returns false if it must wait for hold-input to
    * end or a read().
@@ -775,6 +799,19 @@ public final class TaskRegistry {
   synchronized long backgroundTaskCount(long player) {
     TaskQueue queue = byPlayer.get(player);
     return queue == null ? 0 : queue.background;
+  }
+
+  /** A new background task and when it starts. */
+  record Forked(Work work, Start start) {}
+
+  /** Forks a task unless its programmer may queue no more. */
+  synchronized boolean forkWithinLimit(WorldTxn world, long programmer, Supplier<Forked> task) {
+    if (atTaskLimit(world, programmer)) {
+      return false;
+    }
+    Forked forked = task.get();
+    fork(forked.work(), forked.start());
+    return true;
   }
 
   synchronized void fork(Work work, Start start) {

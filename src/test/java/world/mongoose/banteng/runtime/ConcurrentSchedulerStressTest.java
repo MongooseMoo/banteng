@@ -3,6 +3,7 @@ package world.mongoose.banteng.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -32,6 +33,12 @@ final class ConcurrentSchedulerStressTest {
       assertTrue(harness.runtime.executeLine(connectionId, "; return 0;").contains("{1, 0}"));
       long generation = connectionGeneration(harness, connectionId);
       long ticket = harness.scheduler.nextTicket();
+      // The reply arrives just before the scheduler ends the turn that made it.
+      assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
+        while (harness.scheduler.nextPublicationTicket() != ticket) {
+          Thread.onSpinWait();
+        }
+      });
       assertInstanceOf(MooRuntime.LoginTimeoutResult.Done.class,
           harness.scheduler.submitLoginTimeout(MooRuntime.RuntimeRequest.timeout(connectionId, generation)));
       assertInstanceOf(MooRuntime.LoginTimeoutResult.Done.class,

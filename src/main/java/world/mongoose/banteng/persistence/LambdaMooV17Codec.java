@@ -778,7 +778,7 @@ public final class LambdaMooV17Codec implements DbCodec {
         }
       }
       case AnonymousObjectValue anonymous -> line(output, context.anonymousId(anonymous));
-      case MooValue.NoneValue ignored -> {}
+      case MooValue.NoneValue _ -> {}
       case WaifValue waif -> {
         Integer existing = context.waifIds.get(waif);
         if (existing != null) {
