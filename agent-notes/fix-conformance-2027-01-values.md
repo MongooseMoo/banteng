@@ -19,6 +19,7 @@ Pass these conformance files by matching ToastStunt exactly: builtins/object_byt
 - _tests/language, _tests/vm and _tests/builtins: 192 tests fail. All but vm/leaving_blocks (113) and vm/callback_endings (38) are in base-fails.txt. Those two fail with the same counts on the unchanged build.
 - _tests/server was run without connection_input_queue, task_schedules, task_limit_sequences and queued_task_limits: 55 tests fail. All but external_waits (27), task_control (8) and telnet_commands_after_text (1) are in base-fails.txt, and those three fail with the same counts on the unchanged build.
 - An earlier run that included those four files left one server unresponsive, and that shard was stopped. Which test did it was not looked into.
+- try.sh built the wrong source folder until 12:55 on 2027-01-01. Every count above comes from later runs, made in a clean build folder whose sources are identical to this worktree.
 - JUnit: SlotLocalsTest, MooCompilerTest, MooUnparserTest, MooValueTest, VmSnapshotTest, CompiledVerbTest, ValueSemanticsTest, MooVmTest, BuiltinCatalogTest and the persistence package pass. The rest of the unit tests were not run.
 
 ## Decisions and why
