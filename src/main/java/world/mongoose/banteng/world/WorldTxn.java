@@ -18,6 +18,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.LongUnaryOperator;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import world.mongoose.banteng.bytecode.MooCompiler;
@@ -29,6 +30,7 @@ import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
+import world.mongoose.banteng.world.WorldEdit.Overlay;
 
 /** The concrete transaction path for all runtime-visible world reads and writes. */
 public final class WorldTxn implements AutoCloseable {
@@ -43,6 +45,10 @@ public final class WorldTxn implements AutoCloseable {
   private final Map<WaifValue, Optional<WorldWaif>> pendingWaifEdits = new LinkedHashMap<>();
   private final Set<ScanPredicate> scanPredicates = new LinkedHashSet<>();
   private final Map<Long, Long> renumberedObjects = new LinkedHashMap<>();
+  // Object numbers this transaction disowned, and objects it changed the property layout below:
+  // both depend on every record which names them, including any committed since (WorldHistory).
+  private final Set<Long> recycledObjects = new LinkedHashSet<>();
+  private final Set<Long> layoutRoots = new LinkedHashSet<>();
   private final List<MooValue> stagedEffects = new ArrayList<>();
   private World working;
   private boolean playersWritten;
@@ -822,51 +828,19 @@ public final class WorldTxn implements AutoCloseable {
     return createObject(parentId == -1 ? List.of() : List.of(parentId), ownerId);
   }
 
-  /** Allocates the next object number with ordered direct parents. */
+  /**
+   * Allocates the next object number with ordered direct parents. Refused parents throw
+   * IllegalArgumentException, after lowering the allocation boundary as Toast's bf_create does.
+   */
   public WorldObject createObject(List<Long> parentIds, long ownerId) {
-    List<Long> parents = validatedParents(-1, parentIds);
     scanPredicates.add(ScanPredicate.OBJECT_IDS);
     long objectId = Math.incrementExact(working.lastUsedObjectId());
-    long effectiveOwner = ownerId == -1 ? objectId : ownerId;
-    List<WorldProperty> properties =
-        PropertyLayoutEngine.inheritedProperties(parents, effectiveOwner, working.objects());
-    WorldObject created =
-        new WorldObject(
-            objectId,
-            "",
-            0,
-            effectiveOwner,
-            -1,
-            parents,
-            List.of(),
-            List.of(),
-            List.of(),
-            properties);
-    Map<Long, WorldObject> objects = new LinkedHashMap<>(working.objects());
-    objects.put(objectId, created);
-    for (long parentId : parents) {
-      WorldObject parent = Objects.requireNonNull(objects.get(parentId));
-      List<Long> children = new ArrayList<>(parent.children());
-      if (!children.contains(objectId)) {
-        children.add(objectId);
-      }
-      objects.put(
-          parentId,
-          new WorldObject(
-              parent.id(),
-              parent.name(),
-              parent.flags(),
-              parent.owner(),
-              parent.location(),
-              parent.lastMove(),
-              parent.parents(),
-              parent.contents(),
-              children,
-              parent.verbs(),
-              parent.properties()));
+    try {
+      return createObjectAt(objectId, parentIds, ownerId == -1 ? objectId : ownerId, objectId);
+    } catch (IllegalArgumentException refused) {
+      dropEmptyTopSlot();
+      throw refused;
     }
-    replaceWorld(working.players(), objects, objectId);
-    return created;
   }
 
   /** Recreates one recycled permanent object at its existing durable object number. */
@@ -876,51 +850,48 @@ public final class WorldTxn implements AutoCloseable {
         || working.objects().containsKey(objectId)) {
       throw new IllegalArgumentException("object number is not recycled #" + objectId);
     }
-    List<Long> parents = validatedParents(-1, parentIds);
     scanPredicates.add(ScanPredicate.OBJECT_IDS);
-    List<WorldProperty> properties =
-        PropertyLayoutEngine.inheritedProperties(parents, ownerId, working.objects());
-    WorldObject created =
+    return createObjectAt(objectId, parentIds, ownerId, working.lastUsedObjectId());
+  }
+
+  private WorldObject createObjectAt(
+      long objectId, List<Long> parentIds, long ownerId, long lastUsedObjectId) {
+    WorldEdit edit = newEdit();
+    List<Long> parents = PropertyLayoutEngine.validateNewParents(-1, parentIds, edit.objects());
+    edit.put(
         new WorldObject(
             objectId,
             "",
             0,
             ownerId,
             -1,
-            parents,
             List.of(),
             List.of(),
             List.of(),
-            properties);
-    Map<Long, WorldObject> objects = new LinkedHashMap<>(working.objects());
-    objects.put(objectId, created);
-    for (long parentId : parents) {
-      WorldObject parent = Objects.requireNonNull(objects.get(parentId));
-      List<Long> children = new ArrayList<>(parent.children());
-      if (!children.contains(objectId)) {
-        children.add(objectId);
-      }
-      objects.put(
-          parentId,
-          new WorldObject(
-              parent.id(),
-              parent.name(),
-              parent.flags(),
-              parent.owner(),
-              parent.location(),
-              parent.lastMove(),
-              parent.parents(),
-              parent.contents(),
-              children,
-              parent.verbs(),
-              parent.properties()));
+            List.of(),
+            PropertyLayoutEngine.inheritedProperties(parents, ownerId, edit.objects())));
+    PropertyLayoutEngine.relinkParents(objectId, parents, edit.objects());
+    apply(edit, working.players(), lastUsedObjectId);
+    return Objects.requireNonNull(working.objects().get(objectId));
+  }
+
+  /**
+   * Lowers the allocation boundary by one when its top object number is a recycled slot. Toast's
+   * bf_create does this after an anonymous or refused create, which used the number above the
+   * top: db_set_last_used_objid drops that one and then at most one empty slot below it.
+   */
+  private void dropEmptyTopSlot() {
+    long top = working.lastUsedObjectId();
+    if (top < 0 || working.objects().containsKey(top)) {
+      return;
     }
-    replaceWorld(working.players(), objects);
-    return created;
+    scanPredicates.add(ScanPredicate.OBJECT_IDS);
+    replaceWorld(working.players(), working.objects(), top - 1);
   }
 
   /** Resets the durable allocation boundary to the greatest currently-live permanent object. */
   public long resetLastUsedObjectId() {
+    scanPredicates.add(ScanPredicate.OBJECT_IDS);
     long maximum = working.objects().keySet().stream().mapToLong(Long::longValue).max().orElse(-1);
     replaceWorld(working.players(), working.objects(), maximum);
     return maximum;
@@ -945,6 +916,7 @@ public final class WorldTxn implements AutoCloseable {
     if (newId < 0) {
       return oldId;
     }
+    long renumberedId = newId;
     Map<Long, WorldObject> objects = new LinkedHashMap<>(working.objects());
     objects.remove(oldId);
     objects.put(
@@ -998,9 +970,11 @@ public final class WorldTxn implements AutoCloseable {
     for (WorldObject object : List.copyOf(objects.values())) {
       recordReads.add(object.id());
       long owner = renumberedOwner(object.owner(), oldId, newId);
-      List<WorldVerb> verbs = renumberedVerbOwners(object.verbs(), oldId, newId);
+      List<WorldVerb> verbs =
+          reownedVerbs(object.verbs(), current -> renumberedOwner(current, oldId, renumberedId));
       List<WorldProperty> properties =
-          renumberedPropertyOwners(object.properties(), oldId, newId);
+          reownedProperties(
+              object.properties(), current -> renumberedOwner(current, oldId, renumberedId));
       if (owner != object.owner()
           || !verbs.equals(object.verbs())
           || !properties.equals(object.properties())) {
@@ -1028,7 +1002,8 @@ public final class WorldTxn implements AutoCloseable {
       List<Long> parents = renumbered(anonymous.parents(), oldId, newId);
       long owner = renumberedOwner(anonymous.owner(), oldId, newId);
       List<WorldProperty> properties =
-          renumberedPropertyOwners(anonymous.properties(), oldId, newId);
+          reownedProperties(
+              anonymous.properties(), current -> renumberedOwner(current, oldId, renumberedId));
       if (!parents.equals(anonymous.parents())
           || owner != anonymous.owner()
           || !properties.equals(anonymous.properties())) {
@@ -1067,12 +1042,12 @@ public final class WorldTxn implements AutoCloseable {
     return owner == oldId ? newId : owner;
   }
 
-  private static List<WorldVerb> renumberedVerbOwners(
-      List<WorldVerb> verbs, long oldId, long newId) {
+  private static List<WorldVerb> reownedVerbs(
+      List<WorldVerb> verbs, LongUnaryOperator replacement) {
     List<WorldVerb> result = new ArrayList<>(verbs.size());
     boolean changed = false;
     for (WorldVerb verb : verbs) {
-      long owner = renumberedOwner(verb.owner(), oldId, newId);
+      long owner = replacement.applyAsLong(verb.owner());
       if (owner == verb.owner()) {
         result.add(verb);
       } else {
@@ -1092,12 +1067,12 @@ public final class WorldTxn implements AutoCloseable {
     return changed ? result : verbs;
   }
 
-  private static List<WorldProperty> renumberedPropertyOwners(
-      List<WorldProperty> properties, long oldId, long newId) {
+  private static List<WorldProperty> reownedProperties(
+      List<WorldProperty> properties, LongUnaryOperator replacement) {
     List<WorldProperty> result = new ArrayList<>(properties.size());
     boolean changed = false;
     for (WorldProperty property : properties) {
-      long owner = renumberedOwner(property.owner(), oldId, newId);
+      long owner = replacement.applyAsLong(property.owner());
       if (owner == property.owner()) {
         result.add(property);
       } else {
@@ -1120,16 +1095,23 @@ public final class WorldTxn implements AutoCloseable {
     return createAnonymousObject(parentId == -1 ? List.of() : List.of(parentId), ownerId);
   }
 
-  /** Allocates an anonymous object with ordered permanent parents. */
+  /**
+   * Allocates an anonymous object with ordered permanent parents. Whether or not the parents are
+   * accepted, the allocation boundary drops an empty top slot as Toast's bf_create does.
+   */
   public AnonymousObjectValue createAnonymousObject(List<Long> parentIds, long ownerId) {
-    List<Long> parents = validatedParents(-1, parentIds);
-    List<WorldProperty> properties =
-        PropertyLayoutEngine.inheritedProperties(parents, ownerId, working.objects());
-    AnonymousObjectValue identity = new AnonymousObjectValue();
-    replaceAnonymousObject(
-        identity,
-        new WorldAnonymousObject("", 0, ownerId, parents, List.of(), properties));
-    return identity;
+    try {
+      WorldEdit edit = newEdit();
+      List<Long> parents = PropertyLayoutEngine.validateNewParents(-1, parentIds, edit.objects());
+      List<WorldProperty> properties =
+          PropertyLayoutEngine.inheritedProperties(parents, ownerId, edit.objects());
+      AnonymousObjectValue identity = new AnonymousObjectValue();
+      replaceAnonymousObject(
+          identity, new WorldAnonymousObject("", 0, ownerId, parents, List.of(), properties));
+      return identity;
+    } finally {
+      dropEmptyTopSlot();
+    }
   }
 
   /** Allocates a WAIF whose ordered slots derive from its class's colon-prefixed properties. */
@@ -1315,187 +1297,84 @@ public final class WorldTxn implements AutoCloseable {
     return false;
   }
 
-  /** Removes one object from the current immutable world snapshot. */
+  /**
+   * Removes one object (Toast objects.cc bf_recycle): its children take its parents in its place,
+   * and every owner naming it becomes #-1. When a child cannot take those parents the object stays
+   * and the result is E_INVARG, but the children before that one have already moved.
+   */
   public WorldResult<Boolean> recycleObject(long objectId) {
     WorldObject target = object(objectId).orElse(null);
     if (target == null) {
       return WorldResult.failed(ErrorValue.E_INVARG);
     }
-    Map<Long, WorldObject> oldObjects = working.objects();
-    Set<Long> affectedObjects = PropertyLayoutEngine.descendantsOf(Set.of(objectId), oldObjects);
-    Map<Long, WorldObject> objects = new LinkedHashMap<>(oldObjects);
-
-    if (target.location() != -1) {
-      recordReads.add(target.location());
-      WorldObject location = objects.get(target.location());
-      if (location != null) {
-        List<Long> contents = new ArrayList<>(location.contents());
-        contents.remove(objectId);
-        objects.put(
-            location.id(),
-            new WorldObject(
-                location.id(),
-                location.name(),
-                location.flags(),
-                location.owner(),
-                location.location(),
-                location.lastMove(),
-                location.parents(),
-                contents,
-                location.children(),
-                location.verbs(),
-                location.properties()));
-      }
-    }
-
-    for (long contentId : target.contents()) {
-      recordReads.add(contentId);
-      WorldObject content = objects.get(contentId);
-      if (content != null && content.id() != objectId) {
-        objects.put(
-            content.id(),
-            new WorldObject(
-                content.id(),
-                content.name(),
-                content.flags(),
-                content.owner(),
-                -1,
-                content.lastMove(),
-                content.parents(),
-                content.contents(),
-                content.children(),
-                content.verbs(),
-                content.properties()));
-      }
-    }
-
-    for (long childId : target.children()) {
-      recordReads.add(childId);
-      WorldObject child = objects.get(childId);
-      if (child != null && child.id() != objectId) {
-        List<Long> replacementParents = new ArrayList<>();
-        for (long parentId : child.parents()) {
-          if (parentId == objectId) {
-            for (long inheritedParent : target.parents()) {
-              if (!replacementParents.contains(inheritedParent)) {
-                replacementParents.add(inheritedParent);
-              }
-            }
-          } else if (!replacementParents.contains(parentId)) {
-            replacementParents.add(parentId);
-          }
-        }
-        objects.put(
-            child.id(),
-            new WorldObject(
-                child.id(),
-                child.name(),
-                child.flags(),
-                child.owner(),
-                child.location(),
-                child.lastMove(),
-                replacementParents,
-                child.contents(),
-                child.children(),
-                child.verbs(),
-                child.properties()));
-      }
-    }
-
-    for (long parentId : target.parents()) {
-      recordReads.add(parentId);
-      WorldObject parent = objects.get(parentId);
-      if (parent != null) {
-        List<Long> children = new ArrayList<>();
-        for (long childId : parent.children()) {
-          if (childId == objectId) {
-            for (long child : target.children()) {
-              if (!children.contains(child)) {
-                children.add(child);
-              }
-            }
-          } else {
-            if (!children.contains(childId)) {
-              children.add(childId);
-            }
-          }
-        }
-        objects.put(
-            parent.id(),
-            new WorldObject(
-                parent.id(),
-                parent.name(),
-                parent.flags(),
-                parent.owner(),
-                parent.location(),
-                parent.lastMove(),
-                parent.parents(),
-                parent.contents(),
-                children,
-                parent.verbs(),
-                parent.properties()));
-      }
-    }
-
-    objects.remove(objectId);
-    try {
-      objects =
-          PropertyLayoutEngine.rebuildPropertyLayouts(
-              oldObjects, objects, new LinkedHashSet<>(target.children()));
-    } catch (IllegalArgumentException error) {
+    WorldEdit edit = newEdit();
+    Overlay<Long, WorldObject> objects = edit.objects();
+    layoutRoots.add(objectId);
+    if (!PropertyLayoutEngine.spliceOut(objectId, edit)) {
+      apply(edit, working.players(), working.lastUsedObjectId());
       return WorldResult.failed(ErrorValue.E_INVARG);
     }
-    Map<AnonymousObjectValue, WorldAnonymousObject> anonymousReplacements =
-        new LinkedHashMap<>();
-    for (Map.Entry<AnonymousObjectValue, WorldAnonymousObject> entry :
-        working.anonymousObjects().entrySet()) {
-      WorldAnonymousObject anonymous = entry.getValue();
-      boolean directChild = anonymous.parents().contains(objectId);
-      if (!directChild
-          && !PropertyLayoutEngine.usesAffectedAncestor(
-              anonymous.parents(), oldObjects, affectedObjects)) {
-        continue;
-      }
-      List<Long> parents = new ArrayList<>();
-      for (long parentId : anonymous.parents()) {
-        if (parentId == objectId) {
-          for (long inheritedParent : target.parents()) {
-            if (!parents.contains(inheritedParent)) {
-              parents.add(inheritedParent);
-            }
-          }
-        } else if (!parents.contains(parentId)) {
-          parents.add(parentId);
-        }
-      }
-      try {
-        anonymousReplacements.put(
-            entry.getKey(),
-            new WorldAnonymousObject(
-                anonymous.name(),
-                anonymous.flags(),
-                anonymous.owner(),
-                parents,
-                anonymous.verbs(),
-                PropertyLayoutEngine.rebuiltAnonymousProperties(
-                    anonymous,
-                    anonymous.parents(),
-                    oldObjects,
-                    anonymous,
-                    parents,
-                    objects)));
-      } catch (IllegalArgumentException error) {
-        return WorldResult.failed(ErrorValue.E_INVARG);
+    WorldObject location = target.location() == -1 ? null : objects.get(target.location());
+    if (location != null) {
+      List<Long> contents = new ArrayList<>(location.contents());
+      contents.remove(objectId);
+      edit.put(copyContents(location, contents));
+    }
+    for (long contentId : target.contents()) {
+      WorldObject content = contentId == objectId ? null : objects.get(contentId);
+      if (content != null) {
+        edit.put(copyObject(content, content.flags(), content.owner(), -1, content.properties()));
       }
     }
-    List<Long> players = new ArrayList<>(working.players());
-    players.remove(objectId);
-    replaceWorld(players, objects);
-    for (Map.Entry<AnonymousObjectValue, WorldAnonymousObject> entry :
-        anonymousReplacements.entrySet()) {
-      replaceAnonymousObject(entry.getKey(), entry.getValue());
+    objects.remove(objectId);
+    disown(objectId, edit);
+    recycledObjects.add(objectId);
+    List<Long> players = working.players();
+    if (players.contains(objectId)) {
+      players = new ArrayList<>(players);
+      players.remove(objectId);
     }
+    apply(edit, players, working.lastUsedObjectId());
     return WorldResult.ok(true);
+  }
+
+  /** Toast db_objects.cc db_fixup_owners: gives #-1 everything an object number owns. */
+  private static void disown(long owner, WorldEdit edit) {
+    for (long objectId : edit.objects().base().keySet()) {
+      WorldObject object = edit.objects().peek(objectId);
+      if (object != null && ownsAny(owner, object)) {
+        edit.put((WorldObject) disowned(owner, object));
+      }
+    }
+    for (AnonymousObjectValue identity : edit.anonymousObjects().base().keySet()) {
+      WorldAnonymousObject object = edit.anonymousObjects().peek(identity);
+      if (object != null && ownsAny(owner, object)) {
+        edit.anonymousObjects().put(identity, (WorldAnonymousObject) disowned(owner, object));
+      }
+    }
+  }
+
+  /** Whether an object number owns an object, one of its verbs or one of its property slots. */
+  static boolean ownsAny(long owner, PropertyHolder holder) {
+    if (holder.owner() == owner || ((WorldProperties) holder.properties()).hasOwner(owner)) {
+      return true;
+    }
+    for (WorldVerb verb : holder.verbs()) {
+      if (verb.owner() == owner) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static PropertyHolder disowned(long owner, PropertyHolder holder) {
+    LongUnaryOperator replacement = current -> current == owner ? -1 : current;
+    return copyPropertyHolder(
+        holder,
+        holder.name(),
+        replacement.applyAsLong(holder.owner()),
+        reownedVerbs(holder.verbs(), replacement),
+        reownedProperties(holder.properties(), replacement));
   }
 
   /** Changes one object's ordered parents while updating every reciprocal topology record. */
@@ -1504,123 +1383,25 @@ public final class WorldTxn implements AutoCloseable {
   }
 
   private WorldResult<Boolean> changeParentsFor(Object identity, List<Long> newParentIds) {
-    PropertyHolder holder = propertyHolder(identity).orElse(null);
-    if (holder == null) {
+    if (propertyHolder(identity).isEmpty()) {
       return WorldResult.failed(ErrorValue.E_INVARG);
     }
-    if (holder instanceof WorldAnonymousObject anonymous) {
-      final List<Long> newParents;
-      try {
-        newParents = validatedParents(-1, newParentIds);
-      } catch (IllegalArgumentException error) {
-        return WorldResult.failed(ErrorValue.E_INVARG);
-      }
-      final List<WorldProperty> properties;
-      try {
-        properties =
-            PropertyLayoutEngine.rebuiltAnonymousProperties(
-                anonymous,
-                anonymous.parents(),
-                working.objects(),
-                anonymous,
-                newParents,
-                working.objects());
-      } catch (IllegalArgumentException error) {
-        return WorldResult.failed(ErrorValue.E_INVARG);
-      }
-      replaceAnonymousObject(
-          (AnonymousObjectValue) identity,
-          new WorldAnonymousObject(
-              anonymous.name(),
-              anonymous.flags(),
-              anonymous.owner(),
-              newParents,
-              anonymous.verbs(),
-              properties));
-      return WorldResult.ok(true);
+    WorldEdit edit = newEdit();
+    final boolean changed;
+    if (identity instanceof AnonymousObjectValue anonymous) {
+      changed = PropertyLayoutEngine.changeParents(anonymous, newParentIds, edit);
+    } else {
+      long objectId = (Long) identity;
+      Set<Long> affected = PropertyLayoutEngine.descendantsOf(objectId, edit.objects());
+      changed =
+          PropertyLayoutEngine.changeParents(
+              objectId, newParentIds, PropertyLayoutEngine.anonymousBelow(affected, edit), edit);
+      layoutRoots.add(objectId);
     }
-    WorldObject target = (WorldObject) holder;
-    long objectId = (Long) identity;
-    final List<Long> newParents;
-    try {
-      newParents = validatedParents(objectId, newParentIds);
-    } catch (IllegalArgumentException error) {
+    if (!changed) {
       return WorldResult.failed(ErrorValue.E_INVARG);
     }
-
-    Map<Long, WorldObject> oldObjects = working.objects();
-    Map<Long, WorldObject> objects = new LinkedHashMap<>(oldObjects);
-    for (long oldParentId : target.parents()) {
-      WorldObject oldParent = Objects.requireNonNull(objects.get(oldParentId));
-      List<Long> oldChildren = new ArrayList<>();
-      for (long child : oldParent.children()) {
-        if (child != objectId) {
-          oldChildren.add(child);
-        }
-      }
-      objects.put(
-          oldParent.id(),
-          new WorldObject(
-              oldParent.id(),
-              oldParent.name(),
-              oldParent.flags(),
-              oldParent.owner(),
-              oldParent.location(),
-              oldParent.lastMove(),
-              oldParent.parents(),
-              oldParent.contents(),
-              oldChildren,
-              oldParent.verbs(),
-              oldParent.properties()));
-    }
-
-    for (long newParentId : newParents) {
-      WorldObject currentNewParent = Objects.requireNonNull(objects.get(newParentId));
-      List<Long> newChildren = new ArrayList<>();
-      for (long child : currentNewParent.children()) {
-        if (child != objectId) {
-          newChildren.add(child);
-        }
-      }
-      newChildren.add(objectId);
-      objects.put(
-          currentNewParent.id(),
-          new WorldObject(
-              currentNewParent.id(),
-              currentNewParent.name(),
-              currentNewParent.flags(),
-              currentNewParent.owner(),
-              currentNewParent.location(),
-              currentNewParent.lastMove(),
-              currentNewParent.parents(),
-              currentNewParent.contents(),
-              newChildren,
-              currentNewParent.verbs(),
-              currentNewParent.properties()));
-    }
-
-    objects.put(
-        objectId,
-        new WorldObject(
-            target.id(),
-            target.name(),
-            target.flags(),
-            target.owner(),
-            target.location(),
-            target.lastMove(),
-            newParents,
-            target.contents(),
-            target.children(),
-            target.verbs(),
-            target.properties()));
-    try {
-      objects = PropertyLayoutEngine.rebuildPropertyLayouts(oldObjects, objects, Set.of(objectId));
-    } catch (IllegalArgumentException error) {
-      return WorldResult.failed(ErrorValue.E_INVARG);
-    }
-    Set<Long> affectedObjects = PropertyLayoutEngine.descendantsOf(Set.of(objectId), objects);
-    replaceWorld(working.players(), objects);
-    refreshAnonymousPropertyLayouts(oldObjects, objects, affectedObjects);
+    apply(edit, working.players(), working.lastUsedObjectId());
     return WorldResult.ok(true);
   }
 
@@ -1715,30 +1496,56 @@ public final class WorldTxn implements AutoCloseable {
     if (object == null || WorldProperty.isReservedName(name) || propertyFor(objectId, name).isPresent()) {
       return WorldResult.failed(ErrorValue.E_INVARG);
     }
-    Map<Long, WorldObject> oldObjects = working.objects();
-    for (long descendantId : PropertyLayoutEngine.descendantsOf(Set.of(objectId), oldObjects)) {
-      if (localProperty(Objects.requireNonNull(oldObjects.get(descendantId)), name).isPresent()) {
-        return WorldResult.failed(ErrorValue.E_INVARG);
+    WorldEdit edit = newEdit();
+    Set<Long> affected = PropertyLayoutEngine.descendantsOf(objectId, edit.objects());
+    if (definedAny(affected, name, edit)) {
+      return WorldResult.failed(ErrorValue.E_INVARG);
+    }
+    WorldProperty definition =
+        new WorldProperty(
+            name,
+            value,
+            permissions.chownable() ? object.owner() : owner,
+            permissions,
+            false,
+            true);
+    int index = ((WorldProperties) object.properties()).definitionCount();
+    List<WorldProperty> properties = new ArrayList<>(object.properties());
+    properties.add(index, definition);
+    edit.put(PropertyLayoutEngine.withProperties(object, properties));
+    // A descendant's slot takes the owner given here unless +c gives it the descendant's.
+    PropertyLayoutEngine.insertInherited(
+        objectId,
+        index,
+        new WorldProperty(name, value, owner, permissions, true, false),
+        affected,
+        edit);
+    layoutRoots.add(objectId);
+    apply(edit, working.players(), working.lastUsedObjectId());
+    return WorldResult.ok(true);
+  }
+
+  /** Toast property_defined_at_or_below, over an object and everything below it. */
+  private static boolean definedAny(Set<Long> objectIds, String name, WorldEdit edit) {
+    for (long objectId : objectIds) {
+      WorldProperty property =
+          localProperty(Objects.requireNonNull(edit.objects().get(objectId)), name).orElse(null);
+      if (property != null && property.defined()) {
+        return true;
       }
     }
-    List<WorldProperty> properties = new ArrayList<>(object.properties());
-    int propertyIndex = 0;
-    while (propertyIndex < properties.size() && properties.get(propertyIndex).defined()) {
-      propertyIndex++;
+    return false;
+  }
+
+  /** The place of a definition among an object's own, or -1. */
+  private static int definitionIndex(WorldObject object, String name) {
+    int count = ((WorldProperties) object.properties()).definitionCount();
+    for (int index = 0; index < count; index++) {
+      if (object.properties().get(index).name().equalsIgnoreCase(name)) {
+        return index;
+      }
     }
-    long slotOwner = permissions.chownable() ? object.owner() : owner;
-    properties.add(
-        propertyIndex, new WorldProperty(name, value, slotOwner, permissions, false, true));
-    replaceObject(
-        copyObject(object, object.flags(), object.owner(), object.location(), properties));
-    Map<Long, WorldObject> newObjects =
-        PropertyLayoutEngine.rebuildPropertyLayouts(
-            oldObjects, working.objects(), Set.of(objectId));
-    Set<Long> affectedObjects =
-        PropertyLayoutEngine.descendantsOf(Set.of(objectId), newObjects);
-    replaceWorld(working.players(), newObjects);
-    refreshAnonymousPropertyLayouts(oldObjects, newObjects, affectedObjects);
-    return WorldResult.ok(true);
+    return -1;
   }
 
   /** Deletes one property definition local to the exact object. */
@@ -1748,29 +1555,18 @@ public final class WorldTxn implements AutoCloseable {
     if (object == null) {
       return WorldResult.failed(ErrorValue.E_INVARG);
     }
-    Map<Long, WorldObject> oldObjects = working.objects();
-    List<WorldProperty> properties = new ArrayList<>(object.properties());
-    int propertyIndex = -1;
-    for (int index = 0; index < properties.size(); index++) {
-      WorldProperty property = properties.get(index);
-      if (property.defined() && property.name().equalsIgnoreCase(name)) {
-        propertyIndex = index;
-        break;
-      }
-    }
-    if (propertyIndex < 0) {
+    int index = definitionIndex(object, name);
+    if (index < 0) {
       return WorldResult.failed(ErrorValue.E_PROPNF);
     }
-    properties.remove(propertyIndex);
-    replaceObject(
-        copyObject(object, object.flags(), object.owner(), object.location(), properties));
-    Map<Long, WorldObject> newObjects =
-        PropertyLayoutEngine.rebuildPropertyLayouts(
-            oldObjects, working.objects(), Set.of(objectId));
-    Set<Long> affectedObjects =
-        PropertyLayoutEngine.descendantsOf(Set.of(objectId), newObjects);
-    replaceWorld(working.players(), newObjects);
-    refreshAnonymousPropertyLayouts(oldObjects, newObjects, affectedObjects);
+    WorldEdit edit = newEdit();
+    List<WorldProperty> properties = new ArrayList<>(object.properties());
+    properties.remove(index);
+    edit.put(PropertyLayoutEngine.withProperties(object, properties));
+    PropertyLayoutEngine.removeInherited(
+        objectId, index, PropertyLayoutEngine.descendantsOf(objectId, edit.objects()), edit);
+    layoutRoots.add(objectId);
+    apply(edit, working.players(), working.lastUsedObjectId());
     return WorldResult.ok(true);
   }
 
@@ -1850,52 +1646,26 @@ public final class WorldTxn implements AutoCloseable {
 
   private boolean renamePropertyDefinition(long objectId, String oldName, String newName) {
     WorldObject object = object(objectId).orElseThrow();
-    boolean local =
-        object.properties().stream()
-            .anyMatch(property -> property.defined() && property.name().equalsIgnoreCase(oldName));
-    if (!local) {
+    int index = definitionIndex(object, oldName);
+    if (index < 0) {
       return false;
     }
-    Set<Long> affected = PropertyLayoutEngine.descendantsOf(Set.of(objectId), working.objects());
-    if (!oldName.equalsIgnoreCase(newName)) {
-      if (WorldProperty.isReservedName(newName) || propertyFor(objectId, newName).isPresent()) {
-        return false;
-      }
-      for (long descendantId : affected) {
-        if (localProperty(object(descendantId).orElseThrow(), newName).isPresent()) {
-          return false;
-        }
-      }
+    WorldEdit edit = newEdit();
+    Set<Long> affected = PropertyLayoutEngine.descendantsOf(objectId, edit.objects());
+    if (!oldName.equalsIgnoreCase(newName)
+        && (WorldProperty.isReservedName(newName)
+            || propertyFor(objectId, newName).isPresent()
+            || definedAny(affected, newName, edit))) {
+      return false;
     }
     Map<Long, WorldObject> objectsBefore = working.objects();
-    Map<Long, WorldObject> objects = new LinkedHashMap<>(working.objects());
-    for (long affectedId : affected) {
-      WorldObject affectedObject = Objects.requireNonNull(objects.get(affectedId));
-      objects.put(
-          affectedId,
-          copyObject(
-              affectedObject,
-              affectedObject.flags(),
-              affectedObject.owner(),
-              affectedObject.location(),
-              renamedSlots(affectedObject.properties(), oldName, newName)));
-    }
-    replaceWorld(working.players(), objects);
-    for (Map.Entry<AnonymousObjectValue, WorldAnonymousObject> entry :
-        List.copyOf(working.anonymousObjects().entrySet())) {
-      WorldAnonymousObject anonymous = entry.getValue();
-      if (PropertyLayoutEngine.usesAffectedAncestor(anonymous.parents(), objects, affected)) {
-        replaceAnonymousObject(
-            entry.getKey(),
-            new WorldAnonymousObject(
-                anonymous.name(),
-                anonymous.flags(),
-                anonymous.owner(),
-                anonymous.parents(),
-                anonymous.verbs(),
-                renamedSlots(anonymous.properties(), oldName, newName)));
-      }
-    }
+    List<WorldProperty> properties = new ArrayList<>(object.properties());
+    WorldProperty definition = properties.get(index);
+    properties.set(index, PropertyLayoutEngine.renamed(definition, newName));
+    edit.put(PropertyLayoutEngine.withProperties(object, properties));
+    PropertyLayoutEngine.renameInherited(objectId, index, newName, affected, edit);
+    layoutRoots.add(objectId);
+    apply(edit, working.players(), working.lastUsedObjectId());
     // Toast waif.cc waif_rename_propdef: a rename between two WAIF (":") names renames the
     // propdef in the class's cached list in place, so a WAIF holding that list (one up to date
     // with its class) keeps the value; any other WAIF, and any other rename, catches up at its
@@ -1910,7 +1680,9 @@ public final class WorldTxn implements AutoCloseable {
                 WaifPropdefs.of(classId, objectsBefore::get))) {
           renamed.put(
               entry.getKey(),
-              new WorldWaif(renamedSlots(entry.getValue().properties(), oldName, newName)));
+              new WorldWaif(
+                  renamedWaifSlots(
+                      entry.getValue().properties(), definition.name(), newName)));
         }
       }
       replaceWaifs(renamed);
@@ -1918,20 +1690,16 @@ public final class WorldTxn implements AutoCloseable {
     return true;
   }
 
-  private static List<WorldProperty> renamedSlots(
+  /** Renames the slot of one propdef, identified by its name instance as Toast's pointer does. */
+  @SuppressWarnings("ReferenceEquality") // Propdef identity is the name instance.
+  private static List<WorldProperty> renamedWaifSlots(
       List<WorldProperty> properties, String oldName, String newName) {
-    List<WorldProperty> renamed = new ArrayList<>(properties.size());
-    for (WorldProperty property : properties) {
-      renamed.add(
-          property.name().equalsIgnoreCase(oldName)
-              ? new WorldProperty(
-                  newName,
-                  property.value(),
-                  property.owner(),
-                  property.perms(),
-                  property.clear(),
-                  property.defined())
-              : property);
+    List<WorldProperty> renamed = new ArrayList<>(properties);
+    for (int index = 0; index < renamed.size(); index++) {
+      if (renamed.get(index).name() == oldName) {
+        renamed.set(index, PropertyLayoutEngine.renamed(renamed.get(index), newName));
+        break;
+      }
     }
     return renamed;
   }
@@ -2099,53 +1867,6 @@ public final class WorldTxn implements AutoCloseable {
     return object != null && ObjectFlags.isWizard(object.flags());
   }
 
-  private List<Long> validatedParents(long objectId, List<Long> requestedParents) {
-    for (long parentId : requestedParents) {
-      object(parentId);
-      if (parentId >= 0) {
-        ancestry(parentId);
-      }
-    }
-    if (objectId >= 0) {
-      object(objectId);
-    }
-    return PropertyLayoutEngine.validateNewParents(
-        objectId, requestedParents, working.objects());
-  }
-
-  private void refreshAnonymousPropertyLayouts(
-      Map<Long, WorldObject> oldObjects,
-      Map<Long, WorldObject> newObjects,
-      Set<Long> affectedObjects) {
-    for (Map.Entry<AnonymousObjectValue, WorldAnonymousObject> entry :
-        List.copyOf(working.anonymousObjects().entrySet())) {
-      WorldAnonymousObject object = entry.getValue();
-      if (!PropertyLayoutEngine.usesAffectedAncestor(
-              object.parents(), oldObjects, affectedObjects)
-          && !PropertyLayoutEngine.usesAffectedAncestor(
-              object.parents(), newObjects, affectedObjects)) {
-        continue;
-      }
-      List<WorldProperty> properties =
-          PropertyLayoutEngine.rebuiltAnonymousProperties(
-              object,
-              object.parents(),
-              oldObjects,
-              object,
-              object.parents(),
-              newObjects);
-      replaceAnonymousObject(
-          entry.getKey(),
-          new WorldAnonymousObject(
-              object.name(),
-              object.flags(),
-              object.owner(),
-              object.parents(),
-              object.verbs(),
-              properties));
-    }
-  }
-
   private void replaceFlags(WorldObject object, int flag, boolean enabled) {
     int flags = enabled ? object.flags() | flag : object.flags() & ~flag;
     replaceObject(
@@ -2249,6 +1970,51 @@ public final class WorldTxn implements AutoCloseable {
     }
   }
 
+  private WorldEdit newEdit() {
+    ensureActiveTransaction();
+    return new WorldEdit(working, recordReads, anonymousReads);
+  }
+
+  /** Makes an edit's records, and only those, the transaction's working records. */
+  private void apply(WorldEdit edit, List<Long> players, long lastUsedObjectId) {
+    Map<Long, WorldObject> objects = edit.objects().applied();
+    Map<AnonymousObjectValue, WorldAnonymousObject> anonymousObjects =
+        edit.anonymousObjects().applied();
+    for (long objectId : edit.objects().changed()) {
+      WorldObject replacement = objects.get(objectId);
+      if (replacement == null
+          || !sameCallableVerbShape(working.objects().get(objectId), replacement)) {
+        callableVerbLookupChanged = true;
+      }
+      if (Objects.equals(base.objects().get(objectId), replacement)) {
+        recordWrites.remove(objectId);
+      } else {
+        recordWrites.add(objectId);
+      }
+    }
+    for (AnonymousObjectValue identity : edit.anonymousObjects().changed()) {
+      WorldAnonymousObject replacement = Objects.requireNonNull(anonymousObjects.get(identity));
+      if (!sameCallableVerbShape(working.anonymousObjects().get(identity), replacement)) {
+        callableVerbLookupChanged = true;
+      }
+      if (Objects.equals(base.anonymousObjects().get(identity), replacement)) {
+        anonymousWrites.remove(identity);
+      } else {
+        anonymousWrites.add(identity);
+      }
+    }
+    playersWritten = !base.players().equals(players);
+    working =
+        new World(
+            base.revision(),
+            players,
+            objects,
+            lastUsedObjectId,
+            anonymousObjects,
+            working.waifs(),
+            working.pendingFinalization());
+  }
+
   private void replaceWorld(List<Long> players, Map<Long, WorldObject> objects) {
     replaceWorld(players, objects, working.lastUsedObjectId());
   }
@@ -2327,6 +2093,14 @@ public final class WorldTxn implements AutoCloseable {
   /** Old-to-new object numbers moved by renumberObject in this transaction. */
   Map<Long, Long> renumberedObjects() {
     return Collections.unmodifiableMap(renumberedObjects);
+  }
+
+  Set<Long> recycledObjects() {
+    return Collections.unmodifiableSet(recycledObjects);
+  }
+
+  Set<Long> layoutRoots() {
+    return Collections.unmodifiableSet(layoutRoots);
   }
 
   Set<Long> recordWrites() {

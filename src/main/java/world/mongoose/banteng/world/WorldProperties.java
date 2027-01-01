@@ -12,18 +12,24 @@ import org.jspecify.annotations.Nullable;
 final class WorldProperties extends AbstractList<WorldProperty> implements RandomAccess {
   private final List<WorldProperty> properties;
   private final List<WorldProperty> collectibleProperties;
+  private final int definitionCount;
   private volatile @Nullable Map<String, WorldProperty> propertiesByName;
+  // The distinct slot owners, computed when a recycle first asks.
+  private volatile long @Nullable [] owners;
 
   private WorldProperties(List<WorldProperty> properties) {
     this.properties = List.copyOf(properties);
     ArrayList<WorldProperty> roots = null;
+    int definitions = 0;
     for (int index = 0; index < this.properties.size(); index++) {
       WorldProperty property = this.properties.get(index);
+      if (property.defined() && definitions == index) definitions++;
       if (property.value().containsCollectibleReferences()) {
         if (roots == null) roots = new ArrayList<>();
         roots.add(property);
       }
     }
+    definitionCount = definitions;
     collectibleProperties = roots == null ? List.of() : List.copyOf(roots);
   }
 
@@ -54,19 +60,45 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
     return bytes;
   }
 
+  /** The number of the holder's own definitions, which come before its inherited slots. */
+  int definitionCount() {
+    return definitionCount;
+  }
+
+  /** The first slot of a name: the one the name means when several ancestors define it. */
   @Nullable WorldProperty findByName(String name) {
-    if (properties.isEmpty()) return null;
+    return properties.isEmpty() ? null : byName().get(folded(name));
+  }
+
+  /** Whether two slots have one name, which bars the holder from being a new parent. */
+  boolean repeatsName() {
+    return !properties.isEmpty() && byName().size() != properties.size();
+  }
+
+  boolean hasOwner(long owner) {
+    long[] distinct = owners;
+    if (distinct == null) {
+      distinct = properties.stream().mapToLong(WorldProperty::owner).distinct().toArray();
+      owners = distinct;
+    }
+    for (long candidate : distinct) {
+      if (candidate == owner) return true;
+    }
+    return false;
+  }
+
+  private Map<String, WorldProperty> byName() {
     Map<String, WorldProperty> index = propertiesByName;
     if (index == null) {
       index = new HashMap<>();
       for (WorldProperty property : properties) index.putIfAbsent(folded(property.name()), property);
       propertiesByName = index;
     }
-    return index.get(folded(name));
+    return index;
   }
 
   /** Folds case by String.equalsIgnoreCase's per-character rule; unchanged names are returned as is. */
-  private static String folded(String name) {
+  static String folded(String name) {
     for (int index = 0; index < name.length(); index++) {
       char character = name.charAt(index);
       if (fold(character) != character) {
