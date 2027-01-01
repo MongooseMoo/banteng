@@ -133,4 +133,21 @@ final class SharedPersistenceTest {
   private static WorldObject root(List<WorldVerb> verbs) {
     return new WorldObject(0, "root", 0, 0, -1, List.of(), List.of(), List.of(), verbs, List.of());
   }
+
+  @Test
+  void checkpointKeepsAnEmptyProgramApartFromNoProgram(@TempDir Path directory) throws IOException {
+    LambdaMooV17Codec codec = new LambdaMooV17Codec();
+    WorldTxn committed = new WorldTxn(List.of(), List.of(root(List.of())));
+    WorldTxn world = committed.begin();
+    world.addVerb(0, "never", 0, new VerbPerms(4), ArgSpec.NONE, -1, ArgSpec.NONE);
+    world.addVerb(0, "empty", 0, new VerbPerms(4), ArgSpec.NONE, -1, ArgSpec.NONE);
+    world.setVerbCode(0, 1, "");
+    Path database = directory.resolve("programs.db");
+    codec.writeAtomic(database, world.snapshot(), List.of(), List.of());
+    world.close();
+    try (WorldTxn restored = codec.read(database).world().begin()) {
+      List<WorldVerb> verbs = restored.object(0).orElseThrow().verbs();
+      assertEquals(List.of(false, true), verbs.stream().map(WorldVerb::programmed).toList());
+    }
+  }
 }

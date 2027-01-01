@@ -63,12 +63,12 @@ final class VmSnapshotTest {
   }
 
   @Test
-  void taskOriginOwnsCopiedNormalizedLocalsAndRootMergePreservesMetadata() {
+  void taskOriginOwnsCopiedLocalsAndRootMergePreservesMetadata() {
     Map<String, world.mongoose.banteng.value.MooValue> locals = new LinkedHashMap<>();
     locals.put("SEED", new IntegerValue(7));
     TaskOrigin origin = new TaskOrigin(locals, 17, new ObjectValue(19), "alias", "full alias", false);
     locals.clear();
-    assertEquals(Map.of("seed", new IntegerValue(7)), origin.locals());
+    assertEquals(Map.of("SEED", new IntegerValue(7)), origin.locals());
     assertThrows(UnsupportedOperationException.class,
         () -> origin.locals().put("other", new IntegerValue(8)));
     VmState state = new VmState(origin, new TaskBudget(321, 0, 64));
@@ -78,12 +78,12 @@ final class VmSnapshotTest {
         "entered full", Optional.empty(), OptionalLong.empty(), OptionalLong.empty(),
         OptionalLong.empty(), OptionalLong.empty(), Optional.empty(), true, -1));
     VmSnapshot snapshot = state.snapshot(0);
-    assertEquals(Map.of("seed", new IntegerValue(7), "verb", text("entered")), snapshot.initialLocals());
+    assertEquals(Map.of("SEED", new IntegerValue(7), "VERB", text("entered")), snapshot.initialLocals());
     assertEquals(17, snapshot.initialProgrammer());
     assertEquals(new ObjectValue(19), snapshot.initialVerbLocation());
     assertEquals("alias", snapshot.initialCalledVerb());
     assertEquals("full alias", snapshot.initialFullVerbName());
-    assertEquals(Map.of("seed", new IntegerValue(7)), origin.locals());
+    assertEquals(Map.of("SEED", new IntegerValue(7)), origin.locals());
   }
 
   @Test
