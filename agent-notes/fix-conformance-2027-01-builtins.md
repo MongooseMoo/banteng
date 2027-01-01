@@ -19,6 +19,8 @@ Nine of the ten files pass. In suspended_payload_lifetime one test still fails: 
 
 The run of _tests/builtins, generated_builtins, command, language, fork, objects, features, vm and nine server files has no failure that is absent from base-fails.txt or from a run of the unchanged build. base-fails.txt does not cover _tests/vm.
 
+try.sh built stale code until 12:55 on 2027-01-01, so results from before then do not count. The ten files were rerun together after that, from sources identical to this branch: 125 + 14 + 4 passed, 1 failed (the resume test above). The wider run was also made after it.
+
 ## Decisions and why
 
 - pcre_replace is a port of Toast's dependencies/pcrs.c and pcre_moo.cc:366-413 (`PcreSubstitution`).
