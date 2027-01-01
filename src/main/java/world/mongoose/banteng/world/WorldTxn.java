@@ -813,8 +813,8 @@ public final class WorldTxn implements AutoCloseable {
     Objects.requireNonNull(propertyName, "propertyName");
     PropertyHolder holder = propertyHolder(identity).orElse(null);
     if (holder == null) {
-      return WorldResult.failed(
-          identity instanceof AnonymousObjectValue ? ErrorValue.E_INVIND : ErrorValue.E_PROPNF);
+      // Toast execute.cc OP_PUT_PROP: an invalid object gives E_INVIND before any lookup.
+      return WorldResult.failed(ErrorValue.E_INVIND);
     }
     boolean wizard = isWizard(programmer);
     boolean anonymous = holder instanceof WorldAnonymousObject;
@@ -1948,6 +1948,13 @@ public final class WorldTxn implements AutoCloseable {
           new WorldAnonymousObject(
               name, holder.flags(), owner, holder.parents(), verbs, properties);
     };
+  }
+
+  /** Marks an anonymous object as being recycled (Toast FLAG_RECYCLED). */
+  public void markAnonymousRecycled(AnonymousObjectValue identity) {
+    anonymousObject(identity).ifPresent(body -> replaceAnonymousObject(identity,
+        new WorldAnonymousObject(body.name(), body.flags() | ObjectFlags.FLAG_RECYCLED,
+            body.owner(), body.parents(), body.verbs(), body.properties())));
   }
 
   private void replaceAnonymousObject(

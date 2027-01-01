@@ -13,7 +13,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.FutureTask;
 import world.mongoose.banteng.builtin.BuiltinCall;
 import world.mongoose.banteng.builtin.BuiltinCatalog;
 import world.mongoose.banteng.builtin.BuiltinHosts;
@@ -214,8 +213,7 @@ final class TaskRegistryTest {
     TaskRegistry registry = new TaskRegistry();
     TaskRegistry.Work work =
         stoppedWork(17, "x = 1;\nreturn all_members(\"a\", {\"A\", \"b\"});");
-    registry.startExternal(work, new FutureTask<>(() -> BuiltinResult.value(string("")) ),
-        Optional.empty());
+    registry.startExternal(work, Optional.empty());
 
     try (WorldTxn transaction = world().begin()) {
       ListValue rows =
@@ -239,13 +237,11 @@ final class TaskRegistryTest {
     registry.finishTurn();
     assertEquals(0, registry.size());
 
-    FutureTask<BuiltinResult> killed = new FutureTask<>(() -> BuiltinResult.value(string("")));
-    registry.startExternal(stoppedWork(18, "all_members(1, {});"), killed, Optional.empty());
+    registry.startExternal(stoppedWork(18, "all_members(1, {});"), Optional.empty());
     try (WorldTxn transaction = world().begin()) {
       assertEquals(new IntegerValue(0), value(killResult(registry, 18, transaction, 1)));
       assertEquals(new ListValue(List.of()), handles(registry, transaction));
     }
-    assertEquals(true, killed.isCancelled());
     assertEquals(false, registry.finishExternal(18, Optional.empty()));
     assertEquals(0, registry.size());
   }
@@ -278,8 +274,7 @@ final class TaskRegistryTest {
     TaskRegistry registry = new TaskRegistry();
     registry.connect(3, 0, ".flush", 0);
     registry.startReading(3, suspendedWork(17), Optional.empty());
-    registry.startExternal(suspendedWork(18),
-        new FutureTask<>(() -> BuiltinResult.value(string(""))), Optional.of("sleep"));
+    registry.startExternal(suspendedWork(18), Optional.of("sleep"));
     registry.suspend(suspendedWork(19), at(77));
 
     List<DurableTask> saved = registry.durableTasks();

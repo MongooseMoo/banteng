@@ -1086,12 +1086,12 @@ public final class PublicationScheduler implements AutoCloseable {
     };
     if (hostWork instanceof HostBuiltins.ExecWait exec) {
       // Toast keeps an exec task in exec.cc's process table, not on the background thread pool.
-      taskRegistry.startExternal(work, host, Optional.of(exec.status()));
+      taskRegistry.startExternal(work, Optional.of(exec.status()));
       // A platform thread: the Linux path blocks in native poll(), which would pin a carrier.
       Thread.ofPlatform().daemon().name("moo-exec-" + taskId).start(host);
       return;
     }
-    taskRegistry.startExternal(work, host, Optional.empty());
+    taskRegistry.startExternal(work, Optional.empty());
     if (!hostPool.execute(host)) {
       taskRegistry.finishExternal(taskId, Optional.of(BuiltinResult.error(ErrorValue.E_QUOTA)));
     }

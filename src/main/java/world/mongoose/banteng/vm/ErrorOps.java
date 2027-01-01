@@ -3,7 +3,7 @@ package world.mongoose.banteng.vm;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalLong;
+import java.util.Set;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
@@ -213,15 +213,38 @@ final class ErrorOps {
           return;
         }
       }
-      OptionalLong recycleTarget = frame.recycleTarget;
       if (!state.unwindChildFrame()) {
         exception.ifPresentOrElse(
             tuple -> state.failUncaught(error, tuple), state::abortSilently);
         return;
       }
-      if (recycleTarget.isPresent()) {
-        world.recycleObject(recycleTarget.orElseThrow());
-      }
+      finishAbandonedBuiltin(frame, world);
+    }
+  }
+
+  /**
+   * Finishes the builtins whose verbs an aborted task left running, innermost first
+   * (execute.cc abort_task, unwind_stack FIN_ABORT).
+   */
+  static void finishAbandonedBuiltins(VmState state, WorldTxn world) {
+    List<Frame> frames = state.activeFrames();
+    for (int index = 0; index + 1 < frames.size(); index++) {
+      finishAbandonedBuiltin(frames.get(index), world);
+    }
+  }
+
+  /**
+   * Finishes the builtin that called {@code abandoned}, which raised or was aborted: the builtin
+   * gets zero as the verb's answer and the verb's programmer as its own, calls no more verbs, and
+   * its own errors are dropped (execute.cc unwind_stack).
+   */
+  private static void finishAbandonedBuiltin(Frame abandoned, WorldTxn world) {
+    if (abandoned.recycleTarget.isPresent()) {
+      world.recycleObject(abandoned.recycleTarget.orElseThrow());
+    } else if (abandoned.anonymousRecycleTarget.isPresent()) {
+      world.removeAnonymousObjects(Set.of(abandoned.anonymousRecycleTarget.orElseThrow()));
+    } else if (abandoned.returnMode == VmState.ReturnMode.MOVE_ACCEPT) {
+      MoveOps.finishAbandonedAccept(abandoned, world);
     }
   }
 

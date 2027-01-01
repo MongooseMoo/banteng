@@ -213,6 +213,12 @@ public final class MooVm {
           hosts,
           taskId);
     }
+    switch (state.outcome()) {
+      case ABORTED, SECONDS_EXHAUSTED, KILLED -> ErrorOps.finishAbandonedBuiltins(state, world);
+      default -> {
+        // The task goes on or ended by itself.
+      }
+    }
   }
 
   private void executeInstruction(
@@ -747,12 +753,12 @@ public final class MooVm {
       }
     }
     state.effects().deferAnonymousCollection(collectionDeferrals);
-    if (!ErrorOps.propagateWorldFailure(world.removeAnonymousObjects(Set.of(recycleTarget)), state, world)) {
-      return;
-    }
+    world.markAnonymousRecycled(recycleTarget);
     if (!callVerb(state, recycleTarget, hook, new ListValue(List.of()), "recycle",
         VerbCallKind.HOOK_ANONYMOUS_RECYCLE, Optional.empty(), Optional.empty(), Optional.empty(), world)) {
-      ErrorOps.raise(state, ErrorValue.E_MAXREC, world, false);
+      // bf_recycle destroys the object all the same.
+      world.removeAnonymousObjects(Set.of(recycleTarget));
+      frame.operandStack.push(new IntegerValue(0));
     }
   }
 

@@ -22,7 +22,7 @@ import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.world.WorldTxn;
 import org.jspecify.annotations.Nullable;
 
-/** Toast-compatible PCRE surface backed by Java's bounded regular-expression engine. */
+/** Toast-compatible PCRE surface backed by Java's regular-expression engine. */
 final class PcreService {
   private static final int MAX_CACHE_ENTRIES = 20;
   private static final int MAX_QUANTIFIER_COUNT = 65_535;
@@ -45,11 +45,20 @@ final class PcreService {
       return invalidArgument();
     }
 
-    Matcher matcher = cachedPattern.pattern.matcher(subject);
+    PcreSearch search = new PcreSearch(cachedPattern.pattern, subject);
+    Matcher matcher = search.matcher();
     List<MooValue> matches = new ArrayList<>();
     int limit = matchIterationLimit(call.world());
     int offset = 0;
-    for (int iteration = 1; offset < subject.length() && matcher.find(offset); iteration++) {
+    for (int iteration = 1; offset < subject.length(); iteration++) {
+      try {
+        if (!search.find(offset)) {
+          break;
+        }
+      } catch (PcreSearch.MatchLimitException exceeded) {
+        return BuiltinResult.raised(ErrorValue.E_INVARG,
+            StringValue.of("pcre2_match returned error: " + exceeded.getMessage()), new IntegerValue(0));
+      }
       if (iteration >= limit) {
         return BuiltinResult.raised(ErrorValue.E_MAXREC,
             StringValue.of("Too many iterations of matching loop: " + iteration), new IntegerValue(0));
@@ -107,7 +116,7 @@ final class PcreService {
     final Translation translation;
     try {
       translation = translatePattern(substitution.pattern());
-      pattern = Pattern.compile(translation.source(), substitution.flags());
+      pattern = PcreSearch.compile(translation.source(), substitution.flags());
     } catch (PatternSyntaxException failure) {
       return invalidArgument();
     }
@@ -118,11 +127,20 @@ final class PcreService {
 
     // pcrs_execute: each search starts at the end of the last match, and only an empty match at
     // the search start moves it on, so an empty match after other text is found twice.
-    Matcher matcher = pattern.matcher(subject);
+    PcreSearch search = new PcreSearch(pattern, subject);
+    Matcher matcher = search.matcher();
     StringBuilder result = new StringBuilder();
     int copied = 0;
     int offset = 0;
-    while (matcher.find(offset)) {
+    while (true) {
+      try {
+        if (!search.find(offset)) {
+          break;
+        }
+      } catch (PcreSearch.MatchLimitException exceeded) {
+        return BuiltinResult.raised(ErrorValue.E_INVARG,
+            StringValue.of("Exec error:  " + exceeded.getMessage()), new IntegerValue(0));
+      }
       result.append(subject, copied, matcher.start());
       for (Object part : replacement) {
         if (part instanceof Integer group) {
@@ -173,7 +191,11 @@ final class PcreService {
   }
 
   static boolean containsMatch(String subject, String source) {
-    return Pattern.compile(translatePattern(source).source()).matcher(subject).find();
+    try {
+      return new PcreSearch(PcreSearch.compile(translatePattern(source).source(), 0), subject).find(0);
+    } catch (PcreSearch.MatchLimitException exceeded) {
+      return false;
+    }
   }
 
   synchronized BuiltinResult cacheStats() {
@@ -200,7 +222,7 @@ final class PcreService {
     }
     Translation translation = translatePattern(source);
     Pattern compiled =
-        Pattern.compile(
+        PcreSearch.compile(
             translation.source(),
             caseMatters ? 0 : Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     CacheEntry added = new CacheEntry(compiled, translation);

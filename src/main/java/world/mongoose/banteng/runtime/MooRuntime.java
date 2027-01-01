@@ -1332,6 +1332,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       case ANONYMOUS_FINALIZATION_RETURN -> RuntimeStep.returned(List.of());
       case WAIF_FINALIZATION_RETURN -> {
         finalizationCollector.finishWaifFinalization(context, (WaifValue) continuation.finalizationControl().orElseThrow().target());
+        finalizationCollector.freeFinalizedWaifs(context);
         yield continueStartupAfterPendingWaifFinalization(context);
       }
       case WAIF_BACKGROUND_FINALIZATION_RETURN -> {

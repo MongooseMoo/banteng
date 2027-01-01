@@ -890,7 +890,7 @@ final class BuiltinCatalogTest {
                 Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
           Optional.of(ErrorValue.E_PERM),
@@ -1054,7 +1054,7 @@ final class BuiltinCatalogTest {
     for (BuiltinSpec spec : List.of(idle, connected)) {
       assertEquals(List.of(shape), spec.callShapes());
       assertSame(BuiltinPermissionRule.ANY, spec.permission());
-      assertEquals(false, spec.irrevocable());
+      assertEquals(true, spec.irrevocable());
     }
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
@@ -1518,7 +1518,7 @@ final class BuiltinCatalogTest {
                 Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       connections.openConnection(-2, info);
       connections.switchConnectionPlayer(-2, 2);
@@ -1591,7 +1591,7 @@ final class BuiltinCatalogTest {
                 Optional.empty())),
         spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       BuiltinResult negative =
           invoke(
@@ -1610,7 +1610,7 @@ final class BuiltinCatalogTest {
               List.of(new ObjectValue(2), string("auditq"), new IntegerValue(1)),
               transaction,
               2);
-      assertEquals(new BuiltinResult.ForceInput(2, "auditq", false), self);
+      assertEquals(new BuiltinResult.ForceInput(2, "auditq", true), self);
       assertEquals(
           Optional.of(ErrorValue.E_PERM),
           error(invoke(
@@ -2091,7 +2091,7 @@ final class BuiltinCatalogTest {
         List.of(new CallShape(List.of(), List.of(Set.of(ArgType.ANY)), Optional.empty())),
         listeners.callShapes());
     assertSame(BuiltinPermissionRule.ANY, listeners.permission());
-    assertEquals(false, listeners.irrevocable());
+    assertEquals(true, listeners.irrevocable());
 
     BuiltinSpec unlisten = catalog.spec("unlisten").orElseThrow();
     assertEquals(
@@ -5025,7 +5025,7 @@ final class BuiltinCatalogTest {
     assertEquals(
         List.of(new CallShape(List.of(), List.of(), Optional.empty())), spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
           new IntegerValue(0),
@@ -5068,7 +5068,7 @@ final class BuiltinCatalogTest {
     assertEquals(
         List.of(new CallShape(List.of(), List.of(), Optional.empty())), spec.callShapes());
     assertSame(BuiltinPermissionRule.ANY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       BuiltinResult result = invoke(catalog, spec, List.of(), transaction, 2);
       ListValue usage = assertInstanceOf(ListValue.class, value(result).orElseThrow());
@@ -5089,7 +5089,7 @@ final class BuiltinCatalogTest {
     assertEquals(
         List.of(new CallShape(List.of(), List.of(), Optional.empty())), spec.callShapes());
     assertSame(BuiltinPermissionRule.WIZARD_ONLY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       assertEquals(
           ErrorValue.E_PERM,
@@ -5113,7 +5113,7 @@ final class BuiltinCatalogTest {
     assertEquals(
         List.of(new CallShape(List.of(), List.of(), Optional.empty())), spec.callShapes());
     assertSame(BuiltinPermissionRule.WIZARD_ONLY, spec.permission());
-    assertEquals(false, spec.irrevocable());
+    assertEquals(true, spec.irrevocable());
     WorldVerb look = new WorldVerb(
         "look",
         1,

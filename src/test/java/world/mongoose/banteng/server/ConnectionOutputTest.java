@@ -28,9 +28,10 @@ final class ConnectionOutputTest {
     client.read();
     output.finish();
     assertEquals(
-        "first\r\n\r\n>> Network buffer overflow: 3 lines of output to you have been lost <<\r\n"
-            + "line-4\r\nline-5\r\n",
-        client.text());
+        List.of("first", "",
+            ">> Network buffer overflow: 3 lines of output to you have been lost <<",
+            "line-4", "line-5", ""),
+        List.of(client.text().split("\r\n", -1)));
     assertEquals(0, output.queuedBytes());
   }
 

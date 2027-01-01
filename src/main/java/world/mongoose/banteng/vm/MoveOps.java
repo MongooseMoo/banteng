@@ -44,6 +44,31 @@ final class MoveOps {
     }
   }
 
+  /** Moves without hooks after :accept raised or was aborted, if its programmer is a wizard. */
+  static void finishAbandonedAccept(Frame accept, WorldTxn world) {
+    long object = accept.moveObject.orElseThrow();
+    long destination = accept.moveDestination.orElseThrow();
+    long position = accept.movePosition.orElseThrow();
+    WorldObject moving = world.object(object).orElse(null);
+    if (!world.isWizard(accept.programmer) || moving == null
+        || (destination != -1 && world.object(destination).isEmpty())
+        || (moving.location() == destination && position == 0)
+        || isInside(destination, object, world)) {
+      return;
+    }
+    world.move(object, destination, position);
+  }
+
+  private static boolean isInside(long location, long container, WorldTxn world) {
+    while (location != -1) {
+      if (location == container) {
+        return true;
+      }
+      location = world.object(location).orElseThrow().location();
+    }
+    return false;
+  }
+
   private static void accepted(
       BuiltinResult.Move move, boolean accepts, VmState state, WorldTxn world) {
     boolean wizard = world.isWizard(state.currentFrame().programmer);
@@ -58,12 +83,9 @@ final class MoveOps {
       return;
     }
     long oldLocation = moving.location();
-    for (long location = move.destination(); location != -1;
-        location = world.object(location).orElseThrow().location()) {
-      if (location == move.object()) {
-        ErrorOps.raise(state, ErrorValue.E_RECMOVE, world, false);
-        return;
-      }
+    if (isInside(move.destination(), move.object(), world)) {
+      ErrorOps.raise(state, ErrorValue.E_RECMOVE, world, false);
+      return;
     }
     if (!ErrorOps.propagateWorldFailure(
         world.move(move.object(), move.destination(), move.position()), state, world)) {

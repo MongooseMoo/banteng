@@ -19,7 +19,8 @@ import world.mongoose.banteng.value.MooValue.StringValue;
  * pattern.cc selects, RE_CONTEXT_INDEP_OPS. Line references are to Toast's src/regexpr.c.
  */
 final class ToastRegexService {
-  private static final long MAX_CHARACTER_READS = 1_000_000L;
+  /** Toast has no such limit; this one only keeps a pattern from holding the server for good. */
+  private static final long MAX_CHARACTER_READS = 1_000_000_000L;
 
   // enum regexp_compiled_ops (regexpr.c:41)
   private static final int C_END = 0;

@@ -3,6 +3,7 @@ package world.mongoose.banteng.vm;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import world.mongoose.banteng.bytecode.BytecodeProgram.Instruction;
 import world.mongoose.banteng.value.MooValue;
@@ -323,6 +324,8 @@ final class LoopOps {
     }
     if (frame.anonymousRecycleTarget.isPresent()) {
       state.unwindChildFrame();
+      // The object may already be gone, as when its parents changed.
+      world.removeAnonymousObjects(Set.of(frame.anonymousRecycleTarget.orElseThrow()));
       state.currentFrame().operandStack.push(new IntegerValue(0));
       return;
     }

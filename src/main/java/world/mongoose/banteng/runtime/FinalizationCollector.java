@@ -112,7 +112,11 @@ final class FinalizationCollector {
     context.unreachable = Optional.empty();
     Set<AnonymousObjectValue> withoutHook = new LinkedHashSet<>();
     for (AnonymousObjectValue anonymous : finalizing) {
-      ResolvedVerb recycle = context.world.resolveVerb(anonymous, "recycle", true).orElse(null);
+      // A recycle() that never finished has called the verb already.
+      boolean recycled =
+          context.world.anonymousObject(anonymous).map(WorldAnonymousObject::recycled).orElse(false);
+      ResolvedVerb recycle = recycled ? null
+          : context.world.resolveVerb(anonymous, "recycle", true).orElse(null);
       if (recycle == null) {
         withoutHook.add(anonymous);
         continue;
@@ -169,6 +173,25 @@ final class FinalizationCollector {
                   locals,
                   RuntimeContinuation.backgroundWaifFinalization(waif)));
     }
+  }
+
+  /** Frees the queued WAIFs that have run their {@code :recycle}, and what only they held. */
+  void freeFinalizedWaifs(AttemptContext context) {
+    List<WaifValue> finalized = new ArrayList<>();
+    List<MooValue> remaining = new ArrayList<>();
+    for (MooValue value : context.world.pendingFinalization()) {
+      if (value instanceof WaifValue waif
+          && context.world.waif(waif).map(WorldWaif::finalized).orElse(true)) {
+        finalized.add(waif);
+      } else {
+        remaining.add(value);
+      }
+    }
+    if (finalized.isEmpty()) return;
+    Optional<Unreachable> unreachable = context.unreachable;
+    context.unreachable = Optional.empty();
+    finalizeWaifs(context, finalized, unreachable, remaining);
+    context.world.replacePendingFinalization(remaining);
   }
 
   /** How many unreachable bodies hold each unreachable WAIF that is held by one. */

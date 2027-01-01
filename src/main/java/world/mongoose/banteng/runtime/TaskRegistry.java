@@ -15,7 +15,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.TreeMap;
-import java.util.concurrent.FutureTask;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinCall;
 import world.mongoose.banteng.builtin.BuiltinResult;
@@ -29,6 +28,7 @@ import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.vm.VmSnapshot;
+import world.mongoose.banteng.vm.VmState;
 import world.mongoose.banteng.world.DurableTask;
 import world.mongoose.banteng.world.WorldTxn;
 
@@ -139,10 +139,11 @@ public final class TaskRegistry {
     private Place place = Place.WAITING;
     private WaitKey key = new WaitKey(Start.READY_NOW, 0);
     private Optional<BuiltinResult> wake;
+    /** The task's state, with the value it will wake with once it has one that may hold objects. */
+    private VmSnapshot roots;
     private Optional<DurableTask> saved;
     private @Nullable TaskQueue queue;
     private @Nullable HttpRead http;
-    private @Nullable FutureTask<BuiltinResult> host;
     private String status = "";
     private long handle;
 
@@ -154,6 +155,21 @@ public final class TaskRegistry {
       programmer = forked
           ? work.snapshot().initialProgrammer()
           : work.snapshot().frames().getFirst().programmer();
+      roots = work.snapshot();
+      wake.ifPresent(this::wakeWith);
+    }
+
+    private void wakeWith(BuiltinResult result) {
+      wake = Optional.of(result);
+      roots = work.snapshot();
+      if (result instanceof BuiltinResult.Value woken
+          && (woken.value() instanceof ListValue || woken.value() instanceof MapValue
+              || woken.value() instanceof MooValue.AnonymousObjectValue
+              || woken.value() instanceof MooValue.WaifValue)) {
+        VmState state = VmState.restore(roots);
+        state.resume(woken.value());
+        roots = state.snapshot();
+      }
     }
 
     Work work() {
@@ -789,13 +805,12 @@ public final class TaskRegistry {
    * is listed as "waiting on thread N"; exec() gives its command (exec.cc).
    */
   synchronized void startExternal(
-      Work work, FutureTask<BuiltinResult> host, Optional<String> status) {
+      Work work, Optional<String> status) {
     Task task = new Task(work, false, Optional.empty(), Optional.empty());
     if (tasks.putIfAbsent(work.taskId(), task) != null) {
       throw new IllegalStateException("duplicate host work " + work.taskId());
     }
     task.place = Place.EXTERNAL;
-    task.host = host;
     task.handle = status.isPresent() ? 0 : nextHostHandle++;
     task.status = status.orElseGet(() -> "waiting on thread " + task.handle);
     external.put(work.taskId(), task);
@@ -838,7 +853,6 @@ public final class TaskRegistry {
       return new BuiltinResult.KillAbort();
     }
     boolean wizard = call.world().isWizard(call.programmer());
-    FutureTask<BuiltinResult> host;
     synchronized (this) {
       Task task = tasks.get(taskId);
       if (task == null) {
@@ -847,7 +861,6 @@ public final class TaskRegistry {
       if (!wizard && owner(task) != call.programmer()) {
         return BuiltinResult.error(ErrorValue.E_PERM);
       }
-      host = task.host;
       switch (task.place) {
         case WAITING -> {
           waiting.remove(task.key);
@@ -859,12 +872,10 @@ public final class TaskRegistry {
           queue.background--;
         }
         case READING -> Objects.requireNonNull(task.queue).reading = null;
+        // The thread or child process runs on, and its result is dropped (background.cc, exec.cc).
         case EXTERNAL -> removeExternal(task);
       }
       tasks.remove(taskId);
-    }
-    if (host != null) {
-      host.cancel(true);
     }
     return BuiltinResult.value(new IntegerValue(0));
   }
@@ -881,7 +892,7 @@ public final class TaskRegistry {
     }
     MooValue value =
         call.arguments().size() == 2 ? call.arguments().get(1) : new IntegerValue(0);
-    task.wake = Optional.of(value instanceof ErrorValue error
+    task.wakeWith(value instanceof ErrorValue error
         ? BuiltinResult.error(error) : BuiltinResult.value(value));
     task.saved = Optional.empty();
     if (task.place == Place.WAITING) {
@@ -1047,7 +1058,7 @@ public final class TaskRegistry {
 
   /** The state of every stopped task, for finding what they still refer to. */
   synchronized List<VmSnapshot> snapshots() {
-    return tasks.values().stream().map(task -> task.work.snapshot()).toList();
+    return tasks.values().stream().map(task -> task.roots).toList();
   }
 
   /** Every task as the database keeps it (tasks.cc write_task_queue). */
