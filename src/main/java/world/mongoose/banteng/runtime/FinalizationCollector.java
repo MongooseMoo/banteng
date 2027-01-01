@@ -260,6 +260,7 @@ final class FinalizationCollector {
     PermanentReachability permanent = permanentReachability(context.world.baseSnapshot(), snapshot);
     if (!permanent.contains(root)
         && !heldByTasks(snapshot, permanent, context.otherTaskRoots, List.of()).waifs().contains(root)) {
+      context.foundUnreachable = true;
       context.world.removeWaifs(Set.of(root));
     }
   }
@@ -299,6 +300,8 @@ final class FinalizationCollector {
         Stream.concat(otherTaskRoots.stream(), Arrays.stream(taskRoots)).toList(), transientRoots);
     Set<AnonymousObjectValue> reachable = held.anonymous();
     Set<WaifValue> visitedWaifs = held.waifs();
+    context.foundUnreachable |= !reachable.containsAll(unclaimed)
+        || !visitedWaifs.containsAll(unclaimedWaifs);
 
     List<MooValue> pending = new ArrayList<>(snapshot.pendingFinalization());
     unclaimed.removeIf(reachable::contains);

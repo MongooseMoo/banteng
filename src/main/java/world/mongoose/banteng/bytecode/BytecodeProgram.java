@@ -57,6 +57,22 @@ public record BytecodeProgram(
     this(instructions, List.of(), "");
   }
 
+  /** How many finally bodies {@code instruction} lies inside. */
+  public int finallyBodiesAround(int instruction) {
+    int bodies = 0;
+    for (Instruction candidate : instructions) {
+      if (candidate.opcode() == Opcode.ENTER_HANDLER) {
+        HandlerSpec handler = candidate.handler().orElseThrow();
+        if (handler.finallyTarget() >= 0
+            && handler.finallyTarget() <= instruction
+            && instruction < handler.endTarget()) {
+          bodies++;
+        }
+      }
+    }
+    return bodies;
+  }
+
   /** Returns the exact one-based source line retained for one instruction. */
   public int sourceLine(int instructionIndex) {
     return instructions.get(instructionIndex).sourceLine();
@@ -178,6 +194,9 @@ public record BytecodeProgram(
   /** A scatter destination and its compiled default entry point, if any. */
   public record ScatterBinding(String name, boolean rest, boolean optional, int defaultTarget) {}
 
+  /** Marks a STORE_LOCAL that Toast does as part of another opcode, so it costs no tick. */
+  public static final int UNCOUNTED_STORE = 1;
+
   /** One validated instruction and its explicit operands. */
   public record Instruction(
       Opcode opcode,
@@ -252,7 +271,8 @@ public record BytecodeProgram(
       if ((!local && !optionalParent && numberRequired != operand.isPresent())
           || (local && text.isEmpty() && (operand.isEmpty() || operand.orElseThrow() < 0))
           || (opcode == Opcode.PUSH_CLEAR && (operand.isEmpty() || operand.orElseThrow() < 0))
-          || (opcode == Opcode.STORE_LOCAL && text.isPresent() && operand.isPresent())
+          || (opcode == Opcode.STORE_LOCAL && text.isPresent() && operand.isPresent()
+              && operand.orElseThrow() != UNCOUNTED_STORE)
           || (opcode == Opcode.INDEX
               && operand.isPresent()
               && operand.orElseThrow() != 1)
@@ -411,12 +431,18 @@ public record BytecodeProgram(
       int finallyTarget,
       int endTarget,
       int catchSlot,
-      boolean dynamicErrors) {
+      boolean dynamicErrors,
+      int start) {
+    /** Whether {@code instruction} lies inside the protected expression or statement. */
+    public boolean encloses(int instruction) {
+      return start < instruction && instruction < endTarget;
+    }
+
     public HandlerSpec(int catchTarget, Optional<String> catchVariable, boolean catchesAny,
         List<String> caughtErrors, boolean structuredCatchBinding, int finallyTarget, int endTarget,
         int catchSlot) {
       this(catchTarget, catchVariable, catchesAny, caughtErrors, structuredCatchBinding,
-          finallyTarget, endTarget, catchSlot, false);
+          finallyTarget, endTarget, catchSlot, false, 0);
     }
     public HandlerSpec(int catchTarget, Optional<String> catchVariable, boolean catchesAny,
         List<String> caughtErrors, boolean structuredCatchBinding, int finallyTarget, int endTarget) {
@@ -426,7 +452,7 @@ public record BytecodeProgram(
     public HandlerSpec {
       catchVariable = catchVariable.map(String::toLowerCase);
       caughtErrors = List.copyOf(caughtErrors);
-      if (catchTarget < -1 || finallyTarget < -1 || endTarget < 0) {
+      if (catchTarget < -1 || finallyTarget < -1 || endTarget < 0 || start < 0) {
         throw new IllegalArgumentException("invalid handler target");
       }
       if ((catchTarget == -1)

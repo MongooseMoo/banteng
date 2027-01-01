@@ -140,6 +140,9 @@ final class ErrorOps {
     // FIN_UNCAUGHT, passing every except and running every finally.
     boolean caught = state.activeFrames().stream().anyMatch(frame -> catchesHere(frame, error));
     ListValue exception = exceptionTuple(error, completeErrorDetails(state, error, details));
+    if (!caught) {
+      state.keepUncaughtReport(error, exception);
+    }
     unwind(
         state,
         caught ? new VmSnapshot.Raise(exception) : new VmSnapshot.Uncaught(exception),
@@ -162,13 +165,7 @@ final class ErrorOps {
       while (!frame.handlers.isEmpty()) {
         ActiveHandler handler = frame.handlers.getFirst();
         if (catchable && catchesHere(handler, error)) {
-          while (frame.operandStack.size() > handler.operandDepth) {
-            frame.operandStack.pop();
-          }
-          while (!frame.indexCollections.isEmpty()
-              && frame.indexCollections.getFirst().operandDepth() > handler.operandDepth) {
-            frame.indexCollections.pop();
-          }
+          frame.cutOperands(handler.operandDepth);
           if (handler.specification.structuredCatchBinding()) {
             frame.handlers.pop();
             while (!frame.handlers.isEmpty()
@@ -195,21 +192,13 @@ final class ErrorOps {
             frame.locals[handler.specification.catchSlot()] = boundValue;
           }
           state.clearPendingError();
-          frame.instructionPointer = handler.specification.catchTarget();
+          frame.leaveTo(handler.specification.catchTarget());
           return;
         }
         frame.handlers.pop();
         if (handler.specification.finallyTarget() >= 0) {
-          while (frame.operandStack.size() > handler.operandDepth) {
-            frame.operandStack.pop();
-          }
-          while (!frame.indexCollections.isEmpty()
-              && frame.indexCollections.getFirst().operandDepth() > handler.operandDepth) {
-            frame.indexCollections.pop();
-          }
-          frame.finallyContinuations.push(reason);
+          frame.runFinally(handler, reason);
           state.clearPendingError();
-          frame.instructionPointer = handler.specification.finallyTarget();
           return;
         }
       }

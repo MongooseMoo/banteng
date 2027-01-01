@@ -138,12 +138,14 @@ public final class VmState {
   }
 
   void abortTickExhaustion() {
+    dropUncaughtReport();
     pendingError = Optional.empty();
     effects.stageOutput("Task ran out of ticks");
     outcome = Outcome.ABORTED;
   }
 
   void abortSecondsExhaustion() {
+    dropUncaughtReport();
     pendingError = Optional.empty();
     effects.stageOutput("Task ran out of seconds");
     outcome = Outcome.SECONDS_EXHAUSTED;
@@ -285,6 +287,29 @@ public final class VmState {
     pendingError = Optional.empty();
   }
 
+  /**
+   * Keeps the report of an uncaught error until the task ends, suspends or runs out: a finally that
+   * replaces the error and then kills the task still gets it sent (execute.cc run_interpreter).
+   */
+  void keepUncaughtReport(MooValue error, ListValue exception) {
+    uncaughtError = Optional.of(error);
+    returnValue = Optional.of(exception);
+  }
+
+  private void dropUncaughtReport() {
+    if (uncaughtError.isPresent()) {
+      uncaughtError = Optional.empty();
+      returnValue = Optional.empty();
+    }
+  }
+
+  /** Ends a killed task as an uncaught error when one is still to be reported. */
+  void sendUncaughtReport() {
+    if (uncaughtError.isPresent()) {
+      outcome = Outcome.ERRORED;
+    }
+  }
+
   void failUncaught(MooValue error, ListValue exception) {
     pendingError = Optional.empty();
     uncaughtError = Optional.of(error);
@@ -303,6 +328,7 @@ public final class VmState {
    * (execute.cc:3103-3106) and keeps 0 on the stack, so a finally that suspends loses the report.
    */
   private void discardUncaughtReports() {
+    dropUncaughtReport();
     for (Frame frame : frames) {
       if (frame.finallyContinuations.stream().noneMatch(VmSnapshot.Uncaught.class::isInstance)) {
         continue;
@@ -646,6 +672,42 @@ public final class VmState {
 
   static final class Frame {
     private static final MooValue[] CONSTANT_VALUES = constantValues();
+
+    /**
+     * Goes on at {@code target}, dropping the loops and finally bodies it lies outside, as Toast
+     * does by cutting its runtime stack (execute.cc unwind_stack).
+     */
+    void leaveTo(int target) {
+      leaveTo(target, finallyContinuations.isEmpty() ? 0 : program.finallyBodiesAround(target));
+    }
+
+    /** Runs a handler's finally body, which ends by going on with {@code reason}. */
+    void runFinally(ActiveHandler handler, VmSnapshot.FinallyState reason) {
+      cutOperands(handler.operandDepth);
+      int target = handler.specification.finallyTarget();
+      leaveTo(target, finallyContinuations.isEmpty() ? 0 : program.finallyBodiesAround(target) - 1);
+      finallyContinuations.push(reason);
+    }
+
+    void cutOperands(int depth) {
+      while (operandStack.size() > depth) {
+        operandStack.pop();
+      }
+      while (!indexCollections.isEmpty() && indexCollections.getFirst().operandDepth() > depth) {
+        indexCollections.pop();
+      }
+    }
+
+    private void leaveTo(int target, int finallyBodies) {
+      while (finallyContinuations.size() > finallyBodies) {
+        finallyContinuations.pop();
+      }
+      if (!loops.isEmpty()) {
+        loops.keySet().removeIf(iterate -> target < iterate
+            || target >= program.instructions().get(iterate).operand().orElseThrow());
+      }
+      instructionPointer = target;
+    }
 
     private static MooValue[] constantValues() {
       MooValue[] values = new MooValue[24];

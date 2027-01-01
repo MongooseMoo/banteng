@@ -26,13 +26,17 @@ final class ConnectionOutputTest {
     assertEquals(23, output.queuedBytes());
 
     client.read();
-    output.finish();
+    // finish() does not wait for a client that has stalled until it takes bytes again.
+    assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+      while (output.queuedBytes() != 0) {
+        Thread.sleep(1);
+      }
+    });
     assertEquals(
         List.of("first", "",
             ">> Network buffer overflow: 3 lines of output to you have been lost <<",
             "line-4", "line-5", ""),
         List.of(client.text().split("\r\n", -1)));
-    assertEquals(0, output.queuedBytes());
   }
 
   @Test

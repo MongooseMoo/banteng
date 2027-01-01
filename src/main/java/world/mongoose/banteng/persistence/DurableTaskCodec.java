@@ -742,7 +742,7 @@ public final class DurableTaskCodec {
             canonical.catchTarget(), canonical.catchVariable(), canonical.catchesAny(),
             canonical.caughtErrors(), canonical.structuredCatchBinding(), canonical.finallyTarget(),
             canonical.endTarget(), canonical.catchVariable().map(variableNames::indexOf).orElse(-1),
-            canonical.dynamicErrors());
+            canonical.dynamicErrors(), canonical.start());
         if (!actual.specification().equals(rebound)
             || actual.operandDepth() != operandDepth
             || actual.phase() != expected.phase()) {

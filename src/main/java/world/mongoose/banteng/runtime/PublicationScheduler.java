@@ -943,7 +943,9 @@ public final class PublicationScheduler implements AutoCloseable {
       throw attempt.failure().orElseThrow();
     }
     MooRuntime.AttemptContext context = attempt.context().orElseThrow();
-    if (segment.needsIrrevocable() || !runtime.get().sessionsAreCurrent(context)
+    // An early run cannot see what the task whose turn it was held, so its garbage may be in use.
+    if (segment.needsIrrevocable() || (early && context.foundUnreachable)
+        || !runtime.get().sessionsAreCurrent(context)
         || (early && suspendsOverLimit(segment, transaction))) {
       transaction.close();
       return false;

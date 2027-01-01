@@ -325,7 +325,8 @@ public final class MooCompiler {
       Optional<HandlerSpec> handler = instruction.handler().map(spec -> new HandlerSpec(
           spec.catchTarget(), spec.catchVariable(), spec.catchesAny(), spec.caughtErrors(),
           spec.structuredCatchBinding(), spec.finallyTarget(), spec.endTarget(),
-          spec.catchVariable().map(names::indexOf).orElse(-1), spec.dynamicErrors()));
+          spec.catchVariable().map(names::indexOf).orElse(-1), spec.dynamicErrors(),
+          spec.start()));
       int slot = local ? names.indexOf(instruction.text().orElseThrow()
           .toLowerCase(java.util.Locale.ROOT)) : -1;
       code.add(new Instruction(opcode,
@@ -647,6 +648,12 @@ public final class MooCompiler {
     if (statement instanceof Ast.While whileStatement) {
       int conditionTarget = instructions.size();
       compileExpression(whileStatement.condition(), instructions);
+      // Toast EOP_WHILE_ID keeps the condition's value in the loop's own variable.
+      whileStatement.loopVariable().ifPresent(variable -> {
+        instructions.add(new Instruction(Opcode.DUP));
+        instructions.add(
+            new Instruction(Opcode.STORE_LOCAL, BytecodeProgram.UNCOUNTED_STORE, variable));
+      });
       int exitJump = addJump(Opcode.JUMP_IF_FALSE, instructions);
       List<Integer> breakJumps = new ArrayList<>();
       activeLoopVariables.add(
@@ -755,7 +762,8 @@ public final class MooCompiler {
       instructions.add(
           forkStatement
               .taskIdVariable()
-              .<Instruction>map(variable -> new Instruction(Opcode.STORE_LOCAL, variable))
+              .<Instruction>map(variable -> new Instruction(
+                  Opcode.STORE_LOCAL, BytecodeProgram.UNCOUNTED_STORE, variable))
               .orElseGet(() -> new Instruction(Opcode.POP)));
       return;
     }
@@ -833,7 +841,8 @@ public final class MooCompiler {
         ownerEnter,
         new Instruction(
             new HandlerSpec(
-                -1, Optional.empty(), false, List.of(), false, finallyTarget, endTarget),
+                -1, Optional.empty(), false, List.of(), false, finallyTarget, endTarget, -1, false,
+                ownerEnter),
             controlPath(statement), (int) statement.exceptClauses().stream()
                 .filter(clause -> dynamicErrors(clause.errors())).count()));
 
@@ -855,7 +864,7 @@ public final class MooCompiler {
                   caughtErrors,
                   true,
                   -1,
-                  nextCleanupTarget, -1, dynamicErrors(clause.errors())),
+                  nextCleanupTarget, -1, dynamicErrors(clause.errors()), clauseEnters[index]),
               controlPath(clause), pendingSelectors));
       if (dynamicErrors(clause.errors())) pendingSelectors++;
     }
@@ -1145,7 +1154,8 @@ public final class MooCompiler {
         ownerEnter,
         new Instruction(
             new HandlerSpec(
-                -1, Optional.empty(), false, List.of(), false, -1, endTarget), ownerPath,
+                -1, Optional.empty(), false, List.of(), false, -1, endTarget, -1, false, ownerEnter),
+            ownerPath,
             dynamicErrors(expression.errors()) ? 1 : 0));
     instructions.set(
         clauseEnter,
@@ -1157,7 +1167,7 @@ public final class MooCompiler {
                 caughtErrors,
                 false,
                 -1,
-                ownerCleanupTarget, -1, dynamicErrors(expression.errors())),
+                ownerCleanupTarget, -1, dynamicErrors(expression.errors()), clauseEnter),
             ownerPath.child(2, 0)));
   }
 
