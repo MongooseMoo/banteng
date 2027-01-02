@@ -375,6 +375,8 @@ final class ConnectionIo {
       runtime.removeSession(context, connectionId);
       Optional<ResolvedVerb> disconnected = context.world.resolveVerb(listenerHandler, "user_disconnected", true);
       if (disconnected.isPresent()) {
+        // The queue stays connected until the hook first stops (server.cc main_loop).
+        context.disconnectingQueues.add(context.closed.removeLast());
         context.spawnedSteps
             .add(
                 runtime.startStored(context,
@@ -391,7 +393,7 @@ final class ConnectionIo {
                         connectionId,
                         "",
                         lines,
-                        0,
+                        disconnectedPlayer,
                         0,
                         false)));
       } else {

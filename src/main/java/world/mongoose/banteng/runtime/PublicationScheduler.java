@@ -644,6 +644,9 @@ public final class PublicationScheduler implements AutoCloseable {
     try {
       context = runtime.get().openAttempt(
           transaction, entry.taskId(), entry.irrevocableAuthorized());
+      if (entry.wakeResult().isEmpty()) {
+        closeQueueAfterHook(entry, context);
+      }
       ATTEMPT.set(context);
       result = executeSegment(entry, transaction, context, List.of());
       if (!result.needsIrrevocable()) {
@@ -665,6 +668,15 @@ public final class PublicationScheduler implements AutoCloseable {
         Optional.ofNullable(context),
         Optional.ofNullable(result),
         Optional.ofNullable(failure));
+  }
+
+  /** A booted player's queue closes when user_disconnected first stops (server.cc main_loop). */
+  private static void closeQueueAfterHook(Entry entry, MooRuntime.AttemptContext context) {
+    entry.continuation()
+        .filter(hook -> hook.transition().orElse(null)
+            == MooRuntime.RuntimeTransition.BOOT_PLAYER_USER_DISCONNECTED_THEN_BOOT)
+        .ifPresent(hook -> context.closed.add(
+            new MooRuntime.ClosedConnection(hook.connectionId(), hook.first(), null)));
   }
 
   private static String frameVerb(VmSnapshot.Frame frame) {

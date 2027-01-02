@@ -519,6 +519,14 @@ public final class TaskRegistry {
     ensureUsage(queue);
   }
 
+  /** Keeps what a connection was like, for the hook that runs before its queue closes. */
+  synchronized void startDisconnect(long connectionId, MooRuntime.ConnectionState state) {
+    TaskQueue queue = byConnection.get(connectionId);
+    if (queue != null) {
+      queue.closed = state;
+    }
+  }
+
   /** Closes a connection. Its lines stay, and so does its reader, to be told (free_task_queue). */
   synchronized void disconnect(long connectionId, MooRuntime.@Nullable ConnectionState state) {
     TaskQueue queue = byConnection.get(connectionId);
@@ -526,7 +534,9 @@ public final class TaskRegistry {
       return;
     }
     queue.connected = false;
-    queue.closed = state;
+    if (state != null) {
+      queue.closed = state;
+    }
     if (queue.reading != null) {
       ensureUsage(queue);
     }
