@@ -3,6 +3,9 @@ package world.mongoose.banteng.persistence;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.value.MooValue.StringValue;
 
@@ -13,9 +16,31 @@ final class DbScanner implements Closeable {
   private int position;
   private int limit;
   private boolean skipLineFeed;
+  /** Where in the file the buffer's first byte is. */
+  private long bufferStart;
 
   DbScanner(InputStream input) {
     this.input = input;
+  }
+
+  /** Reads a file from a byte of it on. */
+  static DbScanner at(Path file, long start) throws IOException {
+    FileChannel channel = FileChannel.open(file);
+    try {
+      channel.position(start);
+    } catch (IOException | RuntimeException failure) {
+      channel.close();
+      throw failure;
+    }
+    DbScanner scanner = new DbScanner(Channels.newInputStream(channel));
+    scanner.bufferStart = start;
+    return scanner;
+  }
+
+  /** Where in the file the next line starts. */
+  long lineStart() throws IOException {
+    startLine();
+    return bufferStart + position;
   }
 
   @Override
@@ -67,8 +92,9 @@ final class DbScanner implements Closeable {
   }
 
   private boolean fill() throws IOException {
+    bufferStart += limit;
     position = 0;
-    limit = input.read(buffer);
+    limit = Math.max(0, input.read(buffer));
     return limit > 0;
   }
 
@@ -76,7 +102,17 @@ final class DbScanner implements Closeable {
     return new String(buffer, from, to - from, StringValue.charset());
   }
 
-  private long readDecimal(String field, boolean integer) throws IOException {
+  /** Reads the tag of the value at a place. */
+  int readTag(Object location) throws IOException {
+    return (int) readDecimal(new Object() {
+      @Override
+      public String toString() {
+        return location + " tag";
+      }
+    }, true);
+  }
+
+  private long readDecimal(Object field, boolean integer) throws IOException {
     if (!startLine()) throw malformed("unexpected end of file while reading " + field);
     int end = position;
     boolean negative = buffer[end] == '-';
@@ -96,8 +132,8 @@ final class DbScanner implements Closeable {
       consumeEnd(end);
       return value;
     }
-    String line = requiredLine(this, field);
-    return integer ? parseInt(line, field) : parseLong(line, field);
+    String line = requiredLine(this, field.toString());
+    return integer ? parseInt(line, field.toString()) : parseLong(line, field.toString());
   }
 
   StringValue readStringValue() throws IOException {
