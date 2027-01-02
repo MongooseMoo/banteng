@@ -216,9 +216,7 @@ final class LoopOps {
     if (!(cursor instanceof RangeCursor range)) {
       throw new IllegalStateException("range instruction restored with a collection cursor");
     }
-    long next = scalar(range.next);
-    long end = scalar(range.end);
-    if (next > end) {
+    if (range.isDone()) {
       frame.endLoop(instructionIndex);
       frame.instructionPointer = target(instruction);
       return;
@@ -226,25 +224,8 @@ final class LoopOps {
     if (instruction.localSlots().size() != 1) {
       throw new IllegalStateException("range loop requires exactly one variable");
     }
-    frame.locals[instruction.localSlots().get(0)] = range.next;
-    if (next < Long.MAX_VALUE) {
-      range.next = scalarValue(range.kind, next + 1L);
-    } else {
-      range.end = scalarValue(range.kind, end - 1L);
-    }
+    frame.locals[instruction.localSlots().get(0)] = range.take();
     frame.instructionPointer++;
-  }
-
-  private static long scalar(MooValue value) {
-    return value instanceof IntegerValue integer
-        ? integer.value()
-        : ((ObjectValue) value).value();
-  }
-
-  private static MooValue scalarValue(VmSnapshot.RangeKind kind, long value) {
-    return kind == VmSnapshot.RangeKind.INTEGER
-        ? new IntegerValue(value)
-        : new ObjectValue(value);
   }
 
   private record CollectionElement(MooValue value, MooValue indexOrKey) {}

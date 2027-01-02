@@ -979,42 +979,46 @@ public final class VmState {
     }
   }
 
+  /** A loop over a range, whose bounds are plain numbers so that a step makes one object. */
   static final class RangeCursor implements LoopCursor {
-    final VmSnapshot.RangeKind kind;
-    MooValue next;
-    MooValue end;
+    private final VmSnapshot.RangeKind kind;
+    private long next;
+    private long end;
 
     RangeCursor(VmSnapshot.RangeKind kind, MooValue next, MooValue end) {
       this.kind = kind;
-      this.next = next;
-      this.end = end;
+      this.next = number(next);
+      this.end = number(end);
     }
 
-    /** Gives the loop variable its next value, unless this needs more than a plain step. */
-    boolean advance(MooValue[] locals, BytecodeProgram.Instruction instruction) {
-      long value;
-      long last;
-      if (next instanceof MooValue.IntegerValue from && end instanceof MooValue.IntegerValue to) {
-        value = from.value();
-        last = to.value();
-      } else if (next instanceof ObjectValue from && end instanceof ObjectValue to) {
-        value = from.value();
-        last = to.value();
+    boolean isDone() {
+      return next > end;
+    }
+
+    /** The loop variable's next value. */
+    MooValue take() {
+      MooValue taken = value(next);
+      if (next < Long.MAX_VALUE) {
+        next++;
       } else {
-        return false;
+        end--;
       }
-      if (value > last || value == Long.MAX_VALUE || instruction.localSlots().size() != 1) {
-        return false;
-      }
-      locals[instruction.localSlots().getFirst()] = next;
-      next = kind == VmSnapshot.RangeKind.INTEGER
-          ? new MooValue.IntegerValue(value + 1) : new ObjectValue(value + 1);
-      return true;
+      return taken;
+    }
+
+    private static long number(MooValue value) {
+      return value instanceof MooValue.IntegerValue integer
+          ? integer.value() : ((ObjectValue) value).value();
+    }
+
+    private MooValue value(long number) {
+      return kind == VmSnapshot.RangeKind.INTEGER
+          ? new MooValue.IntegerValue(number) : new ObjectValue(number);
     }
 
     @Override
     public VmSnapshot.RangeLoop snapshot() {
-      return new VmSnapshot.RangeLoop(kind, next, end);
+      return new VmSnapshot.RangeLoop(kind, value(next), value(end));
     }
   }
 

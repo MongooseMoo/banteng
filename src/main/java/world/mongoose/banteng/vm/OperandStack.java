@@ -31,25 +31,6 @@ final class OperandStack {
     return values[size - 1];
   }
 
-  /** The value under the top one. */
-  MooValue second() {
-    if (size < 2) {
-      throw new NoSuchElementException("the operand stack has no second value");
-    }
-    return values[size - 2];
-  }
-
-  /** Puts one value in place of the top two. */
-  void replaceTwo(MooValue value) {
-    pop();
-    values[size - 1] = value;
-  }
-
-  void replaceTop(MooValue value) {
-    pop();
-    push(value);
-  }
-
   int size() {
     return size;
   }

@@ -199,6 +199,34 @@ public record BytecodeProgram(
   /** A scatter destination and its compiled default entry point, if any. */
   public record ScatterBinding(String name, boolean rest, boolean optional, int defaultTarget) {}
 
+  /** What the interpreter's small loop does for an instruction; OTHER is not done there. */
+  public static final class Step {
+    public static final int OTHER = 0;
+    public static final int PUSH = 1;
+    public static final int LOAD = 2;
+    public static final int LOAD_LAST = 3;
+    public static final int STORE = 4;
+    public static final int DUP = 5;
+    public static final int POP = 6;
+    public static final int NOT = 7;
+    public static final int EQUAL = 8;
+    public static final int NOT_EQUAL = 9;
+    public static final int ADD = 10;
+    public static final int SUBTRACT = 11;
+    public static final int LESS = 12;
+    public static final int LESS_OR_EQUAL = 13;
+    public static final int GREATER = 14;
+    public static final int GREATER_OR_EQUAL = 15;
+    public static final int ENTER_INDEX = 16;
+    public static final int INDEX = 17;
+    public static final int JUMP = 18;
+    public static final int JUMP_IF_FALSE = 19;
+    public static final int JUMP_IF_TRUE = 20;
+    public static final int ITERATE_RANGE = 21;
+
+    private Step() {}
+  }
+
   /** Marks a STORE_LOCAL that Toast does as part of another opcode, so it costs no tick. */
   public static final int UNCOUNTED_STORE = 1;
 
@@ -254,6 +282,7 @@ public record BytecodeProgram(
     private final int localAux;
     private final List<Integer> localSlots;
     private final int ticks;
+    private final int step;
     // Both made at first use; threads that race here make equal immutable values.
     private @Nullable List<ScatterBinding> scatterBindings;
     private @Nullable MooValue constant;
@@ -309,6 +338,41 @@ public record BytecodeProgram(
     /** How many of the task's ticks this instruction uses. */
     public int ticks() {
       return ticks;
+    }
+
+    /**
+     * Which of the {@link Step} numbers the interpreter's small loop does this as. A number here
+     * takes one read where a switch over the opcode takes three, each waiting for the one before.
+     */
+    public int step() {
+      return step;
+    }
+
+    private int findStep() {
+      return switch (opcode) {
+        case PUSH_INTEGER, PUSH_FLOAT, PUSH_STRING, PUSH_OBJECT, PUSH_ERROR -> Step.PUSH;
+        case LOAD_LOCAL -> intOperand < 0 ? Step.OTHER : Step.LOAD;
+        case PUSH_CLEAR -> intOperand < 0 ? Step.OTHER : Step.LOAD_LAST;
+        case STORE_LOCAL -> intOperand < 0 ? Step.OTHER : Step.STORE;
+        case DUP -> Step.DUP;
+        case POP -> Step.POP;
+        case NOT -> Step.NOT;
+        case EQUAL -> Step.EQUAL;
+        case NOT_EQUAL -> Step.NOT_EQUAL;
+        case ADD -> Step.ADD;
+        case SUBTRACT -> Step.SUBTRACT;
+        case LESS_THAN -> Step.LESS;
+        case LESS_THAN_OR_EQUAL -> Step.LESS_OR_EQUAL;
+        case GREATER_THAN -> Step.GREATER;
+        case GREATER_THAN_OR_EQUAL -> Step.GREATER_OR_EQUAL;
+        case ENTER_INDEX -> Step.ENTER_INDEX;
+        case INDEX -> operand.isEmpty() ? Step.INDEX : Step.OTHER;
+        case JUMP -> astPath.isEmpty() && intOperand >= 0 ? Step.JUMP : Step.OTHER;
+        case JUMP_IF_FALSE -> intOperand < 0 ? Step.OTHER : Step.JUMP_IF_FALSE;
+        case JUMP_IF_TRUE -> intOperand < 0 ? Step.OTHER : Step.JUMP_IF_TRUE;
+        case ITERATE_RANGE -> localSlots.size() == 1 ? Step.ITERATE_RANGE : Step.OTHER;
+        default -> Step.OTHER;
+      };
     }
 
     /** A SCATTER's destinations. */
@@ -461,6 +525,7 @@ public record BytecodeProgram(
       this.localAux = localAux;
       this.localSlots = List.copyOf(localSlots);
       ticks = countTicks();
+      step = findStep();
     }
 
     @Override
