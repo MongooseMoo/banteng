@@ -906,8 +906,16 @@ public final class TaskRegistry {
         ? Objects.requireNonNull(task.queue).player : task.programmer;
   }
 
+  /**
+   * The task kill_task(), resume() and task_stack() are given. Toast keeps its number in an int
+   * (tasks.cc bf_kill_task, do_resume and bf_task_stack), so only the low 32 bits count.
+   */
+  static long taskNumber(BuiltinCall call) {
+    return (int) ((IntegerValue) call.arguments().getFirst()).value();
+  }
+
   BuiltinResult killTask(BuiltinCall call) {
-    long taskId = ((IntegerValue) call.arguments().getFirst()).value();
+    long taskId = taskNumber(call);
     if (taskId == call.taskId()) {
       return new BuiltinResult.KillAbort();
     }
@@ -942,7 +950,7 @@ public final class TaskRegistry {
 
   /** resume() (tasks.cc do_resume): a waiting task is ready at once; a ready one gets the value. */
   synchronized BuiltinResult resumeTask(BuiltinCall call) {
-    Task task = tasks.get(((IntegerValue) call.arguments().getFirst()).value());
+    Task task = tasks.get(taskNumber(call));
     if (task == null || task.forked
         || (task.place != Place.WAITING && task.place != Place.READY)) {
       return BuiltinResult.error(ErrorValue.E_INVARG);
@@ -1053,7 +1061,7 @@ public final class TaskRegistry {
     Task task;
     boolean allowed;
     synchronized (this) {
-      task = tasks.get(((IntegerValue) call.arguments().getFirst()).value());
+      task = tasks.get(taskNumber(call));
       allowed = task != null && owner(task) == call.programmer();
     }
     if (task == null || task.forked) {

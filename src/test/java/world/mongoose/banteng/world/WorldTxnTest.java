@@ -646,17 +646,17 @@ final class WorldTxnTest {
     try (WorldTxn transaction = root(target, programmer).begin()) {
       assertWorldFailure(
           ErrorValue.E_PROPNF,
-          transaction.writeObjectProperty(0, "missing", new IntegerValue(2), 0));
+          transaction.writeObjectProperty(0, "missing", new IntegerValue(2), 0, false));
       assertWorldFailure(
           ErrorValue.E_TYPE,
-          transaction.writeObjectProperty(0, "name", new IntegerValue(2), 0));
+          transaction.writeObjectProperty(0, "name", new IntegerValue(2), 0, false));
       assertWorldFailure(
           ErrorValue.E_PERM,
-          transaction.writeObjectProperty(0, "protected", new IntegerValue(2), 1));
+          transaction.writeObjectProperty(0, "protected", new IntegerValue(2), 1, false));
       assertWorldFailure(ErrorValue.E_INVARG, transaction.move(99, 0));
 
       WorldResult<MooValue> result =
-          transaction.writeObjectProperty(0, "protected", new IntegerValue(2), 0);
+          transaction.writeObjectProperty(0, "protected", new IntegerValue(2), 0, false);
       assertInstanceOf(WorldResult.Ok.class, result);
       WorldResult.Ok<?> written = (WorldResult.Ok<?>) result;
       assertEquals(new IntegerValue(2), written.value());

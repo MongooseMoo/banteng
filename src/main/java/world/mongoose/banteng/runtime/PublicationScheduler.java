@@ -266,7 +266,7 @@ public final class PublicationScheduler implements AutoCloseable {
   BuiltinResult killTask(BuiltinCall call) {
     BuiltinResult result = taskRegistry.killTask(call);
     if (result instanceof BuiltinResult.Value) {
-      long taskId = ((IntegerValue) call.arguments().getFirst()).value();
+      long taskId = TaskRegistry.taskNumber(call);
       Ingress input;
       synchronized (this) {
         abandonSpeculation(taskId);
