@@ -323,7 +323,12 @@ final class FinalizationControlTest {
       assertContains(
           runtime.executeLine(
               THIRD_CONNECTION_ID,
-              "; suspend(0); suspend(0); return {#"
+              // Players take turns, and the observer wakes in its player's third (after the two forks),
+              // which comes after this task's third when this line is read before the forks run.
+              "; while (#"
+                  + anonymousClass
+                  + ".observer_woke == 0) suspend(0); endwhile "
+                  + "return {#"
                   + anonymousClass
                   + ".observer_entered, #"
                   + anonymousClass
