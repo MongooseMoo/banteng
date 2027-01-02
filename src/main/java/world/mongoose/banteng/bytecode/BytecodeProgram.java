@@ -223,6 +223,8 @@ public record BytecodeProgram(
     public static final int JUMP_IF_FALSE = 19;
     public static final int JUMP_IF_TRUE = 20;
     public static final int ITERATE_RANGE = 21;
+    public static final int START_LIST = 22;
+    public static final int ADD_TO_LIST = 23;
 
     private Step() {}
   }
@@ -370,6 +372,7 @@ public record BytecodeProgram(
         case JUMP -> astPath.isEmpty() && intOperand >= 0 ? Step.JUMP : Step.OTHER;
         case JUMP_IF_FALSE -> intOperand < 0 ? Step.OTHER : Step.JUMP_IF_FALSE;
         case JUMP_IF_TRUE -> intOperand < 0 ? Step.OTHER : Step.JUMP_IF_TRUE;
+        case LIST_APPEND -> operand.orElse(0) == 1 ? Step.START_LIST : Step.ADD_TO_LIST;
         case ITERATE_RANGE -> localSlots.size() == 1 ? Step.ITERATE_RANGE : Step.OTHER;
         default -> Step.OTHER;
       };

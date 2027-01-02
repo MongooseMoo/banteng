@@ -234,15 +234,17 @@ public final class BuiltinCatalog {
   }
 
   private static boolean acceptsArity(BuiltinSpec spec, int arguments) {
-    for (CallShape shape : spec.callShapes()) {
-      if (shape.acceptsArity(arguments)) return true;
+    List<CallShape> shapes = spec.callShapes();
+    for (int index = 0; index < shapes.size(); index++) {
+      if (shapes.get(index).acceptsArity(arguments)) return true;
     }
     return false;
   }
 
   private static boolean accepts(BuiltinSpec spec, List<MooValue> arguments) {
-    for (CallShape shape : spec.callShapes()) {
-      if (shape.accepts(arguments)) return true;
+    List<CallShape> shapes = spec.callShapes();
+    for (int index = 0; index < shapes.size(); index++) {
+      if (shapes.get(index).accepts(arguments)) return true;
     }
     return false;
   }

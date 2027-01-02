@@ -5,6 +5,7 @@ import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.bytecode.BytecodeProgram.Instruction;
 import world.mongoose.banteng.bytecode.BytecodeProgram.Step;
+import world.mongoose.banteng.builtin.ValueLimits;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
@@ -101,6 +102,18 @@ final class FastOps {
           if (under == null) under = stack.pop();
           if (held instanceof IntegerValue right && under instanceof IntegerValue left) {
             held = result(step, left.value(), right.value());
+            under = null;
+          } else {
+            after = -1;
+          }
+        }
+        case Step.START_LIST ->
+            held = ListOps.EMPTY_LIST.append(held != null ? held : stack.pop());
+        case Step.ADD_TO_LIST -> {
+          if (held == null) held = stack.pop();
+          if (under == null) under = stack.pop();
+          if (under instanceof ListValue list && ValueLimits.surelyFits(list, held)) {
+            held = list.append(held);
             under = null;
           } else {
             after = -1;

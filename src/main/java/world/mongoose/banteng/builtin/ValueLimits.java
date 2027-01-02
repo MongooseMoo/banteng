@@ -63,6 +63,13 @@ public final class ValueLimits {
         };
     }
 
+    /** Whether a list stays below every size limit there can be with one more element. */
+    public static boolean surelyFits(ListValue list, MooValue added) {
+        return !list.containsWaifReferences() && !added.containsWaifReferences()
+                && list.valueBytesWithoutWaifProperties() + added.valueBytesWithoutWaifProperties()
+                        <= MIN_VALUE_BYTES_LIMIT;
+    }
+
     /** Applies Toast's checked-list producer limit to a newly constructed value. */
     public static BuiltinResult enforceListValueLimit(MooValue value, WorldTxn world) {
         return withinBytesLimit(valueBytes(value, world), "max_list_value_bytes", world)
