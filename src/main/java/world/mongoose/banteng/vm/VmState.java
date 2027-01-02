@@ -14,6 +14,9 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.concurrent.Callable;
+import java.util.function.Function;
+import java.util.function.LongBinaryOperator;
+import java.util.function.LongSupplier;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
@@ -55,9 +58,15 @@ public final class VmState {
   public VmState(TaskOrigin origin, TaskBudget budget) {
     this.origin = Objects.requireNonNull(origin, "origin");
     this.budget = Objects.requireNonNull(budget, "budget");
+    secondsLeft = budget::remainingSeconds;
   }
 
   public TaskBudget budget() { return budget; }
+
+  // What every builtin call of this task is given.
+  final LongSupplier secondsLeft;
+  final Function<Boolean, ListValue> callersSource = this::callers;
+  final LongBinaryOperator stagedOutputLength = effects::stagedBufferedOutputLength;
 
   public EffectOutbox effects() { return effects; }
 
@@ -580,7 +589,7 @@ public final class VmState {
               context.collection(), context.key(), context.operandDepth()));
     }
     Map<Integer, VmSnapshot.LoopState> loops = new LinkedHashMap<>();
-    frame.loops.forEach(
+    frame.loops().forEach(
         (instruction, cursor) ->
             loops.put(instruction, cursor.snapshot()));
     return new VmSnapshot.Frame(
@@ -632,7 +641,7 @@ public final class VmState {
     frame.temporary = snapshot.temporary();
     frame.operandStack.restoreTopDown(snapshot.operandStack());
     for (VmSnapshot.IndexState index : snapshot.indexCollections()) {
-      frame.indexCollections.addLast(
+      frame.indexCollections.add(
           new IndexContext(index.collection(), index.key(), index.operandDepth()));
     }
     for (VmSnapshot.HandlerState handler : snapshot.handlers()) {
@@ -640,7 +649,7 @@ public final class VmState {
           new ActiveHandler(handler.specification(), handler.operandDepth());
       restored.phase = HandlerPhase.valueOf(handler.phase().name());
       restored.selector = handler.selector();
-      frame.handlers.addLast(restored);
+      frame.handlers.add(restored);
     }
     frame.finallyContinuations.addAll(snapshot.finallyStates());
     snapshot
@@ -720,7 +729,7 @@ public final class VmState {
       while (finallyContinuations.size() > finallyBodies) {
         finallyContinuations.pop();
       }
-      if (!loops.isEmpty()) {
+      if (loops != null) {
         recentLoopAt = -1;
         loops.keySet().removeIf(iterate -> target < iterate
             || target >= program.instructions().get(iterate).operand().orElseThrow());
@@ -766,33 +775,37 @@ public final class VmState {
 
     final BytecodeProgram program;
     final OperandStack operandStack = new OperandStack();
-    // Most frames never use the next three, so they start without room.
-    final Deque<IndexContext> indexCollections = new ArrayDeque<>(0);
+    final FrameStack<IndexContext> indexCollections = new FrameStack<>();
     /** One value per slot of the program; {@link NoneValue#NONE} is an unassigned variable. */
     final MooValue[] locals;
-    final Deque<ActiveHandler> handlers = new ArrayDeque<>(0);
-    final Deque<VmSnapshot.FinallyState> finallyContinuations = new ArrayDeque<>(0);
+    final FrameStack<ActiveHandler> handlers = new FrameStack<>();
+    final FrameStack<VmSnapshot.FinallyState> finallyContinuations = new FrameStack<>();
     /** The loops in progress by the position of their instruction. */
-    final Map<Integer, LoopCursor> loops = new LinkedHashMap<>();
+    private @Nullable Map<Integer, LoopCursor> loops;
     private int recentLoopAt = -1;
     private @Nullable LoopCursor recentLoop;
 
     @Nullable LoopCursor loopAt(int instruction) {
       if (instruction != recentLoopAt) {
-        recentLoop = loops.get(instruction);
+        recentLoop = loops == null ? null : loops.get(instruction);
         recentLoopAt = instruction;
       }
       return recentLoop;
     }
 
+    Map<Integer, LoopCursor> loops() {
+      return loops == null ? Map.of() : loops;
+    }
+
     void startLoop(int instruction, LoopCursor cursor) {
       recentLoopAt = -1;
+      if (loops == null) loops = new LinkedHashMap<>();
       loops.put(instruction, cursor);
     }
 
     void endLoop(int instruction) {
       recentLoopAt = -1;
-      loops.remove(instruction);
+      if (loops != null) loops.remove(instruction);
     }
     final ReturnMode returnMode;
     Optional<BuiltinContinuation> builtinContinuation = Optional.empty();

@@ -65,6 +65,16 @@ public final class MooVm {
       VmState state, MooValue receiver, ResolvedVerb resolution, ListValue arguments,
       String name, VerbCallKind kind, Optional<MooValue> lifecycleTarget,
       Optional<BuiltinResult.Move> move, Optional<RootVerbCall> root, WorldTxn world) {
+    return callVerb(state, receiver, resolution, arguments, name, null, kind, lifecycleTarget,
+        move, root, world);
+  }
+
+  /** {@code verbValue} is what the verb's {@code verb} variable holds, if the caller has it. */
+  private static boolean callVerb(
+      VmState state, MooValue receiver, ResolvedVerb resolution, ListValue arguments,
+      String name, @Nullable StringValue verbValue, VerbCallKind kind,
+      Optional<MooValue> lifecycleTarget, Optional<BuiltinResult.Move> move,
+      Optional<RootVerbCall> root, WorldTxn world) {
     Frame caller = kind == VerbCallKind.ROOT ? null : state.currentFrame();
     VmState.ReturnMode mode = switch (kind) {
       case ROOT -> VmState.ReturnMode.ROOT;
@@ -81,6 +91,7 @@ public final class MooVm {
         ? Frame.namedSlots(program, named)
         : verbSlots(program, caller, receiver, kind == VerbCallKind.PASS
             ? caller.locals[VERB_SLOT]
+            : verbValue != null ? verbValue
             : StringValue.of(name.startsWith(":") ? name.substring(1) : name), arguments, world);
     long player = slots[PLAYER_SLOT] instanceof ObjectValue object ? object.value() : -1;
     return state.pushFrame(program, named, slots, new VmState.FrameOrigin(
@@ -338,8 +349,9 @@ public final class MooVm {
           return;
         }
         frame.instructionPointer++;
+        boolean named = receiverValue instanceof WaifValue || !verbName.startsWith(":");
         if (!callVerb(state, receiverValue, resolution, arguments, lookupName,
-            VerbCallKind.NORMAL, Optional.empty(), Optional.empty(), Optional.empty(), world)) {
+            named ? name : null, VerbCallKind.NORMAL, Optional.empty(), Optional.empty(), Optional.empty(), world)) {
           ErrorOps.raise(state, ErrorValue.E_MAXREC, world, false);
         }
       }
@@ -474,9 +486,9 @@ public final class MooVm {
         pending == null ? state.programmer() : pending.programmer(),
         pending == null ? state.taskLocal() : pending.taskLocal(), taskId,
         pending == null ? state.budget().remainingTicks() : pending.remainingTicks(),
-        pending == null ? state.budget()::remainingSeconds : pending::remainingSeconds, receiver,
-        pending == null ? state.callerProgrammer() : pending.callerProgrammer(), state::callers,
-        state.threadMode(), state.effects()::stagedBufferedOutputLength, hosts);
+        pending == null ? state.secondsLeft : pending::remainingSeconds, receiver,
+        pending == null ? state.callerProgrammer() : pending.callerProgrammer(), state.callersSource,
+        state.threadMode(), state.stagedOutputLength, hosts);
   }
 
   static void applyBuiltinResult(

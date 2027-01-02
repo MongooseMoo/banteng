@@ -161,7 +161,7 @@ final class VmSnapshotTest {
             VmSnapshot.CollectionKind.LIST,
             new ListValue(List.of(new IntegerValue(31), new IntegerValue(37))),
             Optional.of(new IntegerValue(2)));
-    frame.loops.put(1, loop);
+    frame.startLoop(1, loop);
 
     state.effects().stageOutput("one");
     state.effects().stageConnectionOptionRequest(
@@ -351,37 +351,37 @@ final class VmSnapshotTest {
                 text("bad type"),
                 new IntegerValue(17),
                 new ListValue(List.of(text("trace")))));
-    frame.finallyContinuations.addLast(new VmSnapshot.FallThrough(1));
-    frame.finallyContinuations.addLast(new VmSnapshot.Raise(exception));
-    frame.finallyContinuations.addLast(new VmSnapshot.Uncaught(new IntegerValue(0)));
-    frame.finallyContinuations.addLast(new VmSnapshot.Return(text("returned")));
-    frame.finallyContinuations.addLast(new VmSnapshot.Exit(2, 9));
+    frame.finallyContinuations.add(new VmSnapshot.FallThrough(1));
+    frame.finallyContinuations.add(new VmSnapshot.Raise(exception));
+    frame.finallyContinuations.add(new VmSnapshot.Uncaught(new IntegerValue(0)));
+    frame.finallyContinuations.add(new VmSnapshot.Return(text("returned")));
+    frame.finallyContinuations.add(new VmSnapshot.Exit(2, 9));
     LinkedHashMap<world.mongoose.banteng.value.MooValue, world.mongoose.banteng.value.MooValue> entries = new LinkedHashMap<>();
     entries.put(text("a"), new IntegerValue(1));
     entries.put(text("b"), new IntegerValue(2));
-    frame.loops.put(
+    frame.startLoop(
         1,
         new VmState.CollectionCursor(
             VmSnapshot.CollectionKind.LIST,
             new ListValue(List.of(new IntegerValue(1), new IntegerValue(2))),
             Optional.of(new IntegerValue(3))));
-    frame.loops.put(
+    frame.startLoop(
         2,
         new VmState.CollectionCursor(
             VmSnapshot.CollectionKind.STRING, text("xy"), Optional.of(new IntegerValue(2))));
-    frame.loops.put(
+    frame.startLoop(
         3,
         new VmState.CollectionCursor(
             VmSnapshot.CollectionKind.MAP,
             new MapValue(entries),
             Optional.of(text("b"))));
-    frame.loops.put(
+    frame.startLoop(
         4,
         new VmState.RangeCursor(
             VmSnapshot.RangeKind.INTEGER,
             new IntegerValue(Long.MAX_VALUE),
             new IntegerValue(Long.MAX_VALUE - 1)));
-    frame.loops.put(
+    frame.startLoop(
         5,
         new VmState.RangeCursor(
             VmSnapshot.RangeKind.OBJECT, new ObjectValue(7), new ObjectValue(11)));
@@ -432,8 +432,7 @@ final class VmSnapshotTest {
         "", "", true), new TaskBudget(60_000, 5, 50));
     map.ensureRoot(indexed);
     map.currentFrame()
-        .loops
-        .put(
+        .startLoop(
             0,
             new VmState.CollectionCursor(
                 VmSnapshot.CollectionKind.MAP,
@@ -451,8 +450,7 @@ final class VmSnapshotTest {
         "", "", true), new TaskBudget(60_000, 5, 50));
     exhausted.ensureRoot(indexed);
     exhausted.currentFrame()
-        .loops
-        .put(
+        .startLoop(
             0,
             new VmState.CollectionCursor(
                 VmSnapshot.CollectionKind.LIST,
@@ -480,8 +478,7 @@ final class VmSnapshotTest {
         "", "", true), new TaskBudget(60_000, 5, 50));
     state.ensureRoot(program);
     state.currentFrame()
-        .loops
-        .put(
+        .startLoop(
             0,
             new VmState.RangeCursor(
                 VmSnapshot.RangeKind.OBJECT,
@@ -502,8 +499,7 @@ final class VmSnapshotTest {
         "", "", true), new TaskBudget(60_000, 5, 50));
     exhausted.ensureRoot(program);
     exhausted.currentFrame()
-        .loops
-        .put(
+        .startLoop(
             0,
             new VmState.RangeCursor(
                 VmSnapshot.RangeKind.OBJECT, afterMaximum.next(), afterMaximum.end()));
@@ -540,16 +536,14 @@ final class VmSnapshotTest {
     state.ensureRoot(program);
     state.currentFrame().instructionPointer = 8;
     state.currentFrame()
-        .loops
-        .put(
+        .startLoop(
             0,
             new VmState.CollectionCursor(
                 VmSnapshot.CollectionKind.LIST,
                 values,
                 Optional.of(new IntegerValue(2))));
     state.currentFrame()
-        .loops
-        .put(
+        .startLoop(
             1,
             new VmState.CollectionCursor(
                 VmSnapshot.CollectionKind.LIST,
@@ -562,7 +556,7 @@ final class VmSnapshotTest {
     assertEquals(
         new ListValue(List.of(new IntegerValue(1), new IntegerValue(2))),
         restored.returnValue().orElseThrow());
-    assertEquals(2, restored.currentFrame().loops.size());
+    assertEquals(2, restored.currentFrame().loops().size());
     assertEquals(
         Optional.of(new IntegerValue(2)),
         ((VmSnapshot.CollectionLoop)
@@ -657,16 +651,14 @@ final class VmSnapshotTest {
     state.currentFrame().finallyContinuations.push(new VmSnapshot.Exit(1, 8));
     ListValue values = new ListValue(List.of(new IntegerValue(1)));
     state.currentFrame()
-        .loops
-        .put(
+        .startLoop(
             1,
             new VmState.CollectionCursor(
                 VmSnapshot.CollectionKind.LIST,
                 values,
                 Optional.of(new IntegerValue(2))));
     state.currentFrame()
-        .loops
-        .put(
+        .startLoop(
             2,
             new VmState.CollectionCursor(
                 VmSnapshot.CollectionKind.LIST,
@@ -678,7 +670,7 @@ final class VmSnapshotTest {
 
     assertEquals(new IntegerValue(42), restored.returnValue().orElseThrow());
     assertEquals(List.of(new IntegerValue(1)), restored.currentFrame().operandStack.topDown());
-    assertTrue(restored.currentFrame().loops.isEmpty());
+    assertTrue(restored.currentFrame().loops().isEmpty());
   }
 
   private static BytecodeProgram snapshotProgram(List<Instruction> instructions) {

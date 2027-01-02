@@ -785,30 +785,20 @@ public final class WorldTxn implements AutoCloseable {
         return WorldResult.ok(value);
       }
     }
-    List<WorldProperty> properties = new ArrayList<>(holder.properties());
-    for (int index = 0; index < properties.size(); index++) {
-      WorldProperty property = properties.get(index);
-      if (property.name().equalsIgnoreCase(propertyName)) {
-        properties.set(
-            index,
-            new WorldProperty(
-                property.name(),
-                value,
-                property.owner(),
-                property.perms(),
-                false,
-                property.defined()));
-        replacePropertyHolder(
-            identity,
-            copyPropertyHolder(
-                holder, holder.name(), holder.owner(), holder.verbs(), properties));
-        return WorldResult.ok(value);
-      }
+    WorldProperties slots = (WorldProperties) holder.properties();
+    int slot = slots.slotOf(propertyName);
+    if (slot >= 0) {
+      replacePropertyHolder(
+          identity,
+          copyPropertyHolder(holder, holder.name(), holder.owner(), holder.verbs(),
+              slots.withValue(slot, value)));
+      return WorldResult.ok(value);
     }
     WorldProperty inherited = propertyFor(identity, propertyName).orElse(null);
     if (inherited == null) {
       return WorldResult.failed(ErrorValue.E_PROPNF);
     }
+    List<WorldProperty> properties = new ArrayList<>(slots);
     properties.add(
         new WorldProperty(
             inherited.name(),
@@ -1227,15 +1217,13 @@ public final class WorldTxn implements AutoCloseable {
       return Optional.empty();
     }
     String classPropertyName = ":" + propertyName;
-    for (WorldProperty property : body.properties()) {
-      if (property.name().equalsIgnoreCase(classPropertyName)) {
-        if (!property.clear()) {
-          return Optional.of(property.value());
-        }
-        return readObjectProperty(identity.classObject().value(), classPropertyName);
-      }
+    WorldProperty property = body.slots().findByName(classPropertyName);
+    if (property == null) {
+      return Optional.empty();
     }
-    return Optional.empty();
+    return property.clear()
+        ? readObjectProperty(identity.classObject().value(), classPropertyName)
+        : Optional.of(property.value());
   }
 
   /** Returns the class property definition that governs one WAIF property. */
@@ -1255,22 +1243,10 @@ public final class WorldTxn implements AutoCloseable {
       return WorldResult.failed(ErrorValue.E_PROPNF);
     }
     String classPropertyName = ":" + propertyName;
-    List<WorldProperty> properties = new ArrayList<>(body.properties());
-    for (int index = 0; index < properties.size(); index++) {
-      WorldProperty property = properties.get(index);
-      if (property.name().equalsIgnoreCase(classPropertyName)) {
-        properties.set(
-            index,
-            new WorldProperty(
-                property.name(),
-                value,
-                property.owner(),
-                property.perms(),
-                false,
-                property.defined()));
-        replaceWaif(identity, body.withProperties(properties));
-        return WorldResult.ok(value);
-      }
+    int slot = body.slots().slotOf(classPropertyName);
+    if (slot >= 0) {
+      replaceWaif(identity, body.withProperties(body.slots().withValue(slot, value)));
+      return WorldResult.ok(value);
     }
     return WorldResult.failed(ErrorValue.E_PROPNF);
   }

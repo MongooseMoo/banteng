@@ -16,25 +16,55 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
   private final List<WorldProperty> properties;
   private final List<WorldProperty> collectibleProperties;
   private final int definitionCount;
-  private volatile @Nullable Map<String, WorldProperty> propertiesByName;
+  // The first slot of each folded name; bodies that differ only in values share it.
+  private volatile @Nullable Map<String, Integer> slotsByName;
   private volatile @Nullable ListValue definedNames;
   // The distinct slot owners, computed when a recycle first asks.
   private volatile long @Nullable [] owners;
 
   private WorldProperties(List<WorldProperty> properties) {
     this.properties = List.copyOf(properties);
-    ArrayList<WorldProperty> roots = null;
     int definitions = 0;
     for (int index = 0; index < this.properties.size(); index++) {
       WorldProperty property = this.properties.get(index);
       if (property.defined() && definitions == index) definitions++;
+    }
+    definitionCount = definitions;
+    collectibleProperties = collectible(this.properties);
+  }
+
+  private static List<WorldProperty> collectible(List<WorldProperty> properties) {
+    ArrayList<WorldProperty> roots = null;
+    for (int index = 0; index < properties.size(); index++) {
+      WorldProperty property = properties.get(index);
       if (property.value().containsCollectibleReferences()) {
         if (roots == null) roots = new ArrayList<>();
         roots.add(property);
       }
     }
-    definitionCount = definitions;
-    collectibleProperties = roots == null ? List.of() : List.copyOf(roots);
+    return roots == null ? List.of() : List.copyOf(roots);
+  }
+
+  /** {@code before} with one slot changed to another of the same name and definition. */
+  private WorldProperties(WorldProperties before, int slot, WorldProperty changed) {
+    WorldProperty[] slots = before.properties.toArray(WorldProperty[]::new);
+    WorldProperty old = slots[slot];
+    slots[slot] = changed;
+    properties = List.of(slots);
+    definitionCount = before.definitionCount;
+    slotsByName = before.slotsByName;
+    definedNames = before.definedNames;
+    if (old.owner() == changed.owner()) owners = before.owners;
+    collectibleProperties =
+        old.value().containsCollectibleReferences() || changed.value().containsCollectibleReferences()
+            ? collectible(properties) : before.collectibleProperties;
+  }
+
+  /** These slots with another value in one of them, which is no longer clear. */
+  WorldProperties withValue(int slot, MooValue value) {
+    WorldProperty old = properties.get(slot);
+    return new WorldProperties(this, slot, new WorldProperty(
+        old.name(), value, old.owner(), old.perms(), false, old.defined()));
   }
 
   static WorldProperties copyOf(List<WorldProperty> properties) {
@@ -85,8 +115,23 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
 
   /** The first slot of a name: the one the name means when several ancestors define it. */
   @Nullable WorldProperty findByName(String name) {
-    return properties.isEmpty() ? null : byName().get(folded(name));
+    int slot = slotOf(name);
+    return slot < 0 ? null : properties.get(slot);
   }
+
+  /** The position of the first slot of a name, or -1. */
+  int slotOf(String name) {
+    if (slotsByName == null && properties.size() < MIN_INDEXED) {
+      for (int slot = 0; slot < properties.size(); slot++) {
+        if (properties.get(slot).name().equalsIgnoreCase(name)) return slot;
+      }
+      return -1;
+    }
+    Integer slot = byName().get(folded(name));
+    return slot == null ? -1 : slot;
+  }
+
+  private static final int MIN_INDEXED = 6;
 
   /** Whether two slots have one name, which bars the holder from being a new parent. */
   boolean repeatsName() {
@@ -105,12 +150,14 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
     return false;
   }
 
-  private Map<String, WorldProperty> byName() {
-    Map<String, WorldProperty> index = propertiesByName;
+  private Map<String, Integer> byName() {
+    Map<String, Integer> index = slotsByName;
     if (index == null) {
       index = new HashMap<>();
-      for (WorldProperty property : properties) index.putIfAbsent(folded(property.name()), property);
-      propertiesByName = index;
+      for (int slot = 0; slot < properties.size(); slot++) {
+        index.putIfAbsent(folded(properties.get(slot).name()), slot);
+      }
+      slotsByName = index;
     }
     return index;
   }

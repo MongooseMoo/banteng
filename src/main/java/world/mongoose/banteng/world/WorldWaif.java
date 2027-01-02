@@ -37,7 +37,7 @@ public record WorldWaif(List<WorldProperty> properties, boolean finalized) {
   }
 
   /** The slots as the constructor stored them. */
-  private WorldProperties slots() {
+  WorldProperties slots() {
     if (properties instanceof WorldProperties slots) {
       return slots;
     }

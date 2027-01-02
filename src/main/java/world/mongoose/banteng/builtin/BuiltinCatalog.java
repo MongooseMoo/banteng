@@ -3,6 +3,7 @@ import world.mongoose.banteng.builtin.family.SqliteBuiltins;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -154,7 +155,7 @@ public final class BuiltinCatalog {
         throw new IllegalStateException("duplicate builtin manifest entry: " + spec.name());
       }
     }
-    return Map.copyOf(indexed);
+    return Collections.unmodifiableMap(indexed);
   }
 
   /** Returns the immutable production manifest in registration order. */
@@ -191,20 +192,23 @@ public final class BuiltinCatalog {
           StringValue.of("Incorrect number of arguments (expected " + expected + "; got " + arguments.size() + ")"),
           new IntegerValue(0));
     }
-    boolean promotedFloatMath = call.hosts().valueSemantics().promoteNumbers()
-        && switch (spec.name()) {
-          case "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "cos", "cosh", "exp", "floor", "log", "log10", "sin", "sinh", "sqrt", "tan", "tanh" -> true;
-          default -> false;
-        }
-        && arguments.stream().allMatch(argument -> ArgType.NUMBER.accepts(argument));
-    if (!promotedFloatMath
-        && !accepts(spec, arguments)) {
+    if (!accepts(spec, arguments) && !isPromotedFloatMath(spec, call)) {
       return BuiltinResult.error(ErrorValue.E_TYPE);
     }
     if (!spec.permission().allows(world, programmer)) {
       return BuiltinResult.error(ErrorValue.E_PERM);
     }
     return spec.implementation().invoke(call);
+  }
+
+  /** Float functions take integers too when numbers are promoted. */
+  private static boolean isPromotedFloatMath(BuiltinSpec spec, BuiltinCall call) {
+    return call.hosts().valueSemantics().promoteNumbers()
+        && switch (spec.name()) {
+          case "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "cos", "cosh", "exp", "floor", "log", "log10", "sin", "sinh", "sqrt", "tan", "tanh" -> true;
+          default -> false;
+        }
+        && call.arguments().stream().allMatch(argument -> ArgType.NUMBER.accepts(argument));
   }
 
   private static boolean acceptsArity(BuiltinSpec spec, int arguments) {
