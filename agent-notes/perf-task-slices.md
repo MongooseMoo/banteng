@@ -90,6 +90,10 @@ Basic operations, in nanoseconds per pass:
 - An ahead-of-time cache (`-XX:AOTCacheOutput`, trained on one Mongoose run) took 2.4 s off the load
   and 3.9 s off the greeting in one run.
 
+- `ordinaryZeroDelayWakeRunsWhileAnAnonymousFinalizerReads` failed once in CI. Players take turns, so
+  its reader could finish before the observer woke: 2759 of 4000 repeats failed on two processors on
+  the first part too. It now waits for the observer, and 4000 of 4000 repeats pass.
+
 ## Second part, on `perf/property-writes`
 
 - A stack frame keeps what `callers()` shows for it, an object indexes its verbs' names when it has
