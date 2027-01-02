@@ -51,14 +51,15 @@ final class PropertyOps {
     MooValue receiver = frame.operandStack.pop();
     // Each kind has a method of its own: HotSpot inlines no hot method over 325 bytes.
     if (name instanceof StringValue propertyName && receiver instanceof ObjectValue object) {
-      getObjectProperty(frame, state, world, object, propertyName.text());
+      getObjectProperty(frame, state, world, builtins, object, propertyName.text());
     } else {
-      getOtherProperty(frame, state, world, name, receiver);
+      getOtherProperty(frame, state, world, builtins, name, receiver);
     }
   }
 
   private static void getOtherProperty(
-      Frame frame, VmState state, WorldTxn world, MooValue name, MooValue receiver) {
+      Frame frame, VmState state, WorldTxn world, BuiltinCatalog builtins, MooValue name,
+      MooValue receiver) {
     if (!(name instanceof StringValue propertyName)) {
       propertyTypeMismatch(state, name, receiver, world);
       return;
@@ -131,7 +132,8 @@ final class PropertyOps {
   }
 
   private static void getObjectProperty(
-      Frame frame, VmState state, WorldTxn world, ObjectValue object, String nameText) {
+      Frame frame, VmState state, WorldTxn world, BuiltinCatalog builtins, ObjectValue object,
+      String nameText) {
     if (world.object(object.value()).isEmpty()) {
       // Toast execute.cc OP_GET_PROP: an invalid object gives E_INVIND before any lookup.
       ErrorOps.raise(state, ErrorValue.E_INVIND, world);

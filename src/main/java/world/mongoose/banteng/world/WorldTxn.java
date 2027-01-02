@@ -726,22 +726,16 @@ public final class WorldTxn implements AutoCloseable {
     }
     // An anonymous object is nowhere and holds nothing (Toast db_objects.cc db_init_object).
     @Nullable WorldObject object = holder instanceof WorldObject permanent ? permanent : null;
-    switch (normalized) {
-      case "location" -> {
-        return Optional.of(new ObjectValue(object == null ? -1 : object.location()));
-      }
-      case "last_move" -> {
-        return Optional.of(object == null ? new IntegerValue(0) : object.lastMove());
-      }
+    return switch (normalized) {
+      case "location" -> Optional.of(new ObjectValue(object == null ? -1 : object.location()));
+      case "last_move" -> Optional.of(object == null ? new IntegerValue(0) : object.lastMove());
       case "contents" -> {
         List<Long> contents = object == null ? List.of() : object.contents();
-        return Optional.of(new ListValue(contents.stream()
+        yield Optional.of(new ListValue(contents.stream()
             .map(contentId -> (MooValue) new ObjectValue(contentId)).toList()));
       }
-      default -> {
-        return Optional.empty();
-      }
-    }
+      default -> Optional.empty();
+    };
   }
 
   /** Writes an existing built-in or ordinary object property. */
