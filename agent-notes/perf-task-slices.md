@@ -5,7 +5,7 @@ Plan: "once it is merged, then work strictly on performance -- this is unuseably
 - [x] Stop the garbage scan and checkpoints from holding up tasks: `unit.sh banteng-perf`. Done when neither runs long on the scheduler thread in a Mongoose recording and every unit test passes. | Evidence: all garbage scans together took 0.5 s in the recording, checkpoints were written on the moo-checkpoint thread, and the whole unit test task succeeded.
 - [x] Make verb calls, builtin calls and list and map writes cheaper: `opbench.py`. Done when a verb call is near ToastStunt and a map write no longer copies the map. | Evidence: a verb call takes 0.4 microseconds against ToastStunt's 0.3, and a write to a map of 1000 takes 0.7 against 8.8.
 - [x] Check that first part whole: `try.sh banteng-perf 12`. Done when nothing fails. | Evidence: 16392 conformance tests passed, 0 failed, 21 skipped, the same skips as on master; `gradlew check` succeeded.
-- [ ] Merge that first part: `gh pr create`. Done when CI is green and it has merged.
+- [x] Merge that first part: `gh pr create`. Done when CI is green and it has merged. | Evidence: PR #145 is merged, with all six checks green.
 - [ ] Speed up the interpreter's basic operations: `opbench.py`. Done when each is near ToastStunt or Barn.
 - [ ] Run every unit test and the whole conformance suite: `try.sh banteng-perf 12`. Done when nothing fails.
 - [ ] Open the PR with before and after numbers: `gh pr create`. Done when CI is green and it has merged.
