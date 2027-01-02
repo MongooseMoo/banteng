@@ -655,6 +655,7 @@ public final class PublicationScheduler implements AutoCloseable {
       ATTEMPT.remove();
     }
     if (segment != null) {
+      segment.ticks = context == null ? 0 : context.ticks;
       segment.commit();
     }
     return new Attempt(
@@ -747,6 +748,7 @@ public final class PublicationScheduler implements AutoCloseable {
       wakeResult = Optional.empty();
 
       while (true) {
+        long ticksBefore = state.remainingTicks();
         runtime.get()
             .vm()
             .execute(
@@ -757,6 +759,7 @@ public final class PublicationScheduler implements AutoCloseable {
                 invocationHosts,
                 start.taskId());
         long sliceFinished = runtime.get().nanoTime();
+        context.ticks += ticksBefore - state.remainingTicks();
         runtime.get().publishVmState(context,
               state,
               taskPlayer,

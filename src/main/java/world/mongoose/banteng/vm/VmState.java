@@ -168,6 +168,10 @@ public final class VmState {
     }
   }
 
+  public long remainingTicks() {
+    return budget.remainingTicks();
+  }
+
   Frame currentFrame() {
     Frame frame = frames.peekFirst();
     if (frame == null) {

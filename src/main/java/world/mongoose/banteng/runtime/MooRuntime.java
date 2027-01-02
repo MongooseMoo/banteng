@@ -2300,6 +2300,9 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     /** What the last finalization scan found unreachable, until the queued values are finalized. */
     Optional<FinalizationCollector.Unreachable> unreachable = Optional.empty();
 
+    /** The ticks used so far. */
+    long ticks;
+
     /** A scan found something no task holds, which only a task's own turn can say for certain. */
     boolean foundUnreachable;
 

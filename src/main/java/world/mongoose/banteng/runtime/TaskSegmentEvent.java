@@ -25,6 +25,10 @@ public final class TaskSegmentEvent extends Event {
   @Description("Outermost and innermost frame verbs of a resumed VM segment; empty for other entries")
   public String verbs = "";
 
+  @Label("Ticks")
+  @Description("Ticks the segment used: the amount of work it did, whatever the time it took")
+  public long ticks;
+
   @Name("queueDelay")
   @Label("Queue Delay")
   @Timespan
