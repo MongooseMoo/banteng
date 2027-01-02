@@ -7239,7 +7239,7 @@ final class BuiltinCatalogTest {
         int port,
         boolean ipv6,
         boolean printMessages,
-        String interfaceAddress) {
+        Optional<String> interfaceAddress) {
       this.handler = handler;
       this.port = port;
       this.printMessages = printMessages;

@@ -1888,7 +1888,7 @@ final class PublicationSchedulerTest {
         int port,
         boolean ipv6,
         boolean printMessages,
-        String interfaceAddress) {
+        Optional<String> interfaceAddress) {
       return 77;
     }
 
