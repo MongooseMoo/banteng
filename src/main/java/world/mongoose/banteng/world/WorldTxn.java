@@ -362,6 +362,24 @@ public final class WorldTxn implements AutoCloseable {
     return List.copyOf(result);
   }
 
+  /** Whether an object is another one or descends from it; an invalid object does neither. */
+  public boolean isOrDescendsFrom(long objectId, long ancestorId) {
+    long current = objectId;
+    while (true) {
+      WorldObject object = object(current).orElse(null);
+      if (object == null) {
+        return false;
+      }
+      if (current == ancestorId) {
+        return true;
+      }
+      if (object.parents().size() != 1) {
+        return !object.parents().isEmpty() && ancestry(current).contains(ancestorId);
+      }
+      current = object.parents().getFirst();
+    }
+  }
+
   private void collectAncestry(long objectId, Set<Long> visited, List<Long> result) {
     if (!visited.add(objectId)) {
       return;

@@ -2,9 +2,8 @@ package world.mongoose.banteng.world;
 
 import java.util.AbstractList;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 import java.util.RandomAccess;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.value.MooValue;
@@ -18,8 +17,8 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
   private final int definitionCount;
   /** One for all the bodies that came from each other by changing values, except WAIF defaults. */
   private final Object layout;
-  // The first slot of each folded name; bodies that differ only in values share it.
-  private volatile @Nullable Map<String, Integer> slotsByName;
+  // Bodies that differ only in values share it.
+  private volatile @Nullable PropertyIndex slotsByName;
   private volatile @Nullable ListValue definedNames;
   // The distinct slot owners, computed when a recycle first asks.
   private volatile long @Nullable [] owners;
@@ -137,21 +136,20 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
       }
       return -1;
     }
-    Integer slot = byName().get(folded(name));
-    return slot == null ? -1 : slot;
+    return byName().slotOf(name);
   }
 
   private static final int MIN_INDEXED = 6;
 
   /** Whether two slots have one name, which bars the holder from being a new parent. */
   boolean repeatsName() {
-    return !properties.isEmpty() && byName().size() != properties.size();
+    return !properties.isEmpty() && byName().count() != properties.size();
   }
 
   boolean hasOwner(long owner) {
     long[] distinct = owners;
     if (distinct == null) {
-      distinct = properties.stream().mapToLong(WorldProperty::owner).distinct().toArray();
+      distinct = distinctOwners();
       owners = distinct;
     }
     for (long candidate : distinct) {
@@ -160,13 +158,24 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
     return false;
   }
 
-  private Map<String, Integer> byName() {
-    Map<String, Integer> index = slotsByName;
+  private long[] distinctOwners() {
+    long[] distinct = new long[2];
+    int count = 0;
+    for (int slot = 0; slot < properties.size(); slot++) {
+      long owner = properties.get(slot).owner();
+      int at = count - 1;
+      while (at >= 0 && distinct[at] != owner) at--;
+      if (at >= 0) continue;
+      if (count == distinct.length) distinct = Arrays.copyOf(distinct, 2 * count);
+      distinct[count++] = owner;
+    }
+    return Arrays.copyOf(distinct, count);
+  }
+
+  private PropertyIndex byName() {
+    PropertyIndex index = slotsByName;
     if (index == null) {
-      index = new HashMap<>();
-      for (int slot = 0; slot < properties.size(); slot++) {
-        index.putIfAbsent(folded(properties.get(slot).name()), slot);
-      }
+      index = new PropertyIndex(properties);
       slotsByName = index;
     }
     return index;

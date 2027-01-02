@@ -295,7 +295,10 @@ final class ErrorOps {
   }
 
   private static boolean catchesHere(Frame frame, MooValue error) {
-    return frame.handlers.stream().anyMatch(handler -> catchesHere(handler, error));
+    for (ActiveHandler handler : frame.handlers) {
+      if (catchesHere(handler, error)) return true;
+    }
+    return false;
   }
 
   private static boolean catchesHere(ActiveHandler handler, MooValue error) {

@@ -33,6 +33,6 @@ final class WorldResultTest {
             .sorted()
             .toList();
 
-    assertEquals(List.of("isWizard", "valueRefersToWaif"), publicBooleanMethods);
+    assertEquals(List.of("isOrDescendsFrom", "isWizard", "valueRefersToWaif"), publicBooleanMethods);
   }
 }

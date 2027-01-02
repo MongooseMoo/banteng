@@ -365,8 +365,10 @@ public final class ObjectBuiltins {
         for (WorldObject candidate : objects) {
             boolean parentMatches = true;
             if (checkParent) {
-                List<Long> ancestry = world.ancestry(candidate.id());
-                boolean isa = parents.stream().anyMatch(ancestry::contains);
+                boolean isa = false;
+                for (long parent : parents) {
+                    isa = isa || world.isOrDescendsFrom(candidate.id(), parent);
+                }
                 parentMatches = inverseMatch ? !isa : isa;
             }
             boolean playerMatches =
@@ -444,7 +446,7 @@ public final class ObjectBuiltins {
     private static boolean isA(MooValue subject, MooValue candidate, WorldTxn world) {
         if (subject instanceof ObjectValue object) {
             return candidate instanceof ObjectValue parent
-                    && world.ancestry(object.value()).contains(parent.value());
+                    && world.isOrDescendsFrom(object.value(), parent.value());
         }
         AnonymousObjectValue anonymous = (AnonymousObjectValue) subject;
         WorldAnonymousObject target = world.anonymousObject(anonymous).orElse(null);
