@@ -91,7 +91,7 @@ public final class FileIoBuiltins {
   private static final int READ_CHUNK = 4096;
   private static final IntegerValue ZERO = new IntegerValue(0);
 
-  private final Map<Long, Handle> handles = new LinkedHashMap<>();
+  private final UnorderedMap<Handle> handles = new UnorderedMap<>();
   private final ConfinedFileRoot root;
   private final StdioFile.Errno errno = new StdioFile.Errno();
   private long nextHandle = 1;
@@ -446,8 +446,7 @@ public final class FileIoBuiltins {
   private synchronized BuiltinResult handles() {
     return BuiltinResult.value(
         new ListValue(
-            handles.keySet().stream()
-                .sorted()
+            handles.keys().stream()
                 .map(IntegerValue::new)
                 .map(MooValue.class::cast)
                 .toList()));
@@ -718,18 +717,12 @@ public final class FileIoBuiltins {
 
   /** server_int_option("file_io_max_files", FILE_IO_MAX_FILES) (fileio.cc:135; server.cc:1421). */
   private static int maxFiles(WorldTxn world) {
-    MooValue options = world.readObjectProperty(0, "server_options").orElse(null);
-    if (options instanceof ObjectValue object
-        && world.readObjectProperty(object.value(), "file_io_max_files").orElse(null)
-            instanceof IntegerValue configured) {
-      return (int) configured.value();
-    }
-    return DEFAULT_MAX_FILES;
+    return (int) HostBuiltins.serverIntegerOption(world, "file_io_max_files", DEFAULT_MAX_FILES);
   }
 
   /** file_allocate_next_handle (fileio.cc:125). */
   private long allocateHandle() {
-    while (handles.containsKey(nextHandle)) {
+    while (handles.get(nextHandle) != null) {
       nextHandle++;
     }
     return nextHandle;
@@ -738,7 +731,7 @@ public final class FileIoBuiltins {
   /** file_handle_destroy (fileio.cc:117). */
   private void destroy(long id) {
     handles.remove(id);
-    if (handles.isEmpty()) {
+    if (handles.size() == 0) {
       nextHandle = 1;
     }
   }

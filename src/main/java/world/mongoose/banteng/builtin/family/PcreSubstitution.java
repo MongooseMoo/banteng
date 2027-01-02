@@ -11,6 +11,12 @@ record PcreSubstitution(
     String pattern, String template, int flags, boolean global, boolean trivial) {
   /** pcrs.h PCRS_MAX_SUBMATCHES, less the slot after the last reference. */
   private static final int MAX_REFERENCES = 32;
+  /**
+   * The references pcrs.c keeps for $` and $' (PCRS_MAX_SUBMATCHES and the one after it), which
+   * also take the place of groups 33 and 34.
+   */
+  static final int BEFORE_MATCH = 33;
+  static final int AFTER_MATCH = 34;
   private static final Pattern QUANTIFIER = Pattern.compile("[*+?]|\\{[0-9]+(?:,[0-9]*)?\\}");
 
   /**
@@ -161,7 +167,8 @@ record PcreSubstitution(
   }
 
   /**
-   * pcrs_compile_replacement: literal strings and PCRE group numbers (Integer), or null when a
+   * pcrs_compile_replacement: literal strings and references (Integer), which are PCRE
+   * group numbers or {@link #BEFORE_MATCH} and {@link #AFTER_MATCH}, or null when a
    * reference is out of range.
    */
   @Nullable List<Object> replacement(int groupCount) {
@@ -196,6 +203,7 @@ record PcreSubstitution(
         parts.add(text.toString());
         text.setLength(0);
         index += 2;
+        int reference;
         if (next >= '0' && next <= '9') {
           int group = next - '0';
           while (index < template.length()
@@ -205,13 +213,19 @@ record PcreSubstitution(
           if (group > groupCount) {
             return null;
           }
-          parts.add(group);
-        } else if (next == '+') {
-          parts.add(groupCount);
-        } else if (next == '&') {
-          parts.add(0);
+          reference = group;
+        } else {
+          reference = switch (next) {
+            case '+' -> groupCount;
+            case '`' -> BEFORE_MATCH;
+            case '\'' -> AFTER_MATCH;
+            default -> 0;
+          };
         }
-        // pcrs_execute never copies $` and $': their indexes are past every submatch count.
+        if (reference > AFTER_MATCH) {
+          return null;
+        }
+        parts.add(reference);
         continue;
       }
       text.append(current);

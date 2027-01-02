@@ -156,7 +156,7 @@ public final class PropertyBuiltins {
         }
         long owner;
         int flags;
-        List<WorldProperty> properties;
+        ListValue names;
         if (arguments.getFirst() instanceof ObjectValue object) {
             WorldObject target = world.object(object.value()).orElse(null);
             if (target == null) {
@@ -164,7 +164,7 @@ public final class PropertyBuiltins {
             }
             owner = target.owner();
             flags = target.flags();
-            properties = target.properties();
+            names = target.definedPropertyNames();
         } else if (arguments.getFirst() instanceof AnonymousObjectValue anonymous) {
             WorldAnonymousObject target = world.anonymousObject(anonymous).orElse(null);
             if (target == null) {
@@ -172,7 +172,7 @@ public final class PropertyBuiltins {
             }
             owner = target.owner();
             flags = target.flags();
-            properties = target.properties();
+            names = target.definedPropertyNames();
         } else {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
@@ -180,14 +180,7 @@ public final class PropertyBuiltins {
         if (owner != programmer && !wizard && !ObjectFlags.isReadable(flags)) {
             return BuiltinResult.error(ErrorValue.E_PERM);
         }
-        List<MooValue> names =
-                properties.stream()
-                        .filter(WorldProperty::defined)
-                        .map(WorldProperty::name)
-                        .map(StringValue::of)
-                        .map(MooValue.class::cast)
-                        .toList();
-        return BuiltinResult.value(new ListValue(names));
+        return BuiltinResult.value(names);
     }
 
     private static BuiltinResult isClearProperty(

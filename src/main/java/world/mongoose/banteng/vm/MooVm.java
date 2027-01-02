@@ -42,7 +42,7 @@ import world.mongoose.banteng.world.WorldVerb;
 public final class MooVm {
   /** Existing differences in verb locals and activation continuation. */
   public enum VerbCallKind {
-    NORMAL, PASS, PROTECTED, HOOK_ACCEPT, HOOK_EXIT, HOOK_ENTER,
+    NORMAL, PROTECTED, HOOK_ACCEPT, HOOK_EXIT, HOOK_ENTER,
     HOOK_RECYCLE, HOOK_ANONYMOUS_RECYCLE, HOOK_INITIALIZE, ROOT
   }
 
@@ -65,6 +65,16 @@ public final class MooVm {
       VmState state, MooValue receiver, ResolvedVerb resolution, ListValue arguments,
       String name, VerbCallKind kind, Optional<MooValue> lifecycleTarget,
       Optional<BuiltinResult.Move> move, Optional<RootVerbCall> root, WorldTxn world) {
+    return callVerb(state, receiver, resolution, arguments, name, null, kind, lifecycleTarget,
+        move, root, world);
+  }
+
+  /** {@code verbValue} is what the verb's {@code verb} variable holds, if the caller has it. */
+  private static boolean callVerb(
+      VmState state, MooValue receiver, ResolvedVerb resolution, ListValue arguments,
+      String name, @Nullable StringValue verbValue, VerbCallKind kind,
+      Optional<MooValue> lifecycleTarget, Optional<BuiltinResult.Move> move,
+      Optional<RootVerbCall> root, WorldTxn world) {
     Frame caller = kind == VerbCallKind.ROOT ? null : state.currentFrame();
     VmState.ReturnMode mode = switch (kind) {
       case ROOT -> VmState.ReturnMode.ROOT;
@@ -79,9 +89,8 @@ public final class MooVm {
         ? rootLocals(root.orElseThrow(), receiver, name, arguments) : Map.of();
     MooValue[] slots = caller == null
         ? Frame.namedSlots(program, named)
-        : verbSlots(program, caller, receiver, kind == VerbCallKind.PASS
-            ? caller.locals[VERB_SLOT]
-            : StringValue.of(name.startsWith(":") ? name.substring(1) : name), arguments, world);
+        : verbSlots(program, caller, receiver, verbValue != null
+            ? verbValue : StringValue.of(verbVariable(name)), arguments, world);
     long player = slots[PLAYER_SLOT] instanceof ObjectValue object ? object.value() : -1;
     return state.pushFrame(program, named, slots, new VmState.FrameOrigin(
         mode, verb.owner(), receiver, resolution.location(), name, verb.names(),
@@ -93,6 +102,11 @@ public final class MooVm {
         move.isPresent() ? OptionalLong.of(move.orElseThrow().position()) : OptionalLong.empty(),
         kind == VerbCallKind.HOOK_ANONYMOUS_RECYCLE
             ? Optional.of((AnonymousObjectValue) receiver) : Optional.empty(), verb.perms().debug(), player));
+  }
+
+  /** A verb's {@code verb} variable lacks the name's leading colon (Toast execute.cc call_verb2). */
+  private static String verbVariable(String name) {
+    return name.startsWith(":") ? name.substring(1) : name;
   }
 
   // Toast's SLOT_ numbers (program.h), which open every program's variable table.
@@ -179,6 +193,7 @@ public final class MooVm {
     state.ensureRoot(program);
     while (state.outcome() == VmState.Outcome.RUNNING) {
       Frame frame = state.currentFrame();
+      FastOps.run(frame, state.budget(), valueSemantics);
       if (frame.instructionPointer >= frame.program.instructions().size()) {
         LoopOps.routeReturn(state, new IntegerValue(0), world);
         continue;
@@ -241,13 +256,13 @@ public final class MooVm {
         frame.instructionPointer++;
       }
       case DUP -> {
-        frame.operandStack.push(frame.operandStack.getFirst());
+        frame.operandStack.push(frame.operandStack.top());
         frame.instructionPointer++;
       }
       case DUP_PAIR -> {
-        MooValue first = frame.operandStack.removeFirst();
-        MooValue second = frame.operandStack.getFirst();
-        frame.operandStack.addFirst(first);
+        MooValue first = frame.operandStack.pop();
+        MooValue second = frame.operandStack.top();
+        frame.operandStack.push(first);
         frame.operandStack.push(second);
         frame.operandStack.push(first);
         frame.instructionPointer++;
@@ -256,11 +271,11 @@ public final class MooVm {
         frame.operandStack.pop();
         frame.instructionPointer++;
       }
-      case GET_PROPERTY -> PropertyOps.getProperty(frame, state, world);
-      case SET_PROPERTY -> PropertyOps.setProperty(frame, state, world);
+      case GET_PROPERTY -> PropertyOps.getProperty(frame, state, world, builtins);
+      case SET_PROPERTY -> PropertyOps.setProperty(frame, state, world, builtins);
       case ENTER_INDEX -> {
         frame.indexCollections.push(new VmState.IndexContext(
-            frame.operandStack.getFirst(), Optional.empty(), frame.operandStack.size()));
+            frame.operandStack.top(), Optional.empty(), frame.operandStack.size()));
         frame.instructionPointer++;
       }
       case INDEX -> IndexOps.index(frame, state, world, Math.toIntExact(instruction.operand().orElse(0)));
@@ -271,7 +286,7 @@ public final class MooVm {
           instruction.opcode() == BytecodeProgram.Opcode.SET_PARENT_INDEX);
       case SET_RANGE -> IndexOps.setRange(frame, state, world);
       case PUT_TEMP -> {
-        frame.temporary = Optional.of(frame.operandStack.getFirst());
+        frame.temporary = Optional.of(frame.operandStack.top());
         frame.instructionPointer++;
       }
       case PUSH_TEMP -> {
@@ -318,7 +333,12 @@ public final class MooVm {
         } else if (receiverValue instanceof WaifValue waif) {
           // Toast execute.cc OP_CALL_VERB: a waif call always prepends one WAIF_VERB_PREFIX.
           lookupName = ":" + verbName;
-          resolution = world.resolveVerb(waif.classObject().value(), lookupName, true).orElse(null);
+          long waifClass = waif.classObject().value();
+          resolution = world.resolveVerb(waifClass, lookupName, true).orElse(null);
+          if (resolution == null && world.object(waifClass).isEmpty()) {
+            ErrorOps.raise(state, ErrorValue.E_INVIND, world);
+            return;
+          }
         } else {
           Optional<String> prototypeProperty = primitivePrototypeProperty(receiverValue);
           MooValue prototypeValue =
@@ -331,14 +351,19 @@ public final class MooVm {
           }
           lookupName = verbName;
           resolution = world.resolveVerb(prototype.value(), lookupName, true).orElse(null);
+          if (resolution == null && world.object(prototype.value()).isEmpty()) {
+            ErrorOps.raise(state, ErrorValue.E_TYPE, world);
+            return;
+          }
         }
         if (resolution == null) {
           ErrorOps.notFound(state, ErrorValue.E_VERBNF, receiverValue, lookupName, world, true);
           return;
         }
         frame.instructionPointer++;
+        boolean named = receiverValue instanceof WaifValue || !verbName.startsWith(":");
         if (!callVerb(state, receiverValue, resolution, arguments, lookupName,
-            VerbCallKind.NORMAL, Optional.empty(), Optional.empty(), Optional.empty(), world)) {
+            named ? name : null, VerbCallKind.NORMAL, Optional.empty(), Optional.empty(), Optional.empty(), world)) {
           ErrorOps.raise(state, ErrorValue.E_MAXREC, world, false);
         }
       }
@@ -380,7 +405,7 @@ public final class MooVm {
       case ITERATE -> LoopOps.iterate(instruction, frame, state, world);
       case ITERATE_RANGE -> LoopOps.iterateRange(instruction, frame, state, world);
       case LEAVE_LOOP -> {
-        frame.loops.remove(Math.toIntExact(instruction.operand().orElseThrow()));
+        frame.endLoop(Math.toIntExact(instruction.operand().orElseThrow()));
         frame.instructionPointer++;
       }
       case SCATTER -> LoopOps.scatter(instruction, frame, state, world);
@@ -473,9 +498,9 @@ public final class MooVm {
         pending == null ? state.programmer() : pending.programmer(),
         pending == null ? state.taskLocal() : pending.taskLocal(), taskId,
         pending == null ? state.budget().remainingTicks() : pending.remainingTicks(),
-        pending == null ? state.budget()::remainingSeconds : pending::remainingSeconds, receiver,
-        pending == null ? state.callerProgrammer() : pending.callerProgrammer(), state::callers,
-        state.threadMode(), state.effects()::stagedBufferedOutputLength, hosts);
+        pending == null ? state.secondsLeft : pending::remainingSeconds, receiver,
+        pending == null ? state.callerProgrammer() : pending.callerProgrammer(), state.callersSource,
+        state.threadMode(), state.stagedOutputLength, hosts);
   }
 
   static void applyBuiltinResult(
@@ -497,12 +522,16 @@ public final class MooVm {
       case BuiltinResult.Initialize initialize ->
           applyInitialize(initialize, frame, state, world);
       case BuiltinResult.Checkpoint _ -> {
-        state.effects().stageCheckpointRequest(new CheckpointRequest(false));
+        state.effects().stageCheckpointRequest(new CheckpointRequest());
         frame.operandStack.push(new IntegerValue(0));
       }
-      case BuiltinResult.Shutdown _ -> {
-        state.effects().stageCheckpointRequest(new CheckpointRequest(true));
+      case BuiltinResult.Shutdown shutdown -> {
+        state.effects().stageCheckpointRequest(CheckpointRequest.shutdown(shutdown.message()));
         frame.operandStack.push(new IntegerValue(0));
+      }
+      case BuiltinResult.Logged logged -> {
+        state.effects().stageLogLine(logged.line());
+        frame.operandStack.push(logged.value());
       }
       case BuiltinResult.Panic panic -> {
         state.effects().stageCheckpointRequest(CheckpointRequest.panic(panic.message()));
@@ -564,19 +593,9 @@ public final class MooVm {
 
   private static void applyPass(
       BuiltinResult.Pass call, Frame frame, VmState state, WorldTxn world) {
-    ListValue arguments = call.arguments();
-    MooValue thisValue = frame.locals[THIS_SLOT];
-    MooValue verbValue = frame.locals[VERB_SLOT];
-    if ((!(thisValue instanceof ObjectValue)
-            && !(thisValue instanceof AnonymousObjectValue)
-            && primitivePrototypeProperty(thisValue).isEmpty())
-        || !(verbValue instanceof StringValue verbNameValue)) {
-      ErrorOps.raise(state, ErrorValue.E_TYPE, world, false);
-      return;
-    }
-
-    String verbName = verbNameValue.text();
-    MooValue receiver = thisValue;
+    // Toast execute.cc bf_pass goes by the activation, whatever the verb did to its variables.
+    String verbName = frame.calledVerb;
+    MooValue receiver = frame.receiver;
     List<Long> directParents;
     if (frame.verbLocation instanceof ObjectValue currentLocation) {
       WorldObject location = world.object(currentLocation.value()).orElse(null);
@@ -606,13 +625,33 @@ public final class MooVm {
       if (target != null) break;
     }
     if (target == null) {
-      ErrorOps.raise(state, ErrorValue.E_VERBNF, world, false);
+      ObjectValue missing = receivingObject(receiver, world);
+      ErrorOps.raise(state, ErrorValue.E_VERBNF, new ListValue(List.of(
+          StringValue.of(ErrorValue.E_VERBNF.description() + ": " + missing.toLiteral() + ":"
+              + verbName + "()"),
+          new ListValue(List.of(missing, StringValue.of(verbName))))), world, false);
       return;
     }
-    if (!callVerb(state, receiver, target, arguments, verbName, VerbCallKind.PASS,
+    StringValue verbValue = frame.locals[VERB_SLOT] instanceof StringValue held
+        && held.text().equals(verbVariable(verbName)) ? held : null;
+    if (!callVerb(state, receiver, target, call.arguments(), verbName, verbValue, VerbCallKind.NORMAL,
         Optional.empty(), Optional.empty(), Optional.empty(), world)) {
       ErrorOps.raise(state, ErrorValue.E_MAXREC, world, false);
     }
+  }
+
+  /** The object a call to {@code receiver} was looked up on, as Toast's activation keeps it. */
+  private static ObjectValue receivingObject(MooValue receiver, WorldTxn world) {
+    if (receiver instanceof ObjectValue object && world.object(object.value()).isPresent()) {
+      return object;
+    }
+    if (receiver instanceof WaifValue waif) {
+      return waif.classObject();
+    }
+    Optional<String> prototype = receiver instanceof ObjectValue
+        ? Optional.of("obj_proto") : primitivePrototypeProperty(receiver);
+    return prototype.flatMap(property -> world.readObjectProperty(0, property))
+            .orElse(NOTHING) instanceof ObjectValue object ? object : NOTHING;
   }
 
   private static void applyProtectedCall(

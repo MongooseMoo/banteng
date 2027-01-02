@@ -15,6 +15,7 @@ import world.mongoose.banteng.builtin.BuiltinRegistrar;
 import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
+import world.mongoose.banteng.value.CNumberScan;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
 import world.mongoose.banteng.value.MooValue.FloatValue;
@@ -53,7 +54,7 @@ public final class MathBuiltins {
         registrar.builtin("atanh", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::atanh));
         registrar.builtin("cbrt", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::cbrt));
         registrar.builtin("ceil", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::ceil));
-        registrar.builtin("cos", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::cosine));
+        registrar.builtin("cos", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::cos));
         registrar.builtin("cosh", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::cosh));
         registrar.builtin("distance", List.of(
                 new CallShape(
@@ -62,7 +63,7 @@ public final class MathBuiltins {
                         Optional.empty()))).implementation(call -> distance(call.arguments()));
         registrar.builtin("exp", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(value -> {
             double result = Math.exp(value);
-            return result == 0.0 ? Double.NaN : result;
+            return result == 0.0 && Double.isFinite(value) ? Double.NaN : result;
         }));
         registrar.builtin("floatstr", List.of(
                 new CallShape(
@@ -78,10 +79,10 @@ public final class MathBuiltins {
                         List.of(),
                         Optional.empty()))).implementation(call -> relativeHeading(call.arguments()));
         registrar.builtin("round", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(call -> round(call.arguments()));
-        registrar.builtin("sin", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::sine));
+        registrar.builtin("sin", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::sin));
         registrar.builtin("sinh", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::sinh));
         registrar.builtin("sqrt", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::sqrt));
-        registrar.builtin("tan", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::tangent));
+        registrar.builtin("tan", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::tan));
         registrar.builtin("tanh", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::tanh));
         registrar.builtin("trunc", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(call -> trunc(call.arguments()));
     }
@@ -104,7 +105,8 @@ public final class MathBuiltins {
                 if (!(argument instanceof FloatValue value)) {
                     return BuiltinResult.error(ErrorValue.E_TYPE);
                 }
-                minimum = Math.min(minimum, value.value());
+                // A NaN compares false, so it never replaces a number nor is replaced by one.
+                minimum = value.value() < minimum ? value.value() : minimum;
             }
             return BuiltinResult.value(new FloatValue(minimum));
         }
@@ -129,7 +131,8 @@ public final class MathBuiltins {
                 if (!(argument instanceof FloatValue value)) {
                     return BuiltinResult.error(ErrorValue.E_TYPE);
                 }
-                maximum = Math.max(maximum, value.value());
+                // A NaN compares false, so it never replaces a number nor is replaced by one.
+                maximum = value.value() > maximum ? value.value() : maximum;
             }
             return BuiltinResult.value(new FloatValue(maximum));
         }
@@ -212,6 +215,10 @@ public final class MathBuiltins {
     private static BuiltinResult atan2(List<MooValue> arguments) {
         double y = numericDouble(arguments.get(0));
         double x = numericDouble(arguments.get(1));
+        if (Double.isNaN(x) || Double.isNaN(y)) {
+            // C keeps the sign of a NaN, which Math.atan2 need not.
+            return BuiltinResult.value(new FloatValue(Double.isNaN(x) ? x : y));
+        }
         return BuiltinResult.value(new FloatValue(Math.atan2(y, x)));
     }
 
@@ -220,13 +227,6 @@ public final class MathBuiltins {
             throw new IllegalArgumentException("atanh domain");
         }
         return 0.5 * (Math.log1p(value) - Math.log1p(-value));
-    }
-
-    private static double cosine(double value) {
-        if (Double.isInfinite(value)) {
-            throw new IllegalArgumentException("cos domain");
-        }
-        return Math.cos(value);
     }
 
     private static double log(double value) {
@@ -250,17 +250,13 @@ public final class MathBuiltins {
 
     /** C's round(): halfway cases go away from zero. */
     static double roundHalfAway(double value) {
+        if (!Double.isFinite(value)) {
+            return value;
+        }
         double truncated = value < 0.0 ? Math.ceil(value) : Math.floor(value);
         return Math.abs(value - truncated) >= 0.5
                 ? truncated + Math.copySign(1.0, value)
                 : truncated;
-    }
-
-    private static double sine(double value) {
-        if (Double.isInfinite(value)) {
-            throw new IllegalArgumentException("sin domain");
-        }
-        return Math.sin(value);
     }
 
     private static double sqrt(double value) {
@@ -268,13 +264,6 @@ public final class MathBuiltins {
             throw new IllegalArgumentException("sqrt domain");
         }
         return Math.sqrt(value);
-    }
-
-    private static double tangent(double value) {
-        if (Double.isInfinite(value)) {
-            throw new IllegalArgumentException("tan domain");
-        }
-        return Math.tan(value);
     }
 
     private static BuiltinResult trunc(List<MooValue> arguments) {
@@ -324,6 +313,11 @@ public final class MathBuiltins {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         int precision = Math.min(requestedPrecision, 21);
+        if (!Double.isFinite(value)) {
+            // printf writes no exponent or fraction for these.
+            String literal = new FloatValue(value).toLiteral();
+            return BuiltinResult.value(StringValue.of(literal.substring(0, literal.length() - 2)));
+        }
         boolean scientific = arguments.size() == 3 && arguments.get(2).isTruthy();
         StringBuilder pattern = new StringBuilder("0");
         if (precision > 0) {
@@ -333,13 +327,11 @@ public final class MathBuiltins {
             pattern.append("E00");
         }
         DecimalFormatSymbols symbols = DecimalFormatSymbols.getInstance(Locale.ROOT);
-        symbols.setNaN("nan");
-        symbols.setInfinity("inf");
         DecimalFormat formatter = new DecimalFormat(pattern.toString(), symbols);
         formatter.setGroupingUsed(false);
         formatter.setRoundingMode(RoundingMode.HALF_EVEN);
         // DecimalFormat rounds a double's shortest decimal form; printf prints its exact value.
-        String formatted = Double.isFinite(value) && value != 0.0
+        String formatted = value != 0.0
                 ? formatter.format(new BigDecimal(value)) : formatter.format(value);
         if (scientific) {
             int exponent = formatted.indexOf('E');
@@ -375,6 +367,8 @@ public final class MathBuiltins {
         double vertical = Math.atan2(dz, Math.sqrt(dx * dx + dy * dy)) * 57.2957795130823;
         return BuiltinResult.value(
                 new ListValue(
-                        List.of(new IntegerValue((long) horizontal), new IntegerValue((long) vertical))));
+                        List.of(
+                                new IntegerValue(CNumberScan.truncateToInt(horizontal)),
+                                new IntegerValue(CNumberScan.truncateToInt(vertical)))));
     }
 }

@@ -42,6 +42,18 @@ public final class TaskBudget {
     return TimeUnit.NANOSECONDS.toSeconds(remainingNanos);
   }
 
+  /**
+   * Whether an instruction can take its ticks with no limit to look at. The CPU time limit is
+   * looked at whenever the ticks left are a multiple of 1024.
+   */
+  boolean canSpend(int ticks) {
+    return remainingTicks > ticks && (remainingTicks & 1023) != 0;
+  }
+
+  void spend(int ticks) {
+    remainingTicks -= ticks;
+  }
+
   void decrementRemainingTicks() {
     remainingTicks--;
   }

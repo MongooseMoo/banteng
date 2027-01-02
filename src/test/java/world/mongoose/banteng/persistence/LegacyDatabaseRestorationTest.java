@@ -152,7 +152,7 @@ final class LegacyDatabaseRestorationTest {
         0
         """;
     for (int version : List.of(4, 5)) {
-      var result = new TaskSectionReader(version, (input, tag, location) -> ValueTagDecoder.readV5(input, tag))
+      var result = new TaskSectionReader(version, (input, tag, location) -> ValueTagDecoder.readV5(input, tag), DatabaseVerbCompiler.PRESERVE_SOURCE)
           .read(new DbScanner(new java.io.ByteArrayInputStream(
               tail.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1))));
       QueuedTask queued = (QueuedTask) result.tasks().getFirst();
@@ -211,7 +211,7 @@ final class LegacyDatabaseRestorationTest {
             bf_call_function data: fname = eval
             """);
     for (int version : List.of(4, 5)) {
-      var tail = new TaskSectionReader(version, (input, tag, location) -> ValueTagDecoder.readV5(input, tag))
+      var tail = new TaskSectionReader(version, (input, tag, location) -> ValueTagDecoder.readV5(input, tag), DatabaseVerbCompiler.PRESERVE_SOURCE)
           .read(new DbScanner(new java.io.ByteArrayInputStream(
               text.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1))));
       SuspendedTask task = (SuspendedTask) tail.tasks().getFirst();
@@ -294,7 +294,7 @@ final class LegacyDatabaseRestorationTest {
     VmSnapshot.Frame root = frames.getLast();
     return VmState.restore(new VmSnapshot(root.locals(), root.programmer(), root.verbLocation(),
         root.calledVerb(), root.fullVerbName(), frames, List.of(), List.of(), List.of(), List.of(),
-        List.of(), List.of(), List.of(), VmState.Outcome.SUSPENDED, Optional.empty(), Optional.empty(),
+        List.of(), List.of(), List.of(), List.of(), VmState.Outcome.SUSPENDED, Optional.empty(), Optional.empty(),
         Optional.empty(), Optional.empty(), OptionalDouble.of(0), false,
         Optional.empty(), task.taskLocal(), 10000, 0, 5000000000L, task.maxStackDepth(), root.player()));
   }

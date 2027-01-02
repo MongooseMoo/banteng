@@ -176,21 +176,21 @@ final class WorldRecordsTest {
   @Test
   void replacementsKeepOrderAcrossCompactionAndReinsertion() {
     Map<Long, WorldObject> original = new LinkedHashMap<>();
-    for (long id = 0; id < 300; id++) original.put(id, object(id, "before"));
+    for (long id = 0; id < 5000; id++) original.put(id, object(id, "before"));
     var baseline = WorldRecords.copyOf(original);
     var current = baseline;
-    for (long id = 0; id < 200; id++) {
+    for (long id = 0; id < 4500; id++) {
       current = WorldRecords.with(current, id, object(id, "after"));
     }
     assertEquals(List.copyOf(original.keySet()), List.copyOf(current.keySet()));
-    assertEquals("before", Objects.requireNonNull(baseline.get(199L)).name());
-    assertEquals("after", Objects.requireNonNull(current.get(199L)).name());
+    assertEquals("before", Objects.requireNonNull(baseline.get(4499L)).name());
+    assertEquals("after", Objects.requireNonNull(current.get(4499L)).name());
     assertEquals("after", current.entrySet().stream()
-        .filter(entry -> entry.getKey().equals(199L)).findFirst().orElseThrow().getValue().name());
+        .filter(entry -> entry.getKey().equals(4499L)).findFirst().orElseThrow().getValue().name());
 
     var removed = WorldRecords.updated(current, Set.of(1L), Map.of());
     var reinserted = WorldRecords.with(removed, 1L, object(1, "reinserted"));
-    assertEquals(300, reinserted.size());
+    assertEquals(5000, reinserted.size());
     assertEquals(1L, List.copyOf(reinserted.keySet()).getLast());
     assertEquals("reinserted", Objects.requireNonNull(reinserted.get(1L)).name());
   }

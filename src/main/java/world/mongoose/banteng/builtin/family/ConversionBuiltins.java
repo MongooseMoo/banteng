@@ -8,6 +8,7 @@ import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.builtin.ValueLimits;
 import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
+import world.mongoose.banteng.value.CNumberScan;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.BooleanValue;

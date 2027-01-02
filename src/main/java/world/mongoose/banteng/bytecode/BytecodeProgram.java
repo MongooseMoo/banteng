@@ -62,6 +62,13 @@ public record BytecodeProgram(
     this(instructions, List.of(), "");
   }
 
+  /** The source as databases keep it: one statement part to a line, not indented. */
+  public String storedSource() {
+    // Only a newline ends a line: strings in the code may hold a carriage return.
+    return java.util.Arrays.stream(source.split("\n", -1)).map(String::stripLeading)
+        .collect(java.util.stream.Collectors.joining("\n"));
+  }
+
   /** How many finally bodies {@code instruction} lies inside. */
   public int finallyBodiesAround(int instruction) {
     int bodies = 0;
@@ -246,6 +253,7 @@ public record BytecodeProgram(
 
     private final Opcode opcode;
     private final OptionalLong operand;
+    private final int intOperand;
     private final Optional<String> text;
     private final Optional<HandlerSpec> handler;
     private final int sourceLine;
@@ -263,6 +271,11 @@ public record BytecodeProgram(
 
     public OptionalLong operand() {
       return operand;
+    }
+
+    /** The operand when it is a slot or a position, else -1. */
+    public int intOperand() {
+      return intOperand;
     }
 
     public Optional<String> text() {
@@ -435,6 +448,8 @@ public record BytecodeProgram(
       }
       this.opcode = opcode;
       this.operand = operand;
+      intOperand = operand.isPresent() && operand.orElseThrow() >= 0
+          && operand.orElseThrow() <= Integer.MAX_VALUE ? (int) operand.orElseThrow() : -1;
       this.text = text;
       this.handler = handler;
       this.sourceLine = sourceLine;

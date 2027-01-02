@@ -213,7 +213,7 @@ public final class SchedulerTestHarness implements AutoCloseable {
         int description,
         boolean ipv6,
         boolean printMessages,
-        String interfaceAddress) {
+        Optional<String> interfaceAddress) {
       return 77;
     }
 

@@ -12,6 +12,7 @@ import world.mongoose.banteng.builtin.BuiltinSpec;
 import world.mongoose.banteng.builtin.CallShape;
 
 import static world.mongoose.banteng.builtin.ValueLimits.enforceListValueLimit;
+import world.mongoose.banteng.logging.ServerLog;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.BooleanValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
@@ -77,8 +78,8 @@ public final class ListBuiltins {
         BuiltinHandler sort =
                 call ->
                         call.threadMode()
-                                ? BuiltinResult.hostWork(() -> sortValues(call.arguments()))
-                                : sortValues(call.arguments());
+                                ? BuiltinResult.hostWork(() -> sortValues(call.arguments(), call.hosts().serverLog()))
+                                : sortValues(call.arguments(), call.hosts().serverLog());
         registrar.builtin("setadd", List.of(new CallShape(List.of(Set.of(ArgType.LIST), ANY), List.of(), Optional.empty()))).implementation(call -> setAdd(call.arguments(), call.world(), call.hosts().valueSemantics()));
         registrar.builtin("setremove", List.of(new CallShape(List.of(Set.of(ArgType.LIST), ANY), List.of(), Optional.empty()))).implementation(call -> setRemove(call.arguments(), call.world(), call.hosts().valueSemantics()));
         registrar.builtin("all_members", List.of(
@@ -175,20 +176,11 @@ public final class ListBuiltins {
             List<MooValue> arguments, boolean append, WorldTxn world) {
         ListValue list = (ListValue) arguments.get(0);
         MooValue value = arguments.get(1);
-        long requestedPosition;
-        if (arguments.size() == 2) {
-            requestedPosition = append ? list.size() + 1L : 1L;
-        } else {
-            long supplied = ((IntegerValue) arguments.get(2)).value();
-            requestedPosition = append && supplied != Long.MAX_VALUE ? supplied + 1 : supplied;
-        }
-        int position;
-        if (requestedPosition <= 0) {
-            position = 1;
-        } else if (requestedPosition > list.size() + 1L) {
-            position = list.size() + 1;
-        } else {
-            position = (int) requestedPosition;
+        int position = append ? list.size() + 1 : 1;
+        if (arguments.size() == 3) {
+            // Toast list.cc insert_or_append keeps the position in an int: its low 32 bits.
+            int requested = (int) (((IntegerValue) arguments.get(2)).value() + (append ? 1 : 0));
+            position = Math.clamp(requested, 1, list.size() + 1);
         }
         List<MooValue> inserted = new ArrayList<>(list.elements());
         inserted.add(position - 1, value);
@@ -208,11 +200,12 @@ public final class ListBuiltins {
 
     private static BuiltinResult listSet(List<MooValue> arguments, WorldTxn world) {
         ListValue list = (ListValue) arguments.get(0);
-        long position = ((IntegerValue) arguments.get(2)).value();
+        // Toast list.cc bf_listset keeps the position in an int, unlike bf_listdelete.
+        int position = (int) ((IntegerValue) arguments.get(2)).value();
         if (position <= 0 || position > list.size()) {
             return BuiltinResult.error(ErrorValue.E_RANGE);
         }
-        return enforceListValueLimit(list.with((int) position - 1, arguments.get(1)), world);
+        return enforceListValueLimit(list.with(position - 1, arguments.get(1)), world);
     }
 
     private static BuiltinResult setAdd(
@@ -252,7 +245,7 @@ public final class ListBuiltins {
         return BuiltinResult.value(new ListValue(positions));
     }
 
-    private static BuiltinResult sortValues(List<MooValue> arguments) {
+    private static BuiltinResult sortValues(List<MooValue> arguments, ServerLog log) {
         ListValue values = (ListValue) arguments.getFirst();
         boolean usingSeparateKeys =
                 arguments.size() >= 2 && ((ListValue) arguments.get(1)).size() > 0;
@@ -269,7 +262,7 @@ public final class ListBuiltins {
         if (!sortableType(keyType)) {
             return BuiltinResult.error(ErrorValue.E_TYPE);
         }
-        List<Integer> order = new ArrayList<>(keys.size());
+        int[] order = new int[keys.size()];
         for (int index = 0; index < keys.size(); index++) {
             if (Thread.currentThread().isInterrupted()) {
                 throw new CancellationException("sort host work was canceled");
@@ -277,25 +270,25 @@ public final class ListBuiltins {
             if (keys.elements().get(index).type() != keyType) {
                 return BuiltinResult.error(ErrorValue.E_TYPE);
             }
-            order.add(index);
+            order[index] = index;
         }
 
         boolean natural = arguments.size() >= 3 && arguments.get(2).isTruthy();
-        order.sort(
+        StdSort.sort(order,
                 (left, right) -> {
                     if (Thread.currentThread().isInterrupted()) {
                         throw new CancellationException("sort host work was canceled");
                     }
-                    return compareSortValues(
-                            keys.elements().get(left), keys.elements().get(right), natural);
+                    return sortsBefore(
+                            keys.elements().get(left), keys.elements().get(right), natural, log);
                 });
-        if (arguments.size() >= 4 && arguments.get(3).isTruthy()) {
-            java.util.Collections.reverse(order);
-        }
 
         List<MooValue> sorted = new ArrayList<>(values.size());
         for (int index : order) {
             sorted.add(values.elements().get(index));
+        }
+        if (arguments.size() >= 4 && arguments.get(3).isTruthy()) {
+            java.util.Collections.reverse(sorted);
         }
         return BuiltinResult.value(new ListValue(sorted));
     }
@@ -307,17 +300,20 @@ public final class ListBuiltins {
         };
     }
 
-    private static int compareSortValues(MooValue left, MooValue right, boolean natural) {
+    /** Toast list.cc VarCompare: booleans have no order, and every comparison of two is logged. */
+    private static boolean sortsBefore(
+            MooValue left, MooValue right, boolean natural, ServerLog log) {
         if (natural && left instanceof StringValue string) {
-            return compareNaturallyIgnoringCase(string, (StringValue) right);
+            return compareNaturallyIgnoringCase(string, (StringValue) right) < 0;
         }
-        // Toast sort uses a strict-less predicate: booleans and NaNs compare neither way.
-        if (left instanceof BooleanValue
-                || (left instanceof FloatValue floating
-                && (Double.isNaN(floating.value()) || Double.isNaN(((FloatValue) right).value())))) {
-            return 0;
+        if (left instanceof FloatValue floating) {
+            return floating.value() < ((FloatValue) right).value();
         }
-        return ValueSemantics.STANDARD.compare(left, right, false);
+        if (left instanceof BooleanValue) {
+            log.error("Unknown type in sort compare: " + right.type().code());
+            return false;
+        }
+        return ValueSemantics.STANDARD.compare(left, right, false) < 0;
     }
 
     private static int compareNaturallyIgnoringCase(StringValue left, StringValue right) {

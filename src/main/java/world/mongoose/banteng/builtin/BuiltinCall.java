@@ -5,6 +5,7 @@ import java.util.Objects;
 import java.util.function.Function;
 import java.util.function.LongBinaryOperator;
 import java.util.function.LongSupplier;
+import world.mongoose.banteng.value.ListElements;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.world.WorldTxn;
@@ -26,7 +27,7 @@ public record BuiltinCall(
     BuiltinHosts hosts) {
   /** Takes immutable ownership of the invocation context. */
   public BuiltinCall {
-    arguments = List.copyOf(arguments);
+    arguments = ListElements.copyOf(arguments);
     Objects.requireNonNull(world, "world");
     Objects.requireNonNull(taskLocal, "taskLocal");
     Objects.requireNonNull(secondsLeft, "secondsLeft");

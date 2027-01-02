@@ -65,6 +65,8 @@ public final class PosixExec {
   private static final int ENOMEM = 12;
   private static final long SYS_PIDFD_OPEN = 434;
   private static final int WNOHANG = 1;
+  private static final int SIGPIPE = 13;
+  private static final MemorySegment SIG_IGN = MemorySegment.ofAddress(1);
   /** glibc's posix_spawn_file_actions_t is 80 bytes; this leaves room. */
   private static final long FILE_ACTIONS_BYTES = 256;
 
@@ -86,6 +88,25 @@ public final class PosixExec {
 
   private static final class Library {
     private static final Api API = load();
+
+    static {
+      ignoreBrokenPipes();
+    }
+
+    /** Child programs start with SIGPIPE ignored, as Toast's do (network.cc network_initialize). */
+    private static void ignoreBrokenPipes() {
+      Linker linker = Linker.nativeLinker();
+      MethodHandle signal = linker.downcallHandle(
+          linker.defaultLookup().findOrThrow("signal"),
+          FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+      try {
+        MemorySegment _ = (MemorySegment) signal.invokeExact(SIGPIPE, SIG_IGN);
+      } catch (Error error) {
+        throw error;
+      } catch (Throwable failure) {
+        throw new NativeCallException("signal", failure);
+      }
+    }
 
     private static Api load() {
       Linker linker = Linker.nativeLinker();

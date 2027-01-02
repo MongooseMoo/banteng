@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
@@ -17,9 +18,10 @@ import world.mongoose.banteng.vm.VmState.Frame;
 import world.mongoose.banteng.vm.VmState.HandlerPhase;
 import world.mongoose.banteng.world.WorldResult;
 import world.mongoose.banteng.world.WorldTxn;
+import world.mongoose.banteng.world.WorldVerb;
 
 /** Error routing and traceback operations shared by every opcode family. */
-final class ErrorOps {
+public final class ErrorOps {
   private ErrorOps() {}
 
   static void raise(VmState state, ErrorValue error, WorldTxn world) {
@@ -237,6 +239,70 @@ final class ErrorOps {
     }
   }
 
+  /** The lines of a traceback (Toast execute.cc print_error_backtrace). */
+  public static List<String> formatTraceback(
+      WorldTxn world, ListValue traceback, String description) {
+    List<String> lines = new ArrayList<>();
+    for (int index = 0; index < traceback.size(); index++) {
+      if (!(traceback.elements().get(index) instanceof ListValue frame) || frame.size() < 6) {
+        continue;
+      }
+      MooValue receiver = frame.elements().get(0);
+      String verb =
+          frame.elements().get(1) instanceof StringValue name
+              ? name.text()
+              : "";
+      if (isBuiltinTracebackFrame(frame)) {
+        lines.add("... called from built-in function " + verb + "()");
+        continue;
+      }
+      MooValue location = frame.elements().get(3);
+      long line =
+          frame.elements().get(5) instanceof IntegerValue sourceLine ? sourceLine.value() : 0;
+      String label;
+      if (verb.isEmpty() && location.equals(new ObjectValue(-1))) {
+        label = "#-1:Input to EVAL (this == #-1)";
+      } else {
+        String storedName = verb;
+        if (location instanceof ObjectValue definer) {
+          WorldVerb stored = world.verb(definer.value(), verb).orElse(null);
+          if (stored != null) {
+            storedName = stored.names();
+          }
+        }
+        // Toast execute.cc print_error_backtrace: "(this == ...)" only when the receiver is
+        // the verb location itself.
+        label = location.toLiteral() + ":" + storedName
+            + (location.equals(receiver) ? " (this == " + receiver.toLiteral() + ")" : "");
+      }
+      if (index == 0) {
+        lines.add(label + ", line " + line + ":  " + description);
+      } else {
+        lines.add("... called from " + label + ", line " + line);
+      }
+      if (index == 0 && verb.isEmpty() && location.equals(new ObjectValue(-1))
+          && (traceback.size() == 1 || !isBuiltinTracebackFrame(traceback.elements().get(1)))) {
+        lines.add("... called from built-in function eval()");
+      }
+    }
+    lines.add("(End of traceback)");
+    return lines;
+  }
+
+  private static boolean isBuiltinTracebackFrame(MooValue value) {
+    ObjectValue nothing = new ObjectValue(-1);
+    return value instanceof ListValue frame && frame.size() >= 6
+        && frame.elements().get(1) instanceof StringValue name && !name.text().isEmpty()
+        && frame.elements().get(0).equals(nothing)
+        && frame.elements().get(2).equals(nothing)
+        && frame.elements().get(3).equals(nothing);
+  }
+
+  /** The traceback of the running instruction, whether or not something would catch an error. */
+  static List<String> currentTraceback(VmState state, WorldTxn world, String description) {
+    return formatTraceback(world, traceback(state, null), description);
+  }
+
   private static ListValue completeErrorDetails(
       VmState state, MooValue error, ListValue details) {
     MooValue message =
@@ -251,14 +317,14 @@ final class ErrorOps {
     return new ListValue(List.of(message, value, traceback));
   }
 
-  private static ListValue traceback(VmState state, MooValue error) {
+  private static ListValue traceback(VmState state, @Nullable MooValue error) {
     List<MooValue> frames = new ArrayList<>();
     boolean origin = true;
     List<Frame> active = state.activeFrames();
     for (int index = 0; index < active.size(); index++) {
       Frame frame = active.get(index);
       frames.add(tracebackFrame(frame, origin));
-      if (catchesHere(frame, error)) {
+      if (error != null && catchesHere(frame, error)) {
         break;
       }
       if (index + 1 < active.size()) frame.builtinStackFrame(active.get(index + 1), true).ifPresent(frames::add);
@@ -295,7 +361,10 @@ final class ErrorOps {
   }
 
   private static boolean catchesHere(Frame frame, MooValue error) {
-    return frame.handlers.stream().anyMatch(handler -> catchesHere(handler, error));
+    for (ActiveHandler handler : frame.handlers) {
+      if (catchesHere(handler, error)) return true;
+    }
+    return false;
   }
 
   private static boolean catchesHere(ActiveHandler handler, MooValue error) {

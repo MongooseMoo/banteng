@@ -362,6 +362,24 @@ public final class WorldTxn implements AutoCloseable {
     return List.copyOf(result);
   }
 
+  /** Whether an object is another one or descends from it; an invalid object does neither. */
+  public boolean isOrDescendsFrom(long objectId, long ancestorId) {
+    long current = objectId;
+    while (true) {
+      WorldObject object = object(current).orElse(null);
+      if (object == null) {
+        return false;
+      }
+      if (current == ancestorId) {
+        return true;
+      }
+      if (object.parents().size() != 1) {
+        return !object.parents().isEmpty() && ancestry(current).contains(ancestorId);
+      }
+      current = object.parents().getFirst();
+    }
+  }
+
   private void collectAncestry(long objectId, Set<Long> visited, List<Long> result) {
     if (!visited.add(objectId)) {
       return;
@@ -425,9 +443,11 @@ public final class WorldTxn implements AutoCloseable {
       if (holder == null) {
         continue;
       }
-      for (WorldVerb verb : holder.verbs()) {
-        if (matchesVerbName(verb, requestedName) && accepts.test(verb)) {
-          return Optional.of(new LocatedVerb(identity, verb));
+      WorldVerbs verbs = WorldVerbs.copyOf(holder.verbs());
+      for (int index = verbs.find(requestedName, 0); index >= 0;
+          index = verbs.find(requestedName, index + 1)) {
+        if (accepts.test(verbs.get(index))) {
+          return Optional.of(new LocatedVerb(identity, verbs.get(index)));
         }
       }
       prependParents(pending, holder.parents());
@@ -441,57 +461,16 @@ public final class WorldTxn implements AutoCloseable {
   @SuppressWarnings("ReferenceEquality") // the descriptor's own names value matches by identity
   public static int definedVerbIndex(List<WorldVerb> verbs, StringValue descriptor) {
     String requestedName = descriptor.text().toLowerCase(Locale.ROOT);
-    for (int index = 0; index < verbs.size(); index++) {
-      WorldVerb verb = verbs.get(index);
-      if (verb.namesValue() == descriptor || matchesVerbName(verb, requestedName)) {
+    int found = WorldVerbs.copyOf(verbs).find(requestedName, 0);
+    if (requestedName.indexOf(' ') < 0 && requestedName.indexOf('*') < 0) {
+      return found;
+    }
+    for (int index = 0; index < (found < 0 ? verbs.size() : found); index++) {
+      if (verbs.get(index).namesValue() == descriptor) {
         return index;
       }
     }
-    return -1;
-  }
-
-  /**
-   * Toast utils.cc verbcasecmp, in place over the verb's names: every '*' in a name is an
-   * abbreviation point (the name matches once the word ends after one), and a '*' ending a
-   * name accepts any suffix.
-   */
-  private static boolean matchesVerbName(WorldVerb verb, String word) {
-    StringValue names = verb.namesValue();
-    int length = names.length();
-    int words = word.length();
-    int v = 0;
-    while (v < length) {
-      int w = 0;
-      boolean starSeen = false;
-      boolean starAtEnd = false;
-      while (true) {
-        while (v < length && names.byteAt(v) == '*') {
-          v++;
-          starSeen = true;
-          starAtEnd = v >= length || names.byteAt(v) == ' ';
-        }
-        if (v >= length
-            || names.byteAt(v) == ' '
-            || w >= words
-            || lowerLatin1(names.byteAt(v)) != word.charAt(w)) {
-          break;
-        }
-        w++;
-        v++;
-      }
-      boolean nameEnded = v >= length || names.byteAt(v) == ' ';
-      if (w >= words ? starSeen || nameEnded : starAtEnd) {
-        return true;
-      }
-      while (v < length && names.byteAt(v) != ' ') v++;
-      while (v < length && names.byteAt(v) == ' ') v++;
-    }
-    return false;
-  }
-
-  /** The Locale.ROOT lowercase of one Latin-1 character, as String.toLowerCase gives it. */
-  private static char lowerLatin1(int code) {
-    return code < 0x80 ? (char) ValueSemantics.foldAscii(code) : Character.toLowerCase((char) code);
+    return found;
   }
 
   /** Returns one immutable snapshot of the shared callable-verb cache counters. */
@@ -579,9 +558,10 @@ public final class WorldTxn implements AutoCloseable {
       if (holder == null) {
         continue;
       }
-      for (int index = 0; index < holder.verbs().size(); index++) {
-        WorldVerb verb = holder.verbs().get(index);
-        if (matchesVerbName(verb, requestedName) && verb.perms().executable()) {
+      WorldVerbs verbs = WorldVerbs.copyOf(holder.verbs());
+      for (int index = verbs.find(requestedName, 0); index >= 0;
+          index = verbs.find(requestedName, index + 1)) {
+        if (verbs.get(index).perms().executable()) {
           return new VerbCache.Resolution(candidate, index, permanent, anonymous);
         }
       }
@@ -644,7 +624,22 @@ public final class WorldTxn implements AutoCloseable {
 
   private Optional<WorldProperty> propertyFor(Object identity, String propertyName) {
     Objects.requireNonNull(propertyName, "propertyName");
-    return propertyFor(identity, propertyName, new HashSet<>());
+    Object current = identity;
+    // Up a line of single parents no ancestor can come twice.
+    while (true) {
+      PropertyHolder holder = propertyHolder(current).orElse(null);
+      if (holder == null) {
+        return Optional.empty();
+      }
+      Optional<WorldProperty> local = localProperty(holder, propertyName);
+      if (local.isPresent() || holder.parents().isEmpty()) {
+        return local;
+      }
+      if (holder.parents().size() > 1) {
+        return propertyFor(current, propertyName, new HashSet<>());
+      }
+      current = holder.parents().getFirst();
+    }
   }
 
   /** Depth-first over parents, expanding each ancestor once as Toast's lookups do. */
@@ -675,6 +670,17 @@ public final class WorldTxn implements AutoCloseable {
     return readPropertyFor(objectId, propertyName);
   }
 
+  /**
+   * A server option as one listener's connections see it. A listener with its own server_options
+   * uses only those (Toast server.cc get_server_option).
+   */
+  public Optional<MooValue> serverOption(long listener, String name) {
+    MooValue options = readObjectProperty(listener, "server_options")
+        .or(() -> readObjectProperty(0, "server_options")).orElse(null);
+    return options instanceof ObjectValue object
+        ? readObjectProperty(object.value(), name) : Optional.empty();
+  }
+
   /** Reads an ordinary or built-in property on an anonymous object. */
   public Optional<MooValue> readObjectProperty(
       AnonymousObjectValue identity, String propertyName) {
@@ -691,37 +697,29 @@ public final class WorldTxn implements AutoCloseable {
     if (normalized.equals("name")) {
       return Optional.of(StringValue.of(holder.name()));
     }
-    if (holder instanceof WorldObject object) {
-      Optional<MooValue> intrinsic =
-          switch (normalized) {
-            case "location" -> Optional.of(new ObjectValue(object.location()));
-            case "last_move" -> Optional.of(object.lastMove());
-            case "contents" ->
-                Optional.of(
-                    new ListValue(
-                        object.contents().stream()
-                            .map(contentId -> (MooValue) new ObjectValue(contentId))
-                            .toList()));
-            case "owner" -> Optional.of(new ObjectValue(object.owner()));
-            case "programmer" ->
-                Optional.of(
-                    new IntegerValue(ObjectFlags.isProgrammer(object.flags()) ? 1 : 0));
-            case "wizard" ->
-                Optional.of(new IntegerValue(ObjectFlags.isWizard(object.flags()) ? 1 : 0));
-            case "r" ->
-                Optional.of(new IntegerValue(ObjectFlags.isReadable(object.flags()) ? 1 : 0));
-            case "w" ->
-                Optional.of(new IntegerValue(ObjectFlags.isWritable(object.flags()) ? 1 : 0));
-            case "f" ->
-                Optional.of(new IntegerValue(ObjectFlags.isFertile(object.flags()) ? 1 : 0));
-            case "a" ->
-                Optional.of(
-                    new IntegerValue(
-                        (object.flags() & ObjectFlags.FLAG_ANONYMOUS) == 0 ? 0 : 1));
-            default -> Optional.empty();
-          };
-      if (intrinsic.isPresent()) {
-        return intrinsic;
+    if (normalized.equals("owner")) {
+      return Optional.of(new ObjectValue(holder.owner()));
+    }
+    int flag = ObjectFlags.named(normalized);
+    if (flag != 0) {
+      return Optional.of(new IntegerValue((holder.flags() & flag) == 0 ? 0 : 1));
+    }
+    // An anonymous object is nowhere and holds nothing (Toast db_objects.cc db_init_object).
+    @Nullable WorldObject object = holder instanceof WorldObject permanent ? permanent : null;
+    switch (normalized) {
+      case "location" -> {
+        return Optional.of(new ObjectValue(object == null ? -1 : object.location()));
+      }
+      case "last_move" -> {
+        return Optional.of(object == null ? new IntegerValue(0) : object.lastMove());
+      }
+      case "contents" -> {
+        List<Long> contents = object == null ? List.of() : object.contents();
+        return Optional.of(new ListValue(contents.stream()
+            .map(contentId -> (MooValue) new ObjectValue(contentId)).toList()));
+      }
+      default -> {
+        // An ordinary property.
       }
     }
     WorldProperty local = localProperty(holder, propertyName).orElse(null);
@@ -743,10 +741,14 @@ public final class WorldTxn implements AutoCloseable {
     return writePropertyFor(objectId, propertyName, value);
   }
 
-  /** Authorizes and writes one permanent-object property for a MOO programmer. */
-  public WorldResult<MooValue> writeObjectProperty(
-      long objectId, String propertyName, MooValue value, long programmer) {
-    return writePropertyForProgrammer(objectId, propertyName, value, programmer);
+  /**
+   * Authorizes and writes one permanent-object property for a MOO programmer. A protected built-in
+   * property is one {@code $server_options.protect_NAME} keeps for wizards.
+   */
+  public WorldResult<MooValue> writeObjectProperty(long objectId, String propertyName,
+      MooValue value, long programmer, boolean protectedProperty) {
+    return writePropertyForProgrammer(
+        objectId, propertyName, value, programmer, protectedProperty);
   }
 
   /** Writes an ordinary or built-in property on an anonymous object. */
@@ -785,53 +787,36 @@ public final class WorldTxn implements AutoCloseable {
               holder, holder.name(), owner.value(), holder.verbs(), holder.properties()));
       return WorldResult.ok(value);
     }
-    if (holder instanceof WorldObject object) {
-      if (normalizedName.equals("location") || normalizedName.equals("last_move")
-          || normalizedName.equals("contents")) {
-        return WorldResult.failed(ErrorValue.E_PERM);
-      }
-      int flag =
-          switch (normalizedName) {
-            case "programmer" -> ObjectFlags.FLAG_PROGRAMMER;
-            case "wizard" -> ObjectFlags.FLAG_WIZARD;
-            case "r" -> ObjectFlags.FLAG_READ;
-            case "w" -> ObjectFlags.FLAG_WRITE;
-            case "f" -> ObjectFlags.FLAG_FERTILE;
-            case "a" -> ObjectFlags.FLAG_ANONYMOUS;
-            default -> 0;
-          };
-      if (flag != 0) {
-        if (!(value instanceof IntegerValue enabled)) {
-          return WorldResult.failed(ErrorValue.E_TYPE);
-        }
-        replaceFlags(object, flag, enabled.isTruthy());
-        return WorldResult.ok(value);
-      }
+    if (normalizedName.equals("location") || normalizedName.equals("last_move")
+        || normalizedName.equals("contents")) {
+      return WorldResult.failed(ErrorValue.E_PERM);
     }
-    List<WorldProperty> properties = new ArrayList<>(holder.properties());
-    for (int index = 0; index < properties.size(); index++) {
-      WorldProperty property = properties.get(index);
-      if (property.name().equalsIgnoreCase(propertyName)) {
-        properties.set(
-            index,
-            new WorldProperty(
-                property.name(),
-                value,
-                property.owner(),
-                property.perms(),
-                false,
-                property.defined()));
-        replacePropertyHolder(
-            identity,
-            copyPropertyHolder(
-                holder, holder.name(), holder.owner(), holder.verbs(), properties));
-        return WorldResult.ok(value);
-      }
+    int flag = ObjectFlags.named(normalizedName);
+    if (flag != 0) {
+      // Any value will do; its truth counts (db_properties.cc db_set_property_value).
+      int flags = value.isTruthy() ? holder.flags() | flag : holder.flags() & ~flag;
+      replacePropertyHolder(identity, switch (holder) {
+        case WorldObject object ->
+            copyObject(object, flags, object.owner(), object.location(), object.properties());
+        case WorldAnonymousObject anonymous -> new WorldAnonymousObject(anonymous.name(), flags,
+            anonymous.owner(), anonymous.parents(), anonymous.verbs(), anonymous.properties());
+      });
+      return WorldResult.ok(value);
+    }
+    WorldProperties slots = (WorldProperties) holder.properties();
+    int slot = slots.slotOf(propertyName);
+    if (slot >= 0) {
+      replacePropertyHolder(
+          identity,
+          copyPropertyHolder(holder, holder.name(), holder.owner(), holder.verbs(),
+              slots.withValue(slot, value)));
+      return WorldResult.ok(value);
     }
     WorldProperty inherited = propertyFor(identity, propertyName).orElse(null);
     if (inherited == null) {
       return WorldResult.failed(ErrorValue.E_PROPNF);
     }
+    List<WorldProperty> properties = new ArrayList<>(slots);
     properties.add(
         new WorldProperty(
             inherited.name(),
@@ -847,38 +832,25 @@ public final class WorldTxn implements AutoCloseable {
   }
 
   /** Authorizes and writes one anonymous-object property for a MOO programmer. */
-  public WorldResult<MooValue> writeObjectProperty(
-      AnonymousObjectValue identity, String propertyName, MooValue value, long programmer) {
-    return writePropertyForProgrammer(
-        Objects.requireNonNull(identity, "identity"), propertyName, value, programmer);
+  public WorldResult<MooValue> writeObjectProperty(AnonymousObjectValue identity,
+      String propertyName, MooValue value, long programmer, boolean protectedProperty) {
+    return writePropertyForProgrammer(Objects.requireNonNull(identity, "identity"), propertyName,
+        value, programmer, protectedProperty);
   }
 
-  private WorldResult<MooValue> writePropertyForProgrammer(
-      Object identity, String propertyName, MooValue value, long programmer) {
+  private WorldResult<MooValue> writePropertyForProgrammer(Object identity, String propertyName,
+      MooValue value, long programmer, boolean protectedProperty) {
     Objects.requireNonNull(propertyName, "propertyName");
     PropertyHolder holder = propertyHolder(identity).orElse(null);
     if (holder == null) {
       // Toast execute.cc OP_PUT_PROP: an invalid object gives E_INVIND before any lookup.
       return WorldResult.failed(ErrorValue.E_INVIND);
     }
-    boolean wizard = isWizard(programmer);
-    boolean anonymous = holder instanceof WorldAnonymousObject;
-    if (anonymous && propertyName.equalsIgnoreCase("owner")) {
-      if (!(value instanceof ObjectValue)) {
-        return WorldResult.failed(ErrorValue.E_TYPE);
-      }
-      if (!wizard) {
-        return WorldResult.failed(ErrorValue.E_PERM);
-      }
-    }
-    if (propertyName.equalsIgnoreCase("programmer")
-        || propertyName.equalsIgnoreCase("wizard")) {
-      if (anonymous) {
-        return WorldResult.failed(wizard ? ErrorValue.E_INVARG : ErrorValue.E_PERM);
-      }
-      if (!wizard) {
-        return WorldResult.failed(ErrorValue.E_PERM);
-      }
+    if (WorldProperty.isReservedName(propertyName)) {
+      @Nullable ErrorValue refusal = builtInWriteRefusal(
+          holder, propertyName.toLowerCase(Locale.ROOT), value, programmer, protectedProperty);
+      return refusal != null
+          ? WorldResult.failed(refusal) : writePropertyFor(identity, propertyName, value);
     }
     WorldProperty property = propertyFor(identity, propertyName).orElse(null);
     if (property != null
@@ -886,6 +858,29 @@ public final class WorldTxn implements AutoCloseable {
       return WorldResult.failed(ErrorValue.E_PERM);
     }
     return writePropertyFor(identity, propertyName, value);
+  }
+
+  /** Why a programmer may not set a built-in property, if so (Toast execute.cc OP_PUT_PROP). */
+  private @Nullable ErrorValue builtInWriteRefusal(PropertyHolder holder, String name,
+      MooValue value, long programmer, boolean protectedProperty) {
+    if ((name.equals("name") && !(value instanceof StringValue))
+        || (name.equals("owner") && !(value instanceof ObjectValue))) {
+      return ErrorValue.E_TYPE;
+    }
+    boolean wizard = isWizard(programmer);
+    boolean anonymous = holder instanceof WorldAnonymousObject;
+    boolean allowed = switch (name) {
+      case "name" -> wizard || (!protectedProperty && programmer == holder.owner()
+          && (anonymous || (holder.flags() & ObjectFlags.FLAG_USER) == 0));
+      case "r", "w", "f", "a" -> wizard || (!protectedProperty && programmer == holder.owner());
+      case "owner", "programmer", "wizard" -> wizard;
+      default -> false;
+    };
+    if (!allowed) {
+      return ErrorValue.E_PERM;
+    }
+    return anonymous && (name.equals("programmer") || name.equals("wizard"))
+        ? ErrorValue.E_INVARG : null;
   }
 
   /** Allocates the next object number and returns the new object. */
@@ -1250,15 +1245,13 @@ public final class WorldTxn implements AutoCloseable {
       return Optional.empty();
     }
     String classPropertyName = ":" + propertyName;
-    for (WorldProperty property : body.properties()) {
-      if (property.name().equalsIgnoreCase(classPropertyName)) {
-        if (!property.clear()) {
-          return Optional.of(property.value());
-        }
-        return readObjectProperty(identity.classObject().value(), classPropertyName);
-      }
+    WorldProperty property = body.slots().findByName(classPropertyName);
+    if (property == null) {
+      return Optional.empty();
     }
-    return Optional.empty();
+    return property.clear()
+        ? readObjectProperty(identity.classObject().value(), classPropertyName)
+        : Optional.of(property.value());
   }
 
   /** Returns the class property definition that governs one WAIF property. */
@@ -1278,22 +1271,10 @@ public final class WorldTxn implements AutoCloseable {
       return WorldResult.failed(ErrorValue.E_PROPNF);
     }
     String classPropertyName = ":" + propertyName;
-    List<WorldProperty> properties = new ArrayList<>(body.properties());
-    for (int index = 0; index < properties.size(); index++) {
-      WorldProperty property = properties.get(index);
-      if (property.name().equalsIgnoreCase(classPropertyName)) {
-        properties.set(
-            index,
-            new WorldProperty(
-                property.name(),
-                value,
-                property.owner(),
-                property.perms(),
-                false,
-                property.defined()));
-        replaceWaif(identity, body.withProperties(properties));
-        return WorldResult.ok(value);
-      }
+    int slot = body.slots().slotOf(classPropertyName);
+    if (slot >= 0) {
+      replaceWaif(identity, body.withProperties(body.slots().withValue(slot, value)));
+      return WorldResult.ok(value);
     }
     return WorldResult.failed(ErrorValue.E_PROPNF);
   }
@@ -1953,7 +1934,31 @@ public final class WorldTxn implements AutoCloseable {
     } else {
       recordWrites.add(replacement.id());
     }
+    keepReads(replacement, working.objects(), next.objects());
     working = next;
+  }
+
+  /** Carries what was remembered of the objects over to a revision with one of them replaced. */
+  @SuppressWarnings("ReferenceEquality") // what was remembered is for one revision of the objects
+  private void keepReads(
+      WorldObject replacement, Map<Long, WorldObject> from, Map<Long, WorldObject> to) {
+    WorldObject before = from.get(replacement.id());
+    if (before == null) {
+      return;
+    }
+    if (recentlyReadIn == from) {
+      int slot = (int) replacement.id() & (recentlyRead.length - 1);
+      Optional<WorldObject> recent = recentlyRead[slot];
+      if (recent != null && recent.orElseThrow().id() == replacement.id()) {
+        recentlyRead[slot] = Optional.of(replacement);
+      }
+      recentlyReadIn = to;
+    }
+    if (waifPropdefsObjects == from && before.parents().equals(replacement.parents())
+        && ((WorldProperties) before.properties())
+            .sharesLayout((WorldProperties) replacement.properties())) {
+      waifPropdefsObjects = to;
+    }
   }
 
   private void replacePropertyHolder(Object identity, PropertyHolder replacement) {

@@ -1,5 +1,6 @@
 package world.mongoose.banteng.world;
 
+import java.math.BigInteger;
 import java.util.List;
 
 /** Persistent preposition codes, in ToastStunt db_verbs.cc order. Never reorder. */
@@ -45,12 +46,12 @@ public final class Prepositions {
     return Integer.MIN_VALUE;
   }
 
+  /**
+   * db_match_prep reads the number with strtol, which stops at the greatest long, and keeps its
+   * low 32 bits.
+   */
   private static int number(String digits) {
-    try {
-      int code = Integer.parseInt(digits);
-      return code < ALIASES.size() ? code : Integer.MIN_VALUE;
-    } catch (NumberFormatException tooLarge) {
-      return Integer.MIN_VALUE;
-    }
+    int code = new BigInteger(digits).min(BigInteger.valueOf(Long.MAX_VALUE)).intValue();
+    return code >= 0 && code < ALIASES.size() ? code : Integer.MIN_VALUE;
   }
 }

@@ -3,6 +3,7 @@ import world.mongoose.banteng.builtin.family.SqliteBuiltins;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,12 +42,13 @@ import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.ObjectValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 
+import world.mongoose.banteng.world.WorldProperty;
 import world.mongoose.banteng.world.WorldTxn;
 
 /** The explicit builtin catalog required by the first managed runtime path. */
 public final class BuiltinCatalog {
   private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-  private static final long DEFAULT_MAX_QUEUED_OUTPUT = 65_536;
+  public static final long DEFAULT_MAX_QUEUED_OUTPUT = 65_536;
   private static final long MIN_POSITIVE_MAX_QUEUED_OUTPUT = 2_048;
 
   private final List<BuiltinSpec> manifest;
@@ -58,9 +60,10 @@ public final class BuiltinCatalog {
   private final Random floatingRandom;
   private final Map<String, BuiltinSpec> specs;
   private volatile ServerOptions serverOptions =
-      new ServerOptions(Set.of(), DEFAULT_MAX_QUEUED_OUTPUT);
+      new ServerOptions(Set.of(), Set.of(), DEFAULT_MAX_QUEUED_OUTPUT);
 
-  private record ServerOptions(Set<String> protectedFunctions, long maxQueuedOutput) {}
+  private record ServerOptions(
+      Set<String> protectedFunctions, Set<String> protectedProperties, long maxQueuedOutput) {}
 
   /** Creates a catalog from one complete standalone host composition. */
   public BuiltinCatalog(BuiltinHosts hosts) {
@@ -154,7 +157,7 @@ public final class BuiltinCatalog {
         throw new IllegalStateException("duplicate builtin manifest entry: " + spec.name());
       }
     }
-    return Map.copyOf(indexed);
+    return Collections.unmodifiableMap(indexed);
   }
 
   /** Returns the immutable production manifest in registration order. */
@@ -164,7 +167,8 @@ public final class BuiltinCatalog {
 
   /** Finds one canonical builtin contract case-insensitively. */
   public Optional<BuiltinSpec> spec(String name) {
-    return Optional.ofNullable(specs.get(name.toLowerCase(Locale.ROOT)));
+    BuiltinSpec spec = specs.get(name);
+    return Optional.ofNullable(spec != null ? spec : specs.get(name.toLowerCase(Locale.ROOT)));
   }
 
   /** Validates and invokes one exact manifest entry. */
@@ -190,20 +194,23 @@ public final class BuiltinCatalog {
           StringValue.of("Incorrect number of arguments (expected " + expected + "; got " + arguments.size() + ")"),
           new IntegerValue(0));
     }
-    boolean promotedFloatMath = call.hosts().valueSemantics().promoteNumbers()
-        && switch (spec.name()) {
-          case "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "cos", "cosh", "exp", "floor", "log", "log10", "sin", "sinh", "sqrt", "tan", "tanh" -> true;
-          default -> false;
-        }
-        && arguments.stream().allMatch(argument -> ArgType.NUMBER.accepts(argument));
-    if (!promotedFloatMath
-        && !accepts(spec, arguments)) {
+    if (!accepts(spec, arguments) && !isPromotedFloatMath(spec, call)) {
       return BuiltinResult.error(ErrorValue.E_TYPE);
     }
     if (!spec.permission().allows(world, programmer)) {
       return BuiltinResult.error(ErrorValue.E_PERM);
     }
     return spec.implementation().invoke(call);
+  }
+
+  /** Float functions take integers too when numbers are promoted. */
+  private static boolean isPromotedFloatMath(BuiltinSpec spec, BuiltinCall call) {
+    return call.hosts().valueSemantics().promoteNumbers()
+        && switch (spec.name()) {
+          case "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil", "cos", "cosh", "exp", "floor", "log", "log10", "sin", "sinh", "sqrt", "tan", "tanh" -> true;
+          default -> false;
+        }
+        && call.arguments().stream().allMatch(argument -> ArgType.NUMBER.accepts(argument));
   }
 
   private static boolean acceptsArity(BuiltinSpec spec, int arguments) {
@@ -225,9 +232,16 @@ public final class BuiltinCatalog {
     return serverOptions.maxQueuedOutput();
   }
 
-  /** Loads the cached builtin protection flags and output capacity. */
+  /** Whether $server_options.protect_NAME keeps a built-in property from all but wizards. */
+  public boolean protectsProperty(String name) {
+    Set<String> names = serverOptions.protectedProperties();
+    return !names.isEmpty() && names.contains(name.toLowerCase(Locale.ROOT));
+  }
+
+  /** Loads the cached builtin and property protection flags and output capacity. */
   public void reloadServerOptions(WorldTxn world) {
-    Set<String> protectedNames = new LinkedHashSet<>();
+    Set<String> protectedFunctions = new LinkedHashSet<>();
+    Set<String> protectedProperties = new LinkedHashSet<>();
     long maxQueuedOutput = DEFAULT_MAX_QUEUED_OUTPUT;
     if (world.readObjectProperty(0, "server_options").orElse(null) instanceof ObjectValue options) {
       if (world.readObjectProperty(options.value(), "max_queued_output").orElse(null)
@@ -236,13 +250,23 @@ public final class BuiltinCatalog {
         maxQueuedOutput = value > 0 ? Math.max(MIN_POSITIVE_MAX_QUEUED_OUTPUT, value) : value;
       }
       for (BuiltinSpec spec : manifest) {
-        if (world.readObjectProperty(options.value(), "protect_" + spec.name())
-            .map(MooValue::isTruthy).orElse(false)) {
-          protectedNames.add(spec.name());
+        if (isProtected(world, options, spec.name())) {
+          protectedFunctions.add(spec.name());
+        }
+      }
+      for (String name : WorldProperty.RESERVED_NAMES) {
+        if (isProtected(world, options, name)) {
+          protectedProperties.add(name);
         }
       }
     }
-    serverOptions = new ServerOptions(Set.copyOf(protectedNames), maxQueuedOutput);
+    serverOptions = new ServerOptions(
+        Set.copyOf(protectedFunctions), Set.copyOf(protectedProperties), maxQueuedOutput);
+  }
+
+  private static boolean isProtected(WorldTxn world, ObjectValue options, String name) {
+    return world.readObjectProperty(options.value(), "protect_" + name)
+        .map(MooValue::isTruthy).orElse(false);
   }
 
 }

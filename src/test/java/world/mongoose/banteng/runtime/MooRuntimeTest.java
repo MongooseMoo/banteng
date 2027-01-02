@@ -749,11 +749,11 @@ final class MooRuntimeTest {
     assertEquals(
         List.of("0 error(s).", "Verb programmed."), runtime.executeLine(connectionId, "."));
     assertEquals(
-        "return 0;\n", readVerb(world, 0, "do_login_command").orElseThrow().programSource());
+        "return 0;", readVerb(world, 0, "do_login_command").orElseThrow().programSource());
   }
 
   @Test
-  void dotProgramUsesRequestedObjectForDisplayAndDefiningObjectForStorage() throws Exception {
+  void dotProgramOnlyFindsVerbsOnTheObjectItself() throws Exception {
     WorldTxn world = new LambdaMooV4Reader(new LambdaMooV17Codec()).read(FIXTURE).world();
     MooRuntime runtime = runtimeFor(world);
     long connectionId = -47;
@@ -772,20 +772,53 @@ final class MooRuntimeTest {
     }
 
     assertEquals(
-        List.of("Now programming " + requested.name() + ":inherited_program.  Use \".\" to end."),
+        List.of("That object does not have that verb definition."),
         runtime.executeLine(connectionId, ".program me:inherited_program"));
-    assertEquals(List.of(), runtime.executeLine(connectionId, "return 17;"));
-    assertEquals(
-        List.of("0 error(s).", "Verb programmed."), runtime.executeLine(connectionId, "."));
-    assertEquals(
-        "return 17;\n",
-        readVerb(world, definingObject, "inherited_program").orElseThrow().programSource());
-    assertTrue(
-        readObject(world, player).orElseThrow().verbs().stream()
-            .noneMatch(verb -> verb.names().equals("inherited_program")));
     assertEquals(
         List.of(CONNECTION_PREFIX, "{1, 17}", CONNECTION_SUFFIX),
-        runtime.executeLine(connectionId, "; return player:inherited_program();"));
+        runtime.executeLine(connectionId, "; return 17;"));
+  }
+
+  @Test
+  void dotProgramNeedsAWizardWhenSettingVerbCodeIsProtected() throws Exception {
+    WorldTxn world = new LambdaMooV4Reader(new LambdaMooV17Codec()).read(FIXTURE).world();
+    MooRuntime runtime = runtimeFor(world);
+    runtime.openConnection(-46);
+    runtime.executeLine(-46, "connect Wizard");
+    runtime.openConnection(-47);
+    runtime.executeLine(-47, "connect Programmer");
+    long programmer = runtime.connectionPlayer(-47).orElseThrow();
+    runtime.executeLine(-46, "; add_verb(#%d, {#%d, \"rw\", \"mine\"}, {\"this\", \"none\", \"this\"});"
+        .formatted(programmer, programmer));
+    String name = readObject(world, programmer).orElseThrow().name();
+
+    assertEquals(
+        List.of("Now programming " + name + ":mine.  Use \".\" to end."),
+        runtime.executeLine(-47, ".program me:mine"));
+    runtime.executeLine(-47, ".");
+    runtime.executeLine(-46,
+        "; add_property($server_options, \"protect_set_verb_code\", 1, {player, \"r\"});");
+    assertEquals(List.of("Permission denied."), runtime.executeLine(-47, ".program me:mine"));
+  }
+
+  @Test
+  void anEmptyPrefixClearsItAndAnIntrinsicCommandCanBeTurnedOff() throws Exception {
+    WorldTxn world = new LambdaMooV4Reader(new LambdaMooV17Codec()).read(FIXTURE).world();
+    MooRuntime runtime = runtimeFor(world);
+    runtime.openConnection(-47);
+    runtime.executeLine(-47, "connect Wizard");
+
+    assertEquals(List.of(), runtime.executeLine(-47, "PREFIX >> start"));
+    assertEquals(List.of(), runtime.executeLine(-47, "SUFFIX << end"));
+    assertEquals(List.of(">> start", "I couldn't understand that.", "<< end"),
+        runtime.executeLine(-47, "nonsense"));
+    runtime.executeLine(-47, "PREFIX");
+    runtime.executeLine(-47, "OUTPUTSUFFIX");
+    assertEquals(List.of("I couldn't understand that."), runtime.executeLine(-47, "nonsense"));
+
+    runtime.executeLine(-47, "; set_connection_option(player, \"intrinsic-commands\", {\"SUFFIX\"});");
+    assertEquals(List.of("I couldn't understand that."), runtime.executeLine(-47, "PREFIX >>"));
+    assertEquals(List.of(), runtime.executeLine(-47, "SUFFIX <<"));
   }
 
   @Test
@@ -870,7 +903,7 @@ final class MooRuntimeTest {
     assertEquals(
         List.of("0 error(s).", "Verb programmed."), runtime.executeLine(connectionId, "."));
     assertEquals(
-        "return 23;\n",
+        "return 23;",
         readVerb(world, player, "program_reordered").orElseThrow().programSource());
 
     assertEquals(

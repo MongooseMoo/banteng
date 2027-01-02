@@ -14,9 +14,14 @@ final class TaskSectionReader {
   private final ObjectNumbers objectNumbers;
   private final int version;
   private final ValueReader values;
-  TaskSectionReader(int version, ValueReader values) { this(version, values, value -> -1); }
-  TaskSectionReader(int version, ValueReader values, ObjectNumbers objectNumbers) {
+  private final DatabaseVerbCompiler compiler;
+  TaskSectionReader(int version, ValueReader values, DatabaseVerbCompiler compiler) {
+    this(version, values, value -> -1, compiler);
+  }
+  TaskSectionReader(int version, ValueReader values, ObjectNumbers objectNumbers,
+      DatabaseVerbCompiler compiler) {
     this.version = version; this.values = values; this.objectNumbers = objectNumbers;
+    this.compiler = compiler;
   }
   record Tail(List<DurableTask> tasks, List<ActiveConnection> connections) {}
   Tail read(DbScanner input) throws IOException {
@@ -122,13 +127,15 @@ final class TaskSectionReader {
     if (localReceiver != null && !localReceiver.equals(receiver)) {
       throw malformed("queued-task activation and runtime receivers disagree");
     }
+    String source = compiler.load(ProgramSectionReader.readSource(input, "queued-task program"),
+        version, "forked task").source();
     return new QueuedTask(
         taskId,
         scheduledEpochSecond,
         firstLine,
         verb,
         verbNames,
-        ProgramSectionReader.readSource(input, "queued-task program"),
+        source,
         new QueuedEnvironment(locals),
         programmer,
         typedVerbLocation,
@@ -260,7 +267,9 @@ final class TaskSectionReader {
     }
     int languageVersion =
         parseInt(versionLine.substring(versionPrefix.length()), "activation language version");
-    String programSource = ProgramSectionReader.readSource(input, "suspended activation program");
+    String programSource = compiler.load(
+        ProgramSectionReader.readSource(input, "suspended activation program"),
+        languageVersion, "suspended task").source();
 
     int variableCount =
         readSectionCount(input, " variables", "suspended activation variable count");

@@ -22,11 +22,16 @@ import world.mongoose.banteng.bytecode.MooCompiler;
 import world.mongoose.banteng.world.QueuedTask;
 import world.mongoose.banteng.world.SuspendedActivation;
 import world.mongoose.banteng.world.SuspendedTask;
+import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
+import world.mongoose.banteng.value.MooValue.FloatValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
+import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.world.ArgSpec;
+import world.mongoose.banteng.world.WorldProperty;
+import world.mongoose.banteng.world.PropertyPerms;
 import world.mongoose.banteng.world.VerbPerms;
 import world.mongoose.banteng.world.WorldAnonymousObject;
 import world.mongoose.banteng.world.WorldObject;
@@ -79,7 +84,7 @@ final class SharedPersistenceTest {
   @Test
   void bothVerbProgramWritersRejectUnrepresentableSource(@TempDir Path directory) {
     LambdaMooV17Codec codec = new LambdaMooV17Codec();
-    for (String source : List.of("return 1;\r\n", "return 1;\n.\n")) {
+    for (String source : List.of("return 1;\n.\n")) {
       WorldVerb verb =
           new WorldVerb("test", 0, new VerbPerms(4), ArgSpec.NONE, -1, ArgSpec.NONE, source,
               new MooCompiler().compile("return 1;"));
@@ -132,6 +137,34 @@ final class SharedPersistenceTest {
 
   private static WorldObject root(List<WorldVerb> verbs) {
     return new WorldObject(0, "root", 0, 0, -1, List.of(), List.of(), List.of(), verbs, List.of());
+  }
+
+  @Test
+  void checkpointKeepsCarriageReturnsAndNumbersThatAreNotFinite(@TempDir Path directory)
+      throws IOException {
+    double negativeNan = Double.longBitsToDouble(0xfff8L << 48);
+    List<MooValue> values = List.of(StringValue.of("one\rtwo\r"),
+        new FloatValue(Double.POSITIVE_INFINITY), new FloatValue(Double.NEGATIVE_INFINITY),
+        new FloatValue(Double.NaN), new FloatValue(negativeNan));
+    String source = "return \"one\rtwo\";";
+    WorldTxn committed = new WorldTxn(List.of(), List.of(new WorldObject(0, "ro\rot", 0, 0, -1,
+        List.of(), List.of(), List.of(), List.of(),
+        List.of(new WorldProperty("values", new ListValue(values), 0, new PropertyPerms(1), false, true)))));
+    WorldTxn world = committed.begin();
+    world.addVerb(0, "code", 0, new VerbPerms(4), ArgSpec.NONE, -1, ArgSpec.NONE);
+    world.setVerbCode(0, 0, new MooCompiler().compile(source).storedSource());
+    Path database = directory.resolve("values.db");
+    LambdaMooV17Codec codec = new LambdaMooV17Codec();
+    codec.writeAtomic(database, world.snapshot(), List.of(), List.of());
+    world.close();
+
+    WorldTxn read = codec.read(database).world().begin();
+
+    assertEquals("ro\rot", read.object(0).orElseThrow().name());
+    assertEquals(source, read.object(0).orElseThrow().verbs().getFirst().programSource().strip());
+    assertEquals(values.stream().map(MooValue::toLiteral).toList(),
+        ((ListValue) read.readObjectProperty(0, "values").orElseThrow()).elements().stream()
+            .map(MooValue::toLiteral).toList());
   }
 
   @Test

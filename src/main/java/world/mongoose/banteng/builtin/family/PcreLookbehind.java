@@ -27,6 +27,17 @@ final class PcreLookbehind {
   private int position;
   private int groupCount;
   private int lookbehindDepth;
+  /** Where the innermost lookbehind whose width counts here starts, or -1 outside one. */
+  private int fixedFrom = -1;
+
+  /** PCRE2 error 125, whose description and index are PCRE2's own message and offset. */
+  static final class VariableWidthException extends PatternSyntaxException {
+    private static final long serialVersionUID = 1L;
+
+    private VariableWidthException(String pattern, int offset) {
+      super("lookbehind assertion is not fixed length", pattern, offset);
+    }
+  }
 
   private PcreLookbehind(String source) {
     this.source = source;
@@ -60,7 +71,13 @@ final class PcreLookbehind {
     int length = 0;
     skipComments();
     while (position < source.length() && !peek('|') && !peek(')')) {
-      length = add(length, quantified(item()));
+      // PCRE2 ignores a lookahead's quantifier, but not that of any other empty item.
+      boolean lookahead = isLookahead();
+      int width = quantified(item());
+      length = lookahead ? length : add(length, width);
+      if (length == VARIABLE && fixedFrom >= 0) {
+        throw new VariableWidthException(source, fixedFrom);
+      }
       skipComments();
     }
     return length;
@@ -96,7 +113,7 @@ final class PcreLookbehind {
     int repeated;
     if (current == '?' || current == '*' || current == '+') {
       copy(1);
-      repeated = length == 0 ? 0 : VARIABLE;
+      repeated = VARIABLE;
     } else if (current == '{' && countedQuantifierEnd() > 0) {
       int end = countedQuantifierEnd();
       String body = source.substring(position + 1, end);
@@ -107,7 +124,7 @@ final class PcreLookbehind {
       } else if (body.substring(0, comma).equals(body.substring(comma + 1))) {
         repeated = multiply(length, count(body.substring(0, comma)));
       } else {
-        repeated = length == 0 ? 0 : VARIABLE;
+        repeated = VARIABLE;
       }
     } else {
       return length;
@@ -294,7 +311,12 @@ final class PcreLookbehind {
   }
 
   private int backreference(Reference reference) {
-    int length = groupLengths.getOrDefault(reference.group(), VARIABLE);
+    Integer known = groupLengths.get(reference.group());
+    if (known == null && fixedFrom >= 0) {
+      // PCRE2 finds the width of a group that follows; here it is not known yet.
+      throw new PatternSyntaxException("reference to a later group", source, position);
+    }
+    int length = known == null ? VARIABLE : known;
     if (lookbehindDepth > 0 && length != VARIABLE) {
       output.append("(?:(?=\\").append(reference.group()).append(")[\\s\\S]{").append(length)
           .append("})");
@@ -332,20 +354,21 @@ final class PcreLookbehind {
       skipPastClose();
       return 0;
     }
-    if (source.startsWith("(?=", position) || source.startsWith("(?!", position)) {
+    int enclosing = fixedFrom;
+    if (isLookahead()) {
       copy(3);
+      fixedFrom = -1;
       groupBody();
+      fixedFrom = enclosing;
       return 0;
     }
     if (source.startsWith("(?<=", position) || source.startsWith("(?<!", position)) {
-      int start = position;
+      fixedFrom = position;
       copy(4);
       lookbehindDepth++;
-      List<Integer> branches = groupBody();
+      groupBody();
       lookbehindDepth--;
-      if (branches.contains(VARIABLE)) {
-        throw new PatternSyntaxException("lookbehind assertion is not fixed length", source, start);
-      }
+      fixedFrom = enclosing;
       return 0;
     }
     if (source.startsWith("(?(", position)) {
@@ -355,8 +378,7 @@ final class PcreLookbehind {
       } else {
         skipPastClose();
       }
-      groupBody();
-      return VARIABLE;
+      return equalLength(groupBody());
     }
     String name = captureName();
     if (name != null || !source.startsWith("(?", position)) {
@@ -371,9 +393,17 @@ final class PcreLookbehind {
       groupLengths.put(number, length);
       return length;
     }
-    if (isRecursionOrNamedReference()) {
+    if (source.startsWith("(?P=", position)) {
+      int end = source.indexOf(')', position);
+      if (end > 0) {
+        return backreference(new Reference(
+            end + 1, groupNumbers.getOrDefault(source.substring(position + 4, end), -1)));
+      }
+    }
+    if (isRecursion()) {
+      // Java has no recursion and refuses the pattern, whatever width is returned.
       skipPastClose();
-      return VARIABLE;
+      return 0;
     }
     int colon = optionEnd();
     if (colon > 0 && source.charAt(colon) == ')') {
@@ -415,13 +445,17 @@ final class PcreLookbehind {
     return source.indexOf(closing, position + 3);
   }
 
-  private boolean isRecursionOrNamedReference() {
+  private boolean isLookahead() {
+    return source.startsWith("(?=", position) || source.startsWith("(?!", position);
+  }
+
+  private boolean isRecursion() {
     if (position + 2 >= source.length()) {
       return false;
     }
     char kind = source.charAt(position + 2);
     return kind == 'R' || kind == '&' || kind == '+' || kind == '-' || isDigit(kind)
-        || source.startsWith("(?P=", position) || source.startsWith("(?P>", position);
+        || source.startsWith("(?P>", position);
   }
 
   /** Index of the ':' or ')' ending an inline option setting such as (?i or (?-x, or -1. */

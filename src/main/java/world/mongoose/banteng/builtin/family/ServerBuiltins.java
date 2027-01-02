@@ -75,7 +75,7 @@ public final class ServerBuiltins {
 
     public static void registerShutdownAndDatabase(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("shutdown", List.of(new CallShape(List.of(), List.of(STRING, ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> shutdown(call.arguments()));
+        registrar.builtin("shutdown", List.of(new CallShape(List.of(), List.of(STRING, ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(ServerBuiltins::shutdown);
         registrar.builtin("db_disk_size", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).irrevocable().implementation(call -> call.hosts().dbDiskSize().invoke(call));
         registrar.builtin("dump_database", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(ServerBuiltins::dumpDatabase);
     }
@@ -123,7 +123,14 @@ public final class ServerBuiltins {
                                 "options",
                                 new ListValue(
                                         List.of(
+                                                versionPair("NETWORK_PROTOCOL", StringValue.of("NP_TCP")),
                                                 versionPair("OUTBOUND_NETWORK", StringValue.of("ON")),
+                                                versionPair("MAX_QUEUED_OUTPUT",
+                                                        new IntegerValue(BuiltinCatalog.DEFAULT_MAX_QUEUED_OUTPUT)),
+                                                versionPair("MAX_QUEUED_INPUT", new IntegerValue(ConnectionBuiltins.MAX_QUEUED_INPUT)),
+                                                versionPair("MAX_LINE_BYTES", new IntegerValue(ConnectionBuiltins.MAX_LINE_BYTES)),
+                                                // Toast lists a macro defined as a number in a list.
+                                                versionPair("PLAYER_HUH", new ListValue(List.of(new IntegerValue(0)))),
                                                 versionPair("PROMOTE_NUMBERS", StringValue.of("OFF"))))),
                         versionPair("source", new ListValue(List.of(versionPair("vcs", StringValue.of("git")))))));
     }
@@ -132,34 +139,32 @@ public final class ServerBuiltins {
         return new ListValue(List.of(StringValue.of(name), value));
     }
 
+    /** Toast version.cc server_version_full: a component names a pair's value or a string itself. */
     private static Optional<MooValue> versionPath(ListValue tree, String path) {
-        ListValue current = tree;
+        MooValue current = tree;
         int start = 0;
-        while (true) {
+        do {
             int slash = path.indexOf('/', start);
             String component = slash < 0 ? path.substring(start) : path.substring(start, slash);
+            if (!(current instanceof ListValue level)) {
+                return Optional.empty();
+            }
             MooValue found = null;
-            for (MooValue item : current.elements()) {
-                if (item instanceof ListValue pair
-                        && pair.size() == 2
-                        && pair.elements().getFirst() instanceof StringValue key
-                        && key.text().equals(component)) {
-                    found = pair.elements().get(1);
+            for (MooValue item : level.elements()) {
+                boolean pair = item instanceof ListValue entry && entry.size() == 2;
+                MooValue name = pair ? ((ListValue) item).elements().getFirst() : item;
+                if (name instanceof StringValue key && key.text().equals(component)) {
+                    found = pair ? ((ListValue) item).elements().get(1) : item;
                     break;
                 }
             }
             if (found == null) {
                 return Optional.empty();
             }
-            if (slash < 0) {
-                return Optional.of(found);
-            }
-            if (!(found instanceof ListValue nested) || slash == path.length() - 1) {
-                return Optional.empty();
-            }
-            current = nested;
-            start = slash + 1;
-        }
+            current = found;
+            start = slash < 0 ? path.length() : slash + 1;
+        } while (start < path.length());
+        return Optional.of(current);
     }
 
     private static ListValue functionInfoDescription(BuiltinSpec spec) {
@@ -278,11 +283,17 @@ public final class ServerBuiltins {
         return BuiltinResult.value(new ListValue(result));
     }
 
-    private static BuiltinResult shutdown(List<MooValue> arguments) {
+    private static BuiltinResult shutdown(BuiltinCall call) {
+        List<MooValue> arguments = call.arguments();
         if (arguments.size() == 2 && arguments.get(1).isTruthy()) {
             return new BuiltinResult.Panic(((StringValue) arguments.getFirst()).text());
         }
-        return new BuiltinResult.Shutdown();
+        long programmer = call.programmer();
+        // Toast server.cc object_name.
+        String caller = call.world().object(programmer)
+                .map(object -> object.name() + " (#" + programmer + ")").orElse("#" + programmer);
+        return new BuiltinResult.Shutdown("shutdown() called by " + caller
+                + (arguments.isEmpty() ? "" : ": " + ((StringValue) arguments.getFirst()).text()));
     }
 
     private static BuiltinResult objectBytes(MooValue target, WorldTxn world, long programmer) {

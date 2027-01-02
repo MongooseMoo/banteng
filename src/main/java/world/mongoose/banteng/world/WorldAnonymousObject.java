@@ -15,7 +15,7 @@ public record WorldAnonymousObject(
   public WorldAnonymousObject {
     Objects.requireNonNull(name, "name");
     parents = List.copyOf(parents);
-    verbs = List.copyOf(verbs);
+    verbs = WorldVerbs.copyOf(verbs);
     properties = WorldProperties.copyOf(properties);
   }
 

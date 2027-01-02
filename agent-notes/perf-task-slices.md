@@ -5,7 +5,10 @@ Plan: "once it is merged, then work strictly on performance -- this is unuseably
 - [x] Stop the garbage scan and checkpoints from holding up tasks: `unit.sh banteng-perf`. Done when neither runs long on the scheduler thread in a Mongoose recording and every unit test passes. | Evidence: all garbage scans together took 0.5 s in the recording, checkpoints were written on the moo-checkpoint thread, and the whole unit test task succeeded.
 - [x] Make verb calls, builtin calls and list and map writes cheaper: `opbench.py`. Done when a verb call is near ToastStunt and a map write no longer copies the map. | Evidence: a verb call takes 0.4 microseconds against ToastStunt's 0.3, and a write to a map of 1000 takes 0.7 against 8.8.
 - [x] Check that first part whole: `try.sh banteng-perf 12`. Done when nothing fails. | Evidence: 16392 conformance tests passed, 0 failed, 21 skipped, the same skips as on master; `gradlew check` succeeded.
-- [ ] Merge that first part: `gh pr create`. Done when CI is green and it has merged.
+- [x] Merge that first part: `gh pr create`. Done when CI is green and it has merged. | Evidence: PR #145 is merged, with all six checks green.
+- [x] Make property, list and builtin work cheaper: `opbench.py`. Done when a property write costs half of what it did after the first part and every unit test passes. | Evidence: a property write takes 392 ns against 1097 after the first part, and the whole unit test task succeeded.
+- [x] Check that second part whole: `try.sh banteng-perf2 12`. Done when nothing fails. | Evidence: 16392 conformance tests passed, 0 failed, 21 skipped, the same skips as on master; `gradlew check` from a clean build folder succeeded.
+- [ ] Merge that second part: `gh pr create`. Done when CI is green and it has merged.
 - [ ] Speed up the interpreter's basic operations: `opbench.py`. Done when each is near ToastStunt or Barn.
 - [ ] Run every unit test and the whole conformance suite: `try.sh banteng-perf 12`. Done when nothing fails.
 - [ ] Open the PR with before and after numbers: `gh pr create`. Done when CI is green and it has merged.
@@ -19,31 +22,31 @@ machine and the same file.
 ## State
 
 Measured in WSL with no outside network, during the first minute or so after start. "Before" and
-ToastStunt are one run; "this branch" gives both of its two runs.
+ToastStunt are one run; each part gives both of its two runs.
 
-| | ToastStunt | Banteng before | This branch |
-| --- | --- | --- | --- |
-| look, median | 0.07 s | 0.29 s | 0.09 s, 0.09 s |
-| look, worst | 1.9 s | 12.9 s | 2.8 s, 2.9 s |
-| unknown command, median | 0.05 s | 0.09 s | 0.13 s, 0.07 s |
-| unknown command, worst | 1.5 s | 12.6 s | 3.0 s, 4.5 s |
-| greeting after start | 10.2 s | 23.5 s | 18.6 s, 17.9 s |
+| | ToastStunt | Banteng before | First part | Second part |
+| --- | --- | --- | --- | --- |
+| look, median | 0.07 s | 0.29 s | 0.09 s, 0.09 s | 0.06 s, 0.09 s |
+| look, worst | 1.9 s | 12.9 s | 2.8 s, 2.9 s | 2.3 s, 3.5 s |
+| unknown command, median | 0.05 s | 0.09 s | 0.13 s, 0.07 s | 0.07 s, 0.05 s |
+| unknown command, worst | 1.5 s | 12.6 s | 3.0 s, 4.5 s | 3.0 s, 2.9 s |
+| greeting after start | 10.2 s | 23.5 s | 18.6 s, 17.9 s | 17.4 s, 17.0 s |
 
 Basic operations, in nanoseconds per pass:
 
-| | ToastStunt | Barn | Banteng before | This branch |
-| --- | --- | --- | --- | --- |
-| empty loop | 10 | 12 | 119 | 54 |
-| add | 33 | 39 | 300 | 198 |
-| property read | 134 | 252 | 533 | 297 |
-| property write | 90 | 415 | 1347 | 1097 |
-| verb call | 324 | 446 | 2436 | 425 |
-| verb call with arguments | 581 | 1133 | 4027 | 889 |
-| `length()` | 83 | 111 | 3146 | 308 |
-| `respond_to()` | 338 | 329 | 4575 | 615 |
-| append to a list of up to 100 | 300 | 187 | 1095 | 738 |
-| set an element of a list of 100 | 482 | 649 | 2822 | 1080 |
-| write to a map of 1000 | 8794 | 554 | 62044 | 737 |
+| | ToastStunt | Barn | Banteng before | First part | Second part |
+| --- | --- | --- | --- | --- | --- |
+| empty loop | 10 | 12 | 119 | 54 | 38 |
+| add | 33 | 39 | 300 | 198 | 141 |
+| property read | 134 | 252 | 533 | 297 | 281 |
+| property write | 90 | 415 | 1347 | 1097 | 392 |
+| verb call | 324 | 446 | 2436 | 425 | 418 |
+| verb call with arguments | 581 | 1133 | 4027 | 889 | 844 |
+| `length()` | 83 | 111 | 3146 | 308 | 268 |
+| `respond_to()` | 338 | 329 | 4575 | 615 | 575 |
+| append to a list of up to 100 | 300 | 187 | 1095 | 738 | 380 |
+| set an element of a list of 100 | 482 | 649 | 2822 | 1080 | 446 |
+| write to a map of 1000 | 8794 | 554 | 62044 | 737 | 657 |
 
 ## Decisions and why
 
@@ -79,7 +82,76 @@ Basic operations, in nanoseconds per pass:
 - Some tasks of `#0:server_started` and `#9655:wake` run for 3 seconds on Banteng, the whole limit.
 - Two reads of the thread CPU time made up most of the 3 microseconds of every builtin call.
 
+- The long waits of the first two minutes are turns of `#0:server_started`, which pauses by ticks, not
+  by time. Each turn is a fixed amount of work, so only a faster interpreter shortens it. Measured
+  from 120 s after start on the first part, the worst look was 0.48 s and the median 0.07 s.
+- The scheduler lets results out one at a time, in order, so a finished early run of `look` still
+  waits for the turn in progress. ToastStunt makes it wait too.
+- An ahead-of-time cache (`-XX:AOTCacheOutput`, trained on one Mongoose run) took 2.4 s off the load
+  and 3.9 s off the greeting in one run.
+
+- `ordinaryZeroDelayWakeRunsWhileAnAnonymousFinalizerReads` failed once in CI. Players take turns, so
+  its reader could finish before the observer woke: 2759 of 4000 repeats failed on two processors on
+  the first part too. It now waits for the observer, and 4000 of 4000 repeats pass.
+
+The conformance suite's `main` gained six tests while the second part was being checked, and Banteng
+failed them. The fix is in the second part's PR. As in ToastStunt's `server.cc` and `network.cc`,
+`listen()` returns the description it was given (0 stays 0), `listeners()` lists that and `unlisten()`
+takes it; an empty interface name is `E_QUOTA`; and a failed host lookup raises `E_INVARG` with
+"getaddrinfo error" and the resolver's words. Banteng still ignores `listen()`'s `tls` option and
+opens a plain listener, as it did before.
+
+While that PR waited in the merge queue the suite gained 66 more files, written against ToastStunt
+2.8.1, and 146 of their tests and later ones failed. About 100 were real differences; the rest were
+tests run after one that had left a server option changed. What was fixed, in the second part's PR:
+
+- Any programmer could set the name, owner and `r`, `w`, `f` and `a` flags of any permanent object.
+  ToastStunt's rules now hold, and `$server_options.protect_NAME` counts for built-in properties.
+- `sqlite_query()`, `sqlite_execute()` and `curl()` with threads off could run in an early run that
+  was then thrown away and run again. They now wait for the task's turn.
+- `max_background_threads` limits threaded builtins. A killed task's thread counts until it ends.
+- `handle_lagging_task` takes the place of the error hook of the run it reports; the error hook is
+  called only if it fails too. All three hooks keep the failed task's number and `task_local()`.
+- A task out of ticks or seconds shows its player ToastStunt's whole traceback, not one line.
+- Any stored text with a carriage return stopped every checkpoint, because the writer refused it, and
+  the reader ended lines at one. Only a newline ends a line now, as in `db_io.cc`. Infinities and NaN
+  read back too.
+- A booted player's input queue stays connected until `user_disconnected` first stops.
+- Login messages, intrinsic commands, connection options, change logging, damaged databases, exec's
+  process table, crypt salts, JSON numbers, NaN signs, lookbehind errors, numbers cut to 32 bits,
+  handle and sort order, and what `pass()` goes by all follow ToastStunt's source.
+
+Still different, and in no test: the traceback line of code run by `eval()` shows programmer #-1 and
+the source line, where ToastStunt shows the real programmer and counts one line to a statement;
+`file_list()` is alphabetical; PCRE2's own text is given only for lookbehind errors; no TLS.
+
+A newline in stored text still makes the checkpoint fail. The format has no way to write one:
+ToastStunt writes it raw, so the rest of the text reads back as the next line.
+
+A suite copy that fetches from a folder on this machine goes stale without a word. Fetch it from
+GitHub, and compare its commit with GitHub's before believing a result.
+
+## Second part, on `perf/property-writes`
+
+- A stack frame keeps what `callers()` shows for it, an object indexes its verbs' names when it has
+  six or more, and `properties()` keeps its list. These took a third of some long turns.
+- Changed records are kept in `SharingMap`, which copies one path per change, instead of a hash
+  table copied whole. The world's whole table is copied every 4096 changed objects, not every 128.
+- `FastOps` runs the commonest instructions in one small loop, as Barn's dispatch does. It looks at
+  the operands first and leaves anything unusual, every error included, untouched for `MooVm`.
+- A list grown by appending shares its array with the list it grew from. Only one list can take the
+  free place after its end; any other copies.
+- Changing a property's value keeps the index of names, the list of defined names and the owners.
+  The index mixes its hashes, because names that are numbers collided in Java's own table.
+- A write keeps what the transaction remembers of the other objects it read. It forgets the WAIF
+  property definitions only when names, parents or a colon-named value changed: a clear WAIF slot
+  keeps a copy of the class's value.
+- Each task segment in a recording says how many ticks it used. A long turn of
+  `#0:server_started` uses 8 to 10 million, at 225 to 370 ns each.
+- The parallel collector, compact object headers and a fixed heap were each tried for one run. None
+  shortened the waits.
+
 ## Next step
 
-Property writes, at twelve times ToastStunt. Then the tasks that still run for 3 seconds, startup,
-and the memory Banteng uses (9 to 10 GB here, ToastStunt 1.2 GB).
+The costs of one tick: property reads, builtin calls and verb calls are each two or three times
+ToastStunt's. Then startup, and the memory Banteng uses (8 to 10 GB here, ToastStunt 1.2 GB).

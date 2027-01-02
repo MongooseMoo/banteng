@@ -14,6 +14,9 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.concurrent.Callable;
+import java.util.function.Function;
+import java.util.function.LongBinaryOperator;
+import java.util.function.LongSupplier;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
@@ -55,9 +58,15 @@ public final class VmState {
   public VmState(TaskOrigin origin, TaskBudget budget) {
     this.origin = Objects.requireNonNull(origin, "origin");
     this.budget = Objects.requireNonNull(budget, "budget");
+    secondsLeft = budget::remainingSeconds;
   }
 
   public TaskBudget budget() { return budget; }
+
+  // What every builtin call of this task is given.
+  final LongSupplier secondsLeft;
+  final Function<Boolean, ListValue> callersSource = this::callers;
+  final LongBinaryOperator stagedOutputLength = effects::stagedBufferedOutputLength;
 
   public EffectOutbox effects() { return effects; }
 
@@ -70,7 +79,7 @@ public final class VmState {
   /** Returns an immutable stack snapshot with the top operand first. */
   public List<MooValue> operandStack() {
     Frame frame = frames.peekFirst();
-    return frame == null ? List.of() : List.copyOf(frame.operandStack);
+    return frame == null ? List.of() : frame.operandStack.topDown();
   }
 
   /** Returns whether execution is running, returned, or ended in a MOO error. */
@@ -142,14 +151,12 @@ public final class VmState {
   void abortTickExhaustion() {
     dropUncaughtReport();
     pendingError = Optional.empty();
-    effects.stageOutput("Task ran out of ticks");
     outcome = Outcome.ABORTED;
   }
 
   void abortSecondsExhaustion() {
     dropUncaughtReport();
     pendingError = Optional.empty();
-    effects.stageOutput("Task ran out of seconds");
     outcome = Outcome.SECONDS_EXHAUSTED;
   }
 
@@ -166,6 +173,10 @@ public final class VmState {
           origin.calledVerb(), origin.fullVerbName(), Optional.empty(), OptionalLong.empty(),
           OptionalLong.empty(), OptionalLong.empty(), OptionalLong.empty(), Optional.empty(), origin.debug(), origin.player()));
     }
+  }
+
+  public long remainingTicks() {
+    return budget.remainingTicks();
   }
 
   Frame currentFrame() {
@@ -235,32 +246,27 @@ public final class VmState {
   ListValue callers(boolean lineNumbers) {
     List<MooValue> callers = new ArrayList<>();
     boolean current = true;
-    List<Frame> stack = List.copyOf(frames);
-    for (int index = 0; index < stack.size(); index++) {
-      Frame frame = stack.get(index);
+    @Nullable Frame called = null;
+    for (Frame frame : frames) {
+      if (called != null) {
+        called.builtinStackFrame(frame, lineNumbers).ifPresent(callers::add);
+      }
+      called = frame;
       if (!current) {
-        List<MooValue> fields = new ArrayList<>();
-        fields.add(frame.receiver);
-        fields.add(StringValue.of(frame.calledVerb));
-        fields.add(new ObjectValue(frame.programmer));
-        fields.add(frame.verbLocation);
-        fields.add(new ObjectValue(frame.player));
+        ListValue caller = frame.callerEntry();
         if (lineNumbers) {
           int callInstruction =
               Math.max(
                   0,
                   Math.min(
                       frame.instructionPointer - 1, frame.program.instructions().size() - 1));
-          fields.add(
+          caller = caller.append(
               new world.mongoose.banteng.value.MooValue.IntegerValue(
                   frame.program.instructions().get(callInstruction).sourceLine()));
         }
-        callers.add(new ListValue(fields));
+        callers.add(caller);
       } else {
         current = false;
-      }
-      if (index + 1 < stack.size()) {
-        frame.builtinStackFrame(stack.get(index + 1), lineNumbers).ifPresent(callers::add);
       }
     }
     return new ListValue(callers);
@@ -491,6 +497,7 @@ public final class VmState {
         List.copyOf(effects.forcedInputRequests),
         List.copyOf(effects.notificationRequests),
         List.copyOf(effects.checkpointRequests),
+        List.copyOf(effects.logLines),
         List.copyOf(effects.anonymousCollectionDeferrals),
         outcome,
         returnValue,
@@ -535,6 +542,7 @@ public final class VmState {
     state.effects.forcedInputRequests.addAll(snapshot.forcedInputRequests());
     state.effects.notificationRequests.addAll(snapshot.notificationRequests());
     state.effects.checkpointRequests.addAll(snapshot.checkpointRequests());
+    state.effects.logLines.addAll(snapshot.logLines());
     state.effects.anonymousCollectionDeferrals.addAll(snapshot.anonymousCollectionDeferrals());
     state.outcome = snapshot.outcome();
     state.returnValue = snapshot.returnValue();
@@ -581,12 +589,12 @@ public final class VmState {
               context.collection(), context.key(), context.operandDepth()));
     }
     Map<Integer, VmSnapshot.LoopState> loops = new LinkedHashMap<>();
-    frame.loops.forEach(
+    frame.loops().forEach(
         (instruction, cursor) ->
             loops.put(instruction, cursor.snapshot()));
     return new VmSnapshot.Frame(
         frame.program,
-        List.copyOf(frame.operandStack),
+        frame.operandStack.topDown(),
         indexStates,
         frame.namedLocals(),
         handlers,
@@ -631,9 +639,9 @@ public final class VmState {
             snapshot.threadMode(), snapshot.player());
     frame.builtinContinuation = snapshot.builtinContinuation();
     frame.temporary = snapshot.temporary();
-    frame.operandStack.addAll(snapshot.operandStack());
+    frame.operandStack.restoreTopDown(snapshot.operandStack());
     for (VmSnapshot.IndexState index : snapshot.indexCollections()) {
-      frame.indexCollections.addLast(
+      frame.indexCollections.add(
           new IndexContext(index.collection(), index.key(), index.operandDepth()));
     }
     for (VmSnapshot.HandlerState handler : snapshot.handlers()) {
@@ -641,7 +649,7 @@ public final class VmState {
           new ActiveHandler(handler.specification(), handler.operandDepth());
       restored.phase = HandlerPhase.valueOf(handler.phase().name());
       restored.selector = handler.selector();
-      frame.handlers.addLast(restored);
+      frame.handlers.add(restored);
     }
     frame.finallyContinuations.addAll(snapshot.finallyStates());
     snapshot
@@ -656,7 +664,7 @@ public final class VmState {
                     case VmSnapshot.RangeLoop range ->
                         new RangeCursor(range.kind(), range.next(), range.end());
                   };
-              frame.loops.put(instruction, cursor);
+              frame.startLoop(instruction, cursor);
             });
     frame.instructionPointer = snapshot.instructionPointer();
     return frame;
@@ -721,7 +729,8 @@ public final class VmState {
       while (finallyContinuations.size() > finallyBodies) {
         finallyContinuations.pop();
       }
-      if (!loops.isEmpty()) {
+      if (loops != null) {
+        recentLoopAt = -1;
         loops.keySet().removeIf(iterate -> target < iterate
             || target >= program.instructions().get(iterate).operand().orElseThrow());
       }
@@ -765,14 +774,39 @@ public final class VmState {
     }
 
     final BytecodeProgram program;
-    final Deque<MooValue> operandStack = new ArrayDeque<>();
-    // Most frames never use the next three, so they start without room.
-    final Deque<IndexContext> indexCollections = new ArrayDeque<>(0);
+    final OperandStack operandStack = new OperandStack();
+    final FrameStack<IndexContext> indexCollections = new FrameStack<>();
     /** One value per slot of the program; {@link NoneValue#NONE} is an unassigned variable. */
     final MooValue[] locals;
-    final Deque<ActiveHandler> handlers = new ArrayDeque<>(0);
-    final Deque<VmSnapshot.FinallyState> finallyContinuations = new ArrayDeque<>(0);
-    final Map<Integer, LoopCursor> loops = new LinkedHashMap<>();
+    final FrameStack<ActiveHandler> handlers = new FrameStack<>();
+    final FrameStack<VmSnapshot.FinallyState> finallyContinuations = new FrameStack<>();
+    /** The loops in progress by the position of their instruction. */
+    private @Nullable Map<Integer, LoopCursor> loops;
+    private int recentLoopAt = -1;
+    private @Nullable LoopCursor recentLoop;
+
+    @Nullable LoopCursor loopAt(int instruction) {
+      if (instruction != recentLoopAt) {
+        recentLoop = loops == null ? null : loops.get(instruction);
+        recentLoopAt = instruction;
+      }
+      return recentLoop;
+    }
+
+    Map<Integer, LoopCursor> loops() {
+      return loops == null ? Map.of() : loops;
+    }
+
+    void startLoop(int instruction, LoopCursor cursor) {
+      recentLoopAt = -1;
+      if (loops == null) loops = new LinkedHashMap<>();
+      loops.put(instruction, cursor);
+    }
+
+    void endLoop(int instruction) {
+      recentLoopAt = -1;
+      if (loops != null) loops.remove(instruction);
+    }
     final ReturnMode returnMode;
     Optional<BuiltinContinuation> builtinContinuation = Optional.empty();
     Optional<MooValue> temporary = Optional.empty();
@@ -791,6 +825,19 @@ public final class VmState {
     long programmer;
     boolean threadMode;
     int instructionPointer;
+
+    private @Nullable ListValue callerEntry;
+
+    /** What callers() shows for this frame; only its programmer can change. */
+    ListValue callerEntry() {
+      ListValue entry = callerEntry;
+      if (entry == null || ((ObjectValue) entry.elements().get(2)).value() != programmer) {
+        entry = new ListValue(List.of(receiver, StringValue.of(calledVerb),
+            new ObjectValue(programmer), verbLocation, new ObjectValue(player)));
+        callerEntry = entry;
+      }
+      return entry;
+    }
 
     Optional<ListValue> builtinStackFrame(Frame parent, boolean lines) {
       return VmSnapshot.builtinStackFrame(builtinContinuation,
@@ -941,6 +988,28 @@ public final class VmState {
       this.kind = kind;
       this.next = next;
       this.end = end;
+    }
+
+    /** Gives the loop variable its next value, unless this needs more than a plain step. */
+    boolean advance(MooValue[] locals, BytecodeProgram.Instruction instruction) {
+      long value;
+      long last;
+      if (next instanceof MooValue.IntegerValue from && end instanceof MooValue.IntegerValue to) {
+        value = from.value();
+        last = to.value();
+      } else if (next instanceof ObjectValue from && end instanceof ObjectValue to) {
+        value = from.value();
+        last = to.value();
+      } else {
+        return false;
+      }
+      if (value > last || value == Long.MAX_VALUE || instruction.localSlots().size() != 1) {
+        return false;
+      }
+      locals[instruction.localSlots().getFirst()] = next;
+      next = kind == VmSnapshot.RangeKind.INTEGER
+          ? new MooValue.IntegerValue(value + 1) : new ObjectValue(value + 1);
+      return true;
     }
 
     @Override

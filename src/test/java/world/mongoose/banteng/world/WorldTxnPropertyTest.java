@@ -7,10 +7,43 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Random;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import org.junit.jupiter.api.Test;
 
 final class WorldTxnPropertyTest {
+  @Test
+  void readsAfterWritesSeeTheNewestValues() {
+    Random random = new Random(11);
+    WorldTxn txn = root(140).begin();
+    String[] names = new String[140];
+    for (int id = 0; id < names.length; id++) names[id] = "object-" + id;
+    for (int step = 0; step < 4000; step++) {
+      // Numbers 64 apart share a place among the objects read lately.
+      int id = random.nextInt(4) + 64 * random.nextInt(3);
+      id = Math.min(id, names.length - 1);
+      if (random.nextInt(3) == 0) {
+        names[id] = "step-" + step;
+        txn.writeObjectProperty(id, "name", string(names[id]));
+      }
+      int other = Math.min(random.nextInt(4) + 64 * random.nextInt(3), names.length - 1);
+      assertEquals(names[other], txn.object(other).orElseThrow().name());
+    }
+  }
+
+  @Test
+  void whatIsReadAfterAWriteStillConflicts() {
+    WorldTxn root = root(8);
+    WorldTxn reader = root.begin();
+    WorldTxn writer = root.begin();
+    assertTrue(reader.object(1).isPresent());
+    reader.writeObjectProperty(1, "name", string("mine"));
+    assertEquals("object-5", reader.object(5).orElseThrow().name());
+    writer.writeObjectProperty(5, "name", string("theirs"));
+    assertTrue(writer.commit().isCommitted());
+    assertEquals(WorldTxn.Status.CONFLICT, reader.commit().status());
+  }
+
   @Test
   void allOverlappingWritesConflictWithoutPartialPublication() {
     for (int first = 0; first < 8; first++) {

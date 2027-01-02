@@ -1,12 +1,10 @@
 package world.mongoose.banteng.builtin.family;
 import java.io.IOException;
-import java.net.ConnectException;
-import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -39,6 +37,10 @@ public final class ConnectionBuiltins {
     private static final Set<ArgType> INTEGER = Set.of(ArgType.INTEGER);
     private static final Set<ArgType> STRING = Set.of(ArgType.STRING);
     private static final Set<ArgType> OBJECT = Set.of(ArgType.OBJECT);
+
+    /** Toast's options.h limits on a connection's waiting input and on one line of it. */
+    public static final int MAX_QUEUED_INPUT = 65_536;
+    public static final int MAX_LINE_BYTES = 5_242_880;
 
     private ConnectionBuiltins() {
     }
@@ -101,7 +103,7 @@ public final class ConnectionBuiltins {
         registrar.builtin("force_input", List.of(new CallShape(List.of(OBJECT, STRING), List.of(ANY), Optional.empty()))).irrevocable().implementation(call -> forceInput(call.arguments(), call.world(), call.programmer()));
         registrar.builtin("listen", List.of(
                 new CallShape(
-                        List.of(OBJECT, ANY), List.of(Set.of(ArgType.MAP)), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> listen(listenerControl, call.arguments(), call.world()));
+                        List.of(OBJECT, ANY), List.of(Set.of(ArgType.MAP)), Optional.empty()))).irrevocable().implementation(call -> listen(listenerControl, call));
         registrar.builtin("listeners", List.of(new CallShape(List.of(), List.of(ANY), Optional.empty()))).irrevocable().implementation(call -> listeners(listenerControl, call.arguments()));
         registrar.builtin("unlisten", List.of(new CallShape(List.of(ANY), List.of(ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> unlisten(listenerControl, call.arguments()));
         registrar.builtin("open_network_connection", List.of(
@@ -252,15 +254,7 @@ public final class ConnectionBuiltins {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         ConnectionOption option =
-                switch (((StringValue) arguments.get(1)).text().toLowerCase(Locale.ROOT)) {
-                    case "hold-input" -> ConnectionOption.HOLD_INPUT;
-                    case "flush-command" -> ConnectionOption.FLUSH_COMMAND;
-                    case "disable-oob" -> ConnectionOption.DISABLE_OOB;
-                    case "binary" -> ConnectionOption.BINARY;
-                    case "keep-alive" -> ConnectionOption.KEEP_ALIVE;
-                    case "intrinsic-commands" -> ConnectionOption.INTRINSIC_COMMANDS;
-                    default -> null;
-                };
+                ConnectionOption.named(((StringValue) arguments.get(1)).text()).orElse(null);
         if (option == null) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
@@ -280,40 +274,41 @@ public final class ConnectionBuiltins {
         return invocationHosts.setConnectionOption().set(target, option, value);
     }
 
+    /** The server's own commands, in the order connection_options() lists them. */
+    private static final List<String> INTRINSIC_COMMANDS =
+            List.of(".program", "PREFIX", "SUFFIX", "OUTPUTPREFIX", "OUTPUTSUFFIX");
+
+    /**
+     * The intrinsic command a word names. Only .program may be shortened, to .pr at least, or
+     * written in another case (Toast tasks.cc ICMD_FOR_EACH).
+     */
+    public static Optional<String> intrinsicCommand(String word) {
+        if (word.length() >= 3 && ".program".regionMatches(true, 0, word, 0, word.length())) {
+            return Optional.of(".program");
+        }
+        return INTRINSIC_COMMANDS.contains(word) ? Optional.of(word) : Optional.empty();
+    }
+
     private static Optional<ListValue> normalizeIntrinsicCommands(MooValue value) {
         List<String> enabled = new ArrayList<>();
         if (value instanceof IntegerValue integer) {
             if (integer.isTruthy()) {
-                enabled.addAll(List.of(".program", "PREFIX", "SUFFIX", "OUTPUTPREFIX", "OUTPUTSUFFIX"));
+                enabled.addAll(INTRINSIC_COMMANDS);
             }
         } else if (value instanceof ListValue list) {
             for (MooValue element : list.elements()) {
-                if (!(element instanceof StringValue string)) {
+                Optional<String> command = element instanceof StringValue string
+                        ? intrinsicCommand(string.text()) : Optional.empty();
+                if (command.isEmpty()) {
                     return Optional.empty();
                 }
-                String requested = string.text();
-                String canonical =
-                        List.of(".program", "PREFIX", "SUFFIX", "OUTPUTPREFIX", "OUTPUTSUFFIX").stream()
-                                .filter(name -> name.equalsIgnoreCase(requested))
-                                .findFirst()
-                                .orElse(null);
-                if (canonical == null) {
-                    return Optional.empty();
-                }
-                if (!enabled.contains(canonical)) {
-                    enabled.add(canonical);
-                }
+                enabled.add(command.orElseThrow());
             }
         } else {
             return Optional.empty();
         }
-        List<MooValue> commands = new ArrayList<>();
-        for (String canonical : List.of(".program", "PREFIX", "SUFFIX", "OUTPUTPREFIX", "OUTPUTSUFFIX")) {
-            if (enabled.contains(canonical)) {
-                commands.add(StringValue.of(canonical));
-            }
-        }
-        return Optional.of(new ListValue(commands));
+        return Optional.of(new ListValue(INTRINSIC_COMMANDS.stream()
+                .filter(enabled::contains).<MooValue>map(StringValue::of).toList()));
     }
 
     private static BuiltinResult forceInput(
@@ -327,59 +322,62 @@ public final class ConnectionBuiltins {
                 arguments.size() > 2 && arguments.get(2).isTruthy());
     }
 
-    private static BuiltinResult listen(Optional<ListenerControl> listenerControl, List<MooValue> arguments, WorldTxn world) {
+    /** Toast server.cc bf_listen, which checks the options' types before the permission. */
+    private static BuiltinResult listen(Optional<ListenerControl> listenerControl, BuiltinCall call) {
+        List<MooValue> arguments = call.arguments();
         ObjectValue handler = (ObjectValue) arguments.getFirst();
-        if (world.object(handler.value()).isEmpty()) {
-            return BuiltinResult.error(ErrorValue.E_INVARG);
+        MapValue options = arguments.size() == 3 ? (MapValue) arguments.get(2) : new MapValue(Map.of());
+        String wrongOption = null;
+        if (options.get(StringValue.of("certificate"))
+                .filter(path -> !(path instanceof StringValue)).isPresent()) {
+            wrongOption = "Certificate path should be a string";
+        }
+        if (options.get(StringValue.of("key"))
+                .filter(path -> !(path instanceof StringValue)).isPresent()) {
+            wrongOption = "Private key path should be a string";
+        }
+        if (wrongOption != null) {
+            return refused(ErrorValue.E_INVARG, wrongOption);
+        }
+        if (!call.world().isWizard(call.programmer())) {
+            return refused(ErrorValue.E_PERM);
+        }
+        if (call.world().object(handler.value()).isEmpty() || listenerControl.isEmpty()) {
+            return refused(ErrorValue.E_INVARG);
         }
         if (!(arguments.get(1) instanceof IntegerValue descriptor)) {
-            return BuiltinResult.error(ErrorValue.E_TYPE);
+            return refused(ErrorValue.E_TYPE);
         }
         if (descriptor.value() < 0) {
             // network.cc make_listener: getaddrinfo() refuses a negative port.
-            return BuiltinResult.error(ErrorValue.E_QUOTA);
+            return refused(ErrorValue.E_QUOTA);
         }
-        boolean printMessages =
-                arguments.size() == 3
-                        && ((MapValue) arguments.get(2))
-                        .get(StringValue.of("print-messages"))
-                        .map(MooValue::isTruthy)
-                        .orElse(false);
-        boolean ipv6 =
-                arguments.size() == 3
-                        && ((MapValue) arguments.get(2))
-                        .get(StringValue.of("ipv6"))
-                        .map(MooValue::isTruthy)
-                        .orElse(false);
-        String interfaceAddress =
-                arguments.size() == 3
-                        ? ((MapValue) arguments.get(2))
-                        .get(StringValue.of("interface"))
-                        .filter(StringValue.class::isInstance)
-                        .map(StringValue.class::cast)
-                        .map(StringValue::text)
-                        .orElse("")
-                        : "";
-        if (listenerControl.isEmpty()) {
-            return BuiltinResult.error(ErrorValue.E_INVARG);
-        }
-        final int port;
+        Optional<String> interfaceAddress = options.get(StringValue.of("interface"))
+                .filter(StringValue.class::isInstance)
+                .map(StringValue.class::cast)
+                .map(StringValue::text);
         try {
-            port = Math.toIntExact(descriptor.value());
-        } catch (ArithmeticException invalid) {
-            return BuiltinResult.error(ErrorValue.E_INVARG);
-        }
-        try {
-            return BuiltinResult.value(
-                    new IntegerValue(
-                            listenerControl
-                                    .orElseThrow()
-                                    .listen(handler.value(), port, ipv6, printMessages, interfaceAddress)));
-        } catch (IllegalArgumentException invalid) {
-            return BuiltinResult.error(ErrorValue.E_INVARG);
+            return BuiltinResult.value(new IntegerValue(listenerControl.orElseThrow().listen(
+                    handler.value(), Math.toIntExact(descriptor.value()), isTrue(options, "ipv6"),
+                    isTrue(options, "print-messages"), interfaceAddress)));
+        } catch (ArithmeticException | IllegalArgumentException invalid) {
+            return refused(ErrorValue.E_INVARG);
         } catch (IOException bindFailure) {
-            return BuiltinResult.error(ErrorValue.E_QUOTA);
+            return refused("Permission denied".equals(bindFailure.getMessage())
+                    ? ErrorValue.E_PERM : ErrorValue.E_QUOTA);
         }
+    }
+
+    private static boolean isTrue(MapValue options, String name) {
+        return options.get(StringValue.of(name)).map(MooValue::isTruthy).orElse(false);
+    }
+
+    private static BuiltinResult refused(ErrorValue error) {
+        return refused(error, error.description());
+    }
+
+    private static BuiltinResult refused(ErrorValue error, String message) {
+        return BuiltinResult.raised(error, StringValue.of(message), new IntegerValue(0));
     }
 
     private static BuiltinResult listeners(Optional<ListenerControl> listenerControl, List<MooValue> arguments) {
@@ -389,20 +387,17 @@ public final class ConnectionBuiltins {
         MooValue filter = arguments.isEmpty() ? null : arguments.getFirst();
         List<MooValue> values = new ArrayList<>();
         for (ListenerDescription listener : listenerControl.orElseThrow().listeners()) {
-            if (filter instanceof ObjectValue object && object.value() != listener.handler()) {
-                continue;
-            }
-            if (filter instanceof IntegerValue integer
-                    && integer.value() != listener.description()
-                    && integer.value() != listener.port()) {
+            if (filter != null && !filter.equals(filter instanceof ObjectValue
+                    ? new ObjectValue(listener.handler()) : new IntegerValue(listener.description()))) {
                 continue;
             }
             Map<MooValue, MooValue> fields = new LinkedHashMap<>();
             fields.put(StringValue.of("object"), new ObjectValue(listener.handler()));
-            fields.put(StringValue.of("port"), new IntegerValue(listener.port()));
+            fields.put(StringValue.of("port"), new IntegerValue(listener.description()));
             fields.put(StringValue.of("ipv6"), new IntegerValue(listener.ipv6() ? 1 : 0));
             fields.put(StringValue.of("print-messages"), new IntegerValue(listener.printMessages() ? 1 : 0));
             fields.put(StringValue.of("interface"), StringValue.of(listener.interfaceAddress()));
+            fields.put(StringValue.of("TLS"), new IntegerValue(0));
             values.add(new MapValue(fields));
         }
         return BuiltinResult.value(new ListValue(values));
@@ -437,6 +432,10 @@ public final class ConnectionBuiltins {
         }
     }
 
+    /** strerror() of the failures that open_connection (network.cc) gives E_INVARG for. */
+    private static final Set<String> UNAVAILABLE = Set.of("Cannot assign requested address",
+            "Connection refused", "Network is unreachable", "Connection timed out");
+
     private static BuiltinResult openNetworkConnection(Optional<ListenerControl> listenerControl, BuiltinCall call) {
         List<MooValue> arguments = call.arguments();
         if (listenerControl.isEmpty()) {
@@ -448,27 +447,24 @@ public final class ConnectionBuiltins {
         long listenerHandler = 0;
         if (arguments.size() == 3) {
             MapValue options = (MapValue) arguments.get(2);
-            ipv6 = options.get(StringValue.of("ipv6")).map(MooValue::isTruthy).orElse(false);
+            if (isTrue(options, "TLS")) {
+                return BuiltinResult.raised(ErrorValue.E_PERM, StringValue.of("TLS is not enabled"),
+                        options.get(StringValue.of("TLS")).orElseThrow());
+            }
+            ipv6 = isTrue(options, "ipv6");
             MooValue listener = options.get(StringValue.of("listener")).orElse(null);
             if (listener != null && !(listener instanceof ObjectValue)) {
-                return BuiltinResult.error(ErrorValue.E_INVARG);
+                return BuiltinResult.raised(
+                        ErrorValue.E_TYPE, StringValue.of("listener should be an object"), listener);
             }
             if (listener instanceof ObjectValue object) {
                 listenerHandler = object.value();
             }
         }
-        final int port;
-        try {
-            port = Math.toIntExact(rawPort);
-        } catch (ArithmeticException invalid) {
-            return BuiltinResult.error(ErrorValue.E_INVARG);
-        }
-        long timeoutSeconds = 5;
-        if (call.world().readObjectProperty(0, "server_options").orElse(null) instanceof ObjectValue options
-                && call.world().readObjectProperty(options.value(), "outbound_connect_timeout")
-                        .orElse(null) instanceof IntegerValue configured) {
-            timeoutSeconds = configured.value();
-        }
+        // network.cc open_connection keeps the low 32 bits of the port.
+        int port = (int) rawPort;
+        long timeoutSeconds = call.world().serverOption(0, "outbound_connect_timeout").orElse(null)
+                instanceof IntegerValue configured ? configured.value() : 5;
         int timeoutMillis = (int) Math.clamp(
                 Math.clamp(timeoutSeconds, 0L, Integer.MAX_VALUE) * 1_000L, 1L, Integer.MAX_VALUE);
         try {
@@ -480,11 +476,15 @@ public final class ConnectionBuiltins {
                                             call.hosts().registerOutboundConnection())));
         } catch (IllegalArgumentException invalid) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
-        } catch (SocketTimeoutException | ConnectException | NoRouteToHostException unavailable) {
-            return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("Connection failure"),
-                    StringValue.of(Objects.toString(unavailable.getMessage(), "Connection failure")));
+        } catch (UnknownHostException unknown) {
+            return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("getaddrinfo error"),
+                    StringValue.of(Objects.toString(unknown.getMessage(), "getaddrinfo error")));
         } catch (IOException unavailable) {
-            return BuiltinResult.error(ErrorValue.E_QUOTA);
+            String reason = unavailable instanceof SocketTimeoutException
+                    ? "Connection timed out" : Objects.toString(unavailable.getMessage(), "");
+            return BuiltinResult.raised(
+                    UNAVAILABLE.contains(reason) ? ErrorValue.E_INVARG : ErrorValue.E_QUOTA,
+                    StringValue.of("Connection failure"), StringValue.of(reason));
         }
     }
 
@@ -539,9 +539,10 @@ public final class ConnectionBuiltins {
 
     /** Concrete host capability required by the MOO listener builtins. */
     public interface ListenerControl {
-        /** Binds and starts one listener, returning its integer descriptor. */
+        /** Binds and starts one listener, returning its description. */
         int listen(
-                long handler, int description, boolean ipv6, boolean printMessages, String interfaceAddress)
+                long handler, int description, boolean ipv6, boolean printMessages,
+                Optional<String> interfaceAddress)
                 throws IOException;
 
         /** Returns the stable inventory of active listeners. */
@@ -609,14 +610,39 @@ public final class ConnectionBuiltins {
             long connectionId, String line, boolean noFlush, boolean noNewline) {
     }
 
-    /** The connection options authorized by the held-input slice. */
+    /**
+     * The connection options, in the order connection_options() lists them: Toast's server.cc,
+     * tasks.cc and network.cc tables one after another.
+     */
     public enum ConnectionOption {
-        HOLD_INPUT,
-        FLUSH_COMMAND,
-        DISABLE_OOB,
-        BINARY,
-        KEEP_ALIVE,
-        INTRINSIC_COMMANDS
+        BINARY("binary"),
+        FLUSH_COMMAND("flush-command"),
+        HOLD_INPUT("hold-input"),
+        DISABLE_OOB("disable-oob"),
+        INTRINSIC_COMMANDS("intrinsic-commands"),
+        CLIENT_ECHO("client-echo"),
+        KEEP_ALIVE("keep-alive");
+
+        private static final List<ConnectionOption> ALL = List.of(values());
+        private final String mooName;
+
+        ConnectionOption(String mooName) {
+            this.mooName = mooName;
+        }
+
+        public String mooName() {
+            return mooName;
+        }
+
+        /** The option a program names, in any case. */
+        public static Optional<ConnectionOption> named(String name) {
+            for (ConnectionOption option : ALL) {
+                if (option.mooName.equalsIgnoreCase(name)) {
+                    return Optional.of(option);
+                }
+            }
+            return Optional.empty();
+        }
     }
 
     /** Toast's observable TCP keep-alive state for one live connection. */

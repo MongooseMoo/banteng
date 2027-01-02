@@ -240,7 +240,7 @@ public sealed interface MooValue
         return Double.doubleToRawLongBits(value) < 0 ? "-0.0" : "0.0";
       }
       if (Double.isInfinite(value)) return value < 0.0 ? "-inf.0" : "inf.0";
-      if (Double.isNaN(value)) return "nan.0";
+      if (Double.isNaN(value)) return Double.doubleToRawLongBits(value) < 0 ? "-nan.0" : "nan.0";
       String formatted = String.format(Locale.ROOT, "%.15g", new BigDecimal(value));
       int exponent = Math.max(formatted.indexOf('e'), formatted.indexOf('E'));
       String significand = exponent < 0 ? formatted : formatted.substring(0, exponent);
@@ -691,13 +691,13 @@ public sealed interface MooValue
 
   /** An immutable heterogeneous MOO list with one-based access. */
   final class ListValue implements MooValue {
-    private final List<MooValue> elements;
+    private final ListElements elements;
     private final int referenceKinds;
     private final long valueBytes;
 
     /** Creates a list by taking an immutable snapshot of {@code elements}. */
     public ListValue(List<? extends MooValue> elements) {
-      this.elements = List.copyOf(elements);
+      this.elements = ListElements.copyOf(elements);
       int references = 0;
       long bytes = 32;
       for (int index = 0; index < this.elements.size(); index++) {
@@ -709,8 +709,8 @@ public sealed interface MooValue
       this.valueBytes = bytes;
     }
 
-    private ListValue(List<MooValue> elements, int referenceKinds, long valueBytes) {
-      this.elements = List.copyOf(elements);
+    private ListValue(ListElements elements, int referenceKinds, long valueBytes) {
+      this.elements = elements;
       this.referenceKinds = referenceKinds;
       this.valueBytes = valueBytes;
     }
@@ -735,26 +735,20 @@ public sealed interface MooValue
 
     /** Returns this list followed by every element of {@code other}. */
     public ListValue concatenate(ListValue other) {
-      MooValue[] concatenated = elements.toArray(new MooValue[elements.size() + other.elements.size()]);
-      System.arraycopy(other.elements.toArray(), 0, concatenated, elements.size(), other.elements.size());
-      return new ListValue(List.of(concatenated), referenceKinds | other.referenceKinds,
+      return new ListValue(elements.appendAll(other.elements), referenceKinds | other.referenceKinds,
           valueBytes + other.valueBytes - 32);
     }
 
     /** Returns this list with {@code value} appended. */
     public ListValue append(MooValue value) {
-      MooValue[] appended = elements.toArray(new MooValue[elements.size() + 1]);
-      appended[elements.size()] = value;
-      return new ListValue(List.of(appended), referenceKinds | value.referenceKinds(),
+      return new ListValue(elements.append(value), referenceKinds | value.referenceKinds(),
           valueBytes + value.valueBytesWithoutWaifProperties());
     }
 
     /** Returns this list with the element at a zero-based index replaced. */
     public ListValue with(int index, MooValue value) {
-      MooValue[] replaced = elements.toArray(new MooValue[0]);
-      MooValue previous = replaced[index];
-      replaced[index] = value;
-      List<MooValue> updated = List.of(replaced);
+      MooValue previous = elements.get(index);
+      ListElements updated = elements.with(index, value);
       // Another element may still hold the kinds of reference the replaced one held.
       if (previous.referenceKinds() != 0) {
         return new ListValue(updated);

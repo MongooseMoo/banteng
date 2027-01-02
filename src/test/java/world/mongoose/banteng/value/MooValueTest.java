@@ -420,6 +420,37 @@ final class MooValueTest {
   }
 
   @Test
+  void listsGrownFromOneBeginningDoNotSeeEachOther() {
+    Random random = new Random(20270101);
+    List<ListValue> lists = new ArrayList<>(List.of(new ListValue(List.of())));
+    List<List<MooValue>> models = new ArrayList<>(List.of(List.of()));
+    for (int step = 0; step < 3000; step++) {
+      // Mostly the newest list, as a loop appends, and now and then an older one.
+      int from = random.nextInt(4) == 0 ? random.nextInt(lists.size()) : lists.size() - 1;
+      int other = random.nextInt(lists.size());
+      List<MooValue> model = new ArrayList<>(models.get(from));
+      MooValue value = new IntegerValue(step);
+      if (random.nextInt(8) == 0 && models.get(other).size() < 20) {
+        lists.add(lists.get(from).concatenate(lists.get(other)));
+        model.addAll(models.get(other));
+      } else if (!model.isEmpty() && random.nextInt(8) == 0) {
+        int index = random.nextInt(model.size());
+        lists.add(lists.get(from).with(index, value));
+        model.set(index, value);
+      } else {
+        lists.add(lists.get(from).append(value));
+        model.add(value);
+      }
+      models.add(model);
+    }
+    for (int index = 0; index < lists.size(); index++) {
+      assertEquals(models.get(index), lists.get(index).elements());
+      assertEquals(new ListValue(models.get(index)), lists.get(index));
+      assertEquals(models.get(index).hashCode(), lists.get(index).elements().hashCode());
+    }
+  }
+
+  @Test
   void collectibleReferenceSummaryFollowsFinalImmutableContents() {
     AnonymousObjectValue anonymous = new AnonymousObjectValue();
     WaifValue waif = new WaifValue(new ObjectValue(0), new ObjectValue(0));

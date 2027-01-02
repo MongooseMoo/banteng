@@ -27,6 +27,8 @@ final class ArithmeticOps {
     UNORDERED
   }
 
+  private static final double NEGATIVE_NAN = Double.longBitsToDouble(0xfff8000000000000L);
+
   private ArithmeticOps() {}
 
   static void logicalNot(Frame frame) {
@@ -62,12 +64,7 @@ final class ArithmeticOps {
       return;
     }
     if (operand instanceof FloatValue floating) {
-      double result = -floating.value();
-      if (!Double.isFinite(result)) {
-        ErrorOps.raise(state, ErrorValue.E_FLOAT, world);
-        return;
-      }
-      frame.operandStack.push(new FloatValue(result));
+      frame.operandStack.push(new FloatValue(-floating.value()));
       frame.instructionPointer++;
       return;
     }
@@ -186,6 +183,9 @@ final class ArithmeticOps {
       }
       if (operation == Opcode.POWER) {
         pushFloatPower(frame, state, world, left.value(), right.value());
+      } else if (operation == Opcode.REMAINDER) {
+        frame.operandStack.push(new FloatValue(mooRemainder(left.value(), right.value())));
+        frame.instructionPointer++;
       } else {
         pushFiniteFloat(frame, state, world, floatResult(operation, left.value(), right.value()));
       }
@@ -250,14 +250,21 @@ final class ArithmeticOps {
       case SUBTRACT -> left - right;
       case MULTIPLY -> left * right;
       case DIVIDE -> left / right;
-      case REMAINDER -> mooRemainder(left, right);
       default -> throw new IllegalArgumentException("unsupported arithmetic opcode: " + operation);
     };
   }
 
-  /** Toast numbers.cc do_modulus: fmod(fmod(n, d) + d, d); Java's double % is C fmod. */
+  /**
+   * Toast numbers.cc do_modulus: fmod(fmod(n, d) + d, d), which unlike the other operations may be
+   * a NaN. Java's double % is C fmod but leaves the sign of a NaN open: C keeps that of a NaN
+   * operand, and x86-64 makes a new one negative.
+   */
   private static double mooRemainder(double left, double right) {
-    return ((left % right) + right) % right;
+    double result = ((left % right) + right) % right;
+    if (!Double.isNaN(result)) {
+      return result;
+    }
+    return Double.isNaN(left) ? left : Double.isNaN(right) ? right : NEGATIVE_NAN;
   }
 
   private static void pushFiniteFloat(
