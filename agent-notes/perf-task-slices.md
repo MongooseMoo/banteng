@@ -151,6 +151,38 @@ GitHub, and compare its commit with GitHub's before believing a result.
 - The parallel collector, compact object headers and a fixed heap were each tried for one run. None
   shortened the waits.
 
+## Third part, on `perf/tick-cost`
+
+- The permanent objects of a database are read by several threads, each from an object that starts in
+  its own part of the file. What one read counts only if the objects before it end where it began.
+  Damaged numbers are reported by reading that part again in order.
+- `FastOps` holds the top two stack values, the ticks and loop positions in locals, and builds short
+  lists itself. Hot methods were split to stay under HotSpot's 325 bytecodes for inlining.
+- A check script that does not copy the sources first tests the last build and says nothing. Once it
+  reported success for a merge that did not compile. It now copies them.
+
+Mongoose, two alternating runs of each on a busy machine, ToastStunt once:
+
+| | ToastStunt | Second part | Third part |
+| --- | --- | --- | --- |
+| listening after | 10.8 s | 15.2 s, 15.2 s | 9.5 s, 9.1 s |
+| greeting after | 11.2 s | 18.8 s, 19.5 s | 12.6 s, 12.5 s |
+| look, median | 0.07 s | 0.08 s, 0.07 s | 0.06 s, 0.07 s |
+| look, worst | 1.4 s | 3.1 s, 3.1 s | 1.5 s, 2.8 s |
+| unknown command, median | 0.04 s | 0.12 s, 0.07 s | 0.06 s, 0.06 s |
+| unknown command, worst | 1.8 s | 5.6 s, 3.0 s | 3.2 s, 3.2 s |
+
+Operations, in nanoseconds, best of three alternating runs, second part then third: add 101, 65;
+`if` 96, 57; property read 244, 212; property write 434, 417; verb call 420, 403; with arguments 931,
+720; `length()` 288, 220; list index 138, 92; list append 397, 320; `respond_to()` 639, 546;
+`suspend(0)` 24504, 25784. Every other one measured was as fast or faster.
+
+## Waiting on a test
+
+`exec_processes.yaml::programs_ignore_sigpipe` expects the words of GNU's `yes`. GitHub's
+`ubuntu-latest` is now 26.04, whose `yes` names itself differently, so the row fails there for any
+server. Banteng passes it on Debian 12. Changing the test or the runner is Q's decision.
+
 ## Next step
 
 The costs of one tick: property reads, builtin calls and verb calls are each two or three times
