@@ -686,37 +686,29 @@ public final class WorldTxn implements AutoCloseable {
     if (normalized.equals("name")) {
       return Optional.of(StringValue.of(holder.name()));
     }
-    if (holder instanceof WorldObject object) {
-      Optional<MooValue> intrinsic =
-          switch (normalized) {
-            case "location" -> Optional.of(new ObjectValue(object.location()));
-            case "last_move" -> Optional.of(object.lastMove());
-            case "contents" ->
-                Optional.of(
-                    new ListValue(
-                        object.contents().stream()
-                            .map(contentId -> (MooValue) new ObjectValue(contentId))
-                            .toList()));
-            case "owner" -> Optional.of(new ObjectValue(object.owner()));
-            case "programmer" ->
-                Optional.of(
-                    new IntegerValue(ObjectFlags.isProgrammer(object.flags()) ? 1 : 0));
-            case "wizard" ->
-                Optional.of(new IntegerValue(ObjectFlags.isWizard(object.flags()) ? 1 : 0));
-            case "r" ->
-                Optional.of(new IntegerValue(ObjectFlags.isReadable(object.flags()) ? 1 : 0));
-            case "w" ->
-                Optional.of(new IntegerValue(ObjectFlags.isWritable(object.flags()) ? 1 : 0));
-            case "f" ->
-                Optional.of(new IntegerValue(ObjectFlags.isFertile(object.flags()) ? 1 : 0));
-            case "a" ->
-                Optional.of(
-                    new IntegerValue(
-                        (object.flags() & ObjectFlags.FLAG_ANONYMOUS) == 0 ? 0 : 1));
-            default -> Optional.empty();
-          };
-      if (intrinsic.isPresent()) {
-        return intrinsic;
+    if (normalized.equals("owner")) {
+      return Optional.of(new ObjectValue(holder.owner()));
+    }
+    int flag = ObjectFlags.named(normalized);
+    if (flag != 0) {
+      return Optional.of(new IntegerValue((holder.flags() & flag) == 0 ? 0 : 1));
+    }
+    // An anonymous object is nowhere and holds nothing (Toast db_objects.cc db_init_object).
+    @Nullable WorldObject object = holder instanceof WorldObject permanent ? permanent : null;
+    switch (normalized) {
+      case "location" -> {
+        return Optional.of(new ObjectValue(object == null ? -1 : object.location()));
+      }
+      case "last_move" -> {
+        return Optional.of(object == null ? new IntegerValue(0) : object.lastMove());
+      }
+      case "contents" -> {
+        List<Long> contents = object == null ? List.of() : object.contents();
+        return Optional.of(new ListValue(contents.stream()
+            .map(contentId -> (MooValue) new ObjectValue(contentId)).toList()));
+      }
+      default -> {
+        // An ordinary property.
       }
     }
     WorldProperty local = localProperty(holder, propertyName).orElse(null);
@@ -738,10 +730,14 @@ public final class WorldTxn implements AutoCloseable {
     return writePropertyFor(objectId, propertyName, value);
   }
 
-  /** Authorizes and writes one permanent-object property for a MOO programmer. */
-  public WorldResult<MooValue> writeObjectProperty(
-      long objectId, String propertyName, MooValue value, long programmer) {
-    return writePropertyForProgrammer(objectId, propertyName, value, programmer);
+  /**
+   * Authorizes and writes one permanent-object property for a MOO programmer. A protected built-in
+   * property is one {@code $server_options.protect_NAME} keeps for wizards.
+   */
+  public WorldResult<MooValue> writeObjectProperty(long objectId, String propertyName,
+      MooValue value, long programmer, boolean protectedProperty) {
+    return writePropertyForProgrammer(
+        objectId, propertyName, value, programmer, protectedProperty);
   }
 
   /** Writes an ordinary or built-in property on an anonymous object. */
@@ -780,28 +776,21 @@ public final class WorldTxn implements AutoCloseable {
               holder, holder.name(), owner.value(), holder.verbs(), holder.properties()));
       return WorldResult.ok(value);
     }
-    if (holder instanceof WorldObject object) {
-      if (normalizedName.equals("location") || normalizedName.equals("last_move")
-          || normalizedName.equals("contents")) {
-        return WorldResult.failed(ErrorValue.E_PERM);
-      }
-      int flag =
-          switch (normalizedName) {
-            case "programmer" -> ObjectFlags.FLAG_PROGRAMMER;
-            case "wizard" -> ObjectFlags.FLAG_WIZARD;
-            case "r" -> ObjectFlags.FLAG_READ;
-            case "w" -> ObjectFlags.FLAG_WRITE;
-            case "f" -> ObjectFlags.FLAG_FERTILE;
-            case "a" -> ObjectFlags.FLAG_ANONYMOUS;
-            default -> 0;
-          };
-      if (flag != 0) {
-        if (!(value instanceof IntegerValue enabled)) {
-          return WorldResult.failed(ErrorValue.E_TYPE);
-        }
-        replaceFlags(object, flag, enabled.isTruthy());
-        return WorldResult.ok(value);
-      }
+    if (normalizedName.equals("location") || normalizedName.equals("last_move")
+        || normalizedName.equals("contents")) {
+      return WorldResult.failed(ErrorValue.E_PERM);
+    }
+    int flag = ObjectFlags.named(normalizedName);
+    if (flag != 0) {
+      // Any value will do; its truth counts (db_properties.cc db_set_property_value).
+      int flags = value.isTruthy() ? holder.flags() | flag : holder.flags() & ~flag;
+      replacePropertyHolder(identity, switch (holder) {
+        case WorldObject object ->
+            copyObject(object, flags, object.owner(), object.location(), object.properties());
+        case WorldAnonymousObject anonymous -> new WorldAnonymousObject(anonymous.name(), flags,
+            anonymous.owner(), anonymous.parents(), anonymous.verbs(), anonymous.properties());
+      });
+      return WorldResult.ok(value);
     }
     WorldProperties slots = (WorldProperties) holder.properties();
     int slot = slots.slotOf(propertyName);
@@ -832,38 +821,25 @@ public final class WorldTxn implements AutoCloseable {
   }
 
   /** Authorizes and writes one anonymous-object property for a MOO programmer. */
-  public WorldResult<MooValue> writeObjectProperty(
-      AnonymousObjectValue identity, String propertyName, MooValue value, long programmer) {
-    return writePropertyForProgrammer(
-        Objects.requireNonNull(identity, "identity"), propertyName, value, programmer);
+  public WorldResult<MooValue> writeObjectProperty(AnonymousObjectValue identity,
+      String propertyName, MooValue value, long programmer, boolean protectedProperty) {
+    return writePropertyForProgrammer(Objects.requireNonNull(identity, "identity"), propertyName,
+        value, programmer, protectedProperty);
   }
 
-  private WorldResult<MooValue> writePropertyForProgrammer(
-      Object identity, String propertyName, MooValue value, long programmer) {
+  private WorldResult<MooValue> writePropertyForProgrammer(Object identity, String propertyName,
+      MooValue value, long programmer, boolean protectedProperty) {
     Objects.requireNonNull(propertyName, "propertyName");
     PropertyHolder holder = propertyHolder(identity).orElse(null);
     if (holder == null) {
       // Toast execute.cc OP_PUT_PROP: an invalid object gives E_INVIND before any lookup.
       return WorldResult.failed(ErrorValue.E_INVIND);
     }
-    boolean wizard = isWizard(programmer);
-    boolean anonymous = holder instanceof WorldAnonymousObject;
-    if (anonymous && propertyName.equalsIgnoreCase("owner")) {
-      if (!(value instanceof ObjectValue)) {
-        return WorldResult.failed(ErrorValue.E_TYPE);
-      }
-      if (!wizard) {
-        return WorldResult.failed(ErrorValue.E_PERM);
-      }
-    }
-    if (propertyName.equalsIgnoreCase("programmer")
-        || propertyName.equalsIgnoreCase("wizard")) {
-      if (anonymous) {
-        return WorldResult.failed(wizard ? ErrorValue.E_INVARG : ErrorValue.E_PERM);
-      }
-      if (!wizard) {
-        return WorldResult.failed(ErrorValue.E_PERM);
-      }
+    if (WorldProperty.isReservedName(propertyName)) {
+      @Nullable ErrorValue refusal = builtInWriteRefusal(
+          holder, propertyName.toLowerCase(Locale.ROOT), value, programmer, protectedProperty);
+      return refusal != null
+          ? WorldResult.failed(refusal) : writePropertyFor(identity, propertyName, value);
     }
     WorldProperty property = propertyFor(identity, propertyName).orElse(null);
     if (property != null
@@ -871,6 +847,29 @@ public final class WorldTxn implements AutoCloseable {
       return WorldResult.failed(ErrorValue.E_PERM);
     }
     return writePropertyFor(identity, propertyName, value);
+  }
+
+  /** Why a programmer may not set a built-in property, if so (Toast execute.cc OP_PUT_PROP). */
+  private @Nullable ErrorValue builtInWriteRefusal(PropertyHolder holder, String name,
+      MooValue value, long programmer, boolean protectedProperty) {
+    if ((name.equals("name") && !(value instanceof StringValue))
+        || (name.equals("owner") && !(value instanceof ObjectValue))) {
+      return ErrorValue.E_TYPE;
+    }
+    boolean wizard = isWizard(programmer);
+    boolean anonymous = holder instanceof WorldAnonymousObject;
+    boolean allowed = switch (name) {
+      case "name" -> wizard || (!protectedProperty && programmer == holder.owner()
+          && (anonymous || (holder.flags() & ObjectFlags.FLAG_USER) == 0));
+      case "r", "w", "f", "a" -> wizard || (!protectedProperty && programmer == holder.owner());
+      case "owner", "programmer", "wizard" -> wizard;
+      default -> false;
+    };
+    if (!allowed) {
+      return ErrorValue.E_PERM;
+    }
+    return anonymous && (name.equals("programmer") || name.equals("wizard"))
+        ? ErrorValue.E_INVARG : null;
   }
 
   /** Allocates the next object number and returns the new object. */

@@ -103,6 +103,28 @@ final class MooVmTest {
   }
 
   @Test
+  void sqliteHandlesAreTakenByTheirLow32Bits() {
+    var program = new MooCompiler().compile("""
+        db = sqlite_open(":memory:");
+        same = sqlite_info(db + 4294967296) == sqlite_info(db);
+        try
+          sqlite_close(db + 4294967301);
+        except e (ANY)
+        endtry
+        sqlite_close(db + 4294967296);
+        return {same, e[1..3], sqlite_handles()};
+        """);
+    WorldObject wizard = new WorldObject(0, "Wizard", ObjectFlags.FLAG_WIZARD, 0, -1, -1,
+        List.of(), List.of(), List.of(), List.of());
+    VmState state = new VmState(new TaskOrigin(Map.of(), 0, new ObjectValue(0), "", "", true),
+        new TaskBudget(60_000, 5, 50));
+    executeAndClose(program, state, new WorldTxn(List.of(), List.of(wizard)),
+        new BuiltinCatalog(BuiltinHosts.builder().build()));
+    assertEquals("{1, {E_INVARG, \"Invalid database handle\", 6}, {}}",
+        state.returnValue().orElseThrow().toLiteral());
+  }
+
+  @Test
   void calledVerbUsesItsOwnDebugPermission() {
     WorldVerb nonDebug =
         new WorldVerb(

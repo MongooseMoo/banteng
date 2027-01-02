@@ -149,10 +149,31 @@ final class MooCompilerTest {
     assertEquals(
         List.of(
             new MooCompiler.Diagnostic(1, "No enclosing loop for `break' statement"),
-            new MooCompiler.Diagnostic(1, "Malformed object number"),
-            new MooCompiler.Diagnostic(2, "No enclosing loop for `continue' statement"),
-            new MooCompiler.Diagnostic(2, "Malformed floating-point literal")),
+            new MooCompiler.Diagnostic(1, "Malformed object number")),
         result.diagnostics());
+  }
+
+  @Test
+  void keepsReadingAfterSemanticErrors() {
+    // Each expected list is what Toast's eval() answered for the same lines.
+    assertEquals(
+        List.of(
+            new MooCompiler.Diagnostic(1, "Illegal expression on left side of assignment."),
+            new MooCompiler.Diagnostic(1, "syntax error")),
+        new MooCompiler().compileResult("(1 = 2) +;\n").diagnostics());
+    assertEquals(
+        List.of(
+            new MooCompiler.Diagnostic(1, "Unknown built-in function: nofunc"),
+            new MooCompiler.Diagnostic(2, "No enclosing loop for `break' statement")),
+        new MooCompiler()
+            .compileResult("nofunc();\nbreak;\n", name -> !name.equals("nofunc")).diagnostics());
+  }
+
+  @Test
+  void endsTheProgramAtAnUnclosedComment() {
+    assertEquals(
+        List.of(new MooCompiler.Diagnostic(1, "End of program while in a comment")),
+        new MooCompiler().compileResult("/* never closed\n").diagnostics());
   }
 
   @Test
@@ -208,11 +229,16 @@ final class MooCompilerTest {
             new MooCompiler.Diagnostic(1, "Missing quote"),
             new MooCompiler.Diagnostic(2, "syntax error")),
         compiler.compileResult("return \"unterminated;\n").diagnostics());
+    // Toast's lexer answers end of input after a malformed number.
     assertEquals(
-        List.of(new MooCompiler.Diagnostic(1, "Malformed object number")),
+        List.of(
+            new MooCompiler.Diagnostic(1, "Malformed object number"),
+            new MooCompiler.Diagnostic(1, "syntax error")),
         compiler.compileResult("return #invalid;\n").diagnostics());
     assertEquals(
-        List.of(new MooCompiler.Diagnostic(1, "Malformed floating-point literal")),
+        List.of(
+            new MooCompiler.Diagnostic(1, "Malformed floating-point literal"),
+            new MooCompiler.Diagnostic(1, "syntax error")),
         compiler.compileResult("return 1e+;\n").diagnostics());
     assertEquals(
         List.of(new MooCompiler.Diagnostic(1, "Floating-point literal out of range")),
