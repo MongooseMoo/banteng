@@ -60,18 +60,16 @@ final class LagCallbackTest {
   }
 
   @Test
-  void finishesLagFirstSliceBeforeOriginalErrorAndDetachesTimerOrHostSuspension() throws Exception {
+  void onlyAFailingLagHookLetsTheErrorHookHearOfTheRunsOwnError() throws Exception {
     for (String callback : List.of("raise(E_INVARG);", "suspend(0.01); #0.lag_hook_done = 1;",
         "#0.lag_sorted = sort({3, 1, 2}); #0.lag_hook_done = 1;")) {
       try (SchedulerTestHarness harness = SchedulerTestHarness.open(1, CONNECTION)) {
         configure(harness, new FloatValue(0.1), callback, "raise(E_INVARG);");
         harness.runtime.executeLine(CONNECTION, "; fork (0) player:cb_lag(); endfork return 1;");
-        await(harness, "lag_error_done");
-        assertEquals(new ListValue(List.of(StringValue.of("lag"), StringValue.of("error"))),
-            property(harness, "lag_order"));
-        if (!callback.startsWith("raise")) {
-          await(harness, "lag_hook_done");
-        }
+        boolean fails = callback.startsWith("raise");
+        await(harness, fails ? "lag_error_done" : "lag_hook_done");
+        assertEquals(new ListValue(fails ? List.of(StringValue.of("lag"), StringValue.of("error"))
+            : List.of(StringValue.of("lag"))), property(harness, "lag_order"));
         if (callback.contains("sort")) {
           assertEquals(new ListValue(List.of(new IntegerValue(1), new IntegerValue(2), new IntegerValue(3))),
               property(harness, "lag_sorted"));

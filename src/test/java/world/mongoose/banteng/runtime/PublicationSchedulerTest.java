@@ -741,7 +741,7 @@ final class PublicationSchedulerTest {
       CountDownLatch release = new CountDownLatch(1);
       try {
         for (int index = 0; index < 8; index++) {
-          assertTrue(hostPool.execute(new FutureTask<>(() -> awaitRelease(release), 0)));
+          assertTrue(hostPool.execute(new FutureTask<>(() -> awaitRelease(release), 0), () -> {}));
         }
         assertTrue(harness.lineAsync("; return 7;").get(3, TimeUnit.SECONDS).contains("{1, 7}"));
       } finally {
@@ -1234,7 +1234,10 @@ final class PublicationSchedulerTest {
           List.of(
               CONNECTION_PREFIX,
               CONNECTION_PREFIX,
-              "Task ran out of ticks",
+              "#-1:Input to EVAL (this == #-1), line 1:  Task ran out of ticks",
+              "... called from built-in function eval()",
+              "... called from #2:eval (this == #2), line 5",
+              "(End of traceback)",
               CONNECTION_SUFFIX),
           output);
       assertEquals(99, harness.counter());

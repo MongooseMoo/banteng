@@ -22,11 +22,12 @@ final class HostPool implements AutoCloseable {
     this.size = size;
   }
 
-  /** Returns false if the pool has no threads. */
-  synchronized boolean execute(FutureTask<?> work) {
+  /** Returns false if the pool has no threads. Calls {@code starting} first if it has. */
+  synchronized boolean execute(FutureTask<?> work, Runnable starting) {
     if (size == 0) {
       return false;
     }
+    starting.run();
     queued.addLast(work);
     startQueued();
     return true;

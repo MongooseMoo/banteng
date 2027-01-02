@@ -54,11 +54,11 @@ public final class SqliteBuiltins {
     registrar.builtin("sqlite_close", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> close(call.arguments()));
     registrar.builtin("sqlite_handles", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> handles());
     registrar.builtin("sqlite_info", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> info(call.arguments()));
-    registrar.builtin("sqlite_query", List.of(new CallShape(List.of(INTEGER, STRING), List.of(ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> query(call.arguments(), call.threadMode()));
+    registrar.builtin("sqlite_query", List.of(new CallShape(List.of(INTEGER, STRING), List.of(ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> query(call.arguments(), call.threadMode()));
     registrar.builtin("sqlite_execute", List.of(new CallShape(
     List.of(INTEGER, STRING, Set.of(ArgType.LIST)),
     List.of(),
-    Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> execute(call.arguments(), call.threadMode()));
+    Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> execute(call.arguments(), call.threadMode()));
     registrar.builtin("sqlite_last_insert_row_id", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> lastInsertRowId(call.arguments()));
     registrar.builtin("sqlite_limit", List.of(new CallShape(List.of(INTEGER, ANY, INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> limit(call.arguments()));
     registrar.builtin("sqlite_interrupt", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> interrupt(call.arguments()));
@@ -218,10 +218,7 @@ public final class SqliteBuiltins {
     }
     String sql = ((StringValue) arguments.get(1)).text();
     boolean headers = arguments.size() == 3 && arguments.get(2).isTruthy();
-    database.locks.incrementAndGet();
-    return threaded
-        ? BuiltinResult.hostWork(() -> run(database, () -> executeQuery(database, sql, headers)))
-        : run(database, () -> executeQuery(database, sql, headers));
+    return run(database, threaded, () -> executeQuery(database, sql, headers));
   }
 
   private synchronized BuiltinResult execute(List<MooValue> arguments, boolean threaded) {
@@ -231,10 +228,7 @@ public final class SqliteBuiltins {
     }
     String sql = ((StringValue) arguments.get(1)).text();
     ListValue parameters = (ListValue) arguments.get(2);
-    database.locks.incrementAndGet();
-    return threaded
-        ? BuiltinResult.hostWork(() -> run(database, () -> executePrepared(database, sql, parameters)))
-        : run(database, () -> executePrepared(database, sql, parameters));
+    return run(database, threaded, () -> executePrepared(database, sql, parameters));
   }
 
   private BuiltinResult lastInsertRowId(List<MooValue> arguments) {
@@ -372,7 +366,26 @@ public final class SqliteBuiltins {
         .limit(SQLiteLimits.SQLITE_LIMIT_SQL_LENGTH.getId(), -1);
   }
 
-  private static BuiltinResult run(Database database, SqlWork work) {
+  /** Runs a statement, which the database counts as a lock until it ends. */
+  private static BuiltinResult run(Database database, boolean threaded, SqlWork work) {
+    if (threaded) {
+      return BuiltinResult.hostWork(new BuiltinResult.CountedWork() {
+        @Override
+        public void starting() {
+          database.locks.incrementAndGet();
+        }
+
+        @Override
+        public BuiltinResult call() {
+          return runCounted(database, work);
+        }
+      });
+    }
+    database.locks.incrementAndGet();
+    return runCounted(database, work);
+  }
+
+  private static BuiltinResult runCounted(Database database, SqlWork work) {
     try {
       return work.run();
     } finally {

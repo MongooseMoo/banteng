@@ -56,7 +56,7 @@ public final class HostBuiltins {
 
     public static void registerTransferAndText(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("curl", List.of(new CallShape(List.of(STRING), List.of(ANY, INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(CurlBuiltin::call);
+        registrar.builtin("curl", List.of(new CallShape(List.of(STRING), List.of(ANY, INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(CurlBuiltin::call);
         registrar.builtin("spellcheck", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).implementation(call -> spellcheck((StringValue) call.arguments().getFirst()));
         registrar.builtin("url_encode", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).implementation(call -> urlEncode((StringValue) call.arguments().getFirst()));
         registrar.builtin("url_decode", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).implementation(call -> urlDecode((StringValue) call.arguments().getFirst()));
@@ -327,7 +327,7 @@ public final class HostBuiltins {
     }
 
     /** Toast server_int_option: $server_options.name when it is an integer. */
-    static long serverIntegerOption(WorldTxn world, String name, long fallback) {
+    public static long serverIntegerOption(WorldTxn world, String name, long fallback) {
         if (world.readObjectProperty(0, "server_options").orElse(null) instanceof ObjectValue options
                 && world.readObjectProperty(options.value(), name).orElse(null) instanceof IntegerValue integer) {
             return integer.value();
