@@ -70,7 +70,7 @@ final class V17StretchReadTest {
       values.add(anonymous.get(id % anonymous.size()));
       values.add(new FloatValue(id / 7.0));
       // Lines that read like the start of an object, the last of them like a whole one.
-      for (String line : List.of("#" + (id + 1), "#" + id + " recycled", "", "#7", "name", "0")) {
+      for (String line : List.of("#" + (id + 1), "#" + id + " recycled", "", "#7\r", "#7", "name", "0")) {
         values.add(StringValue.of(line));
       }
       objects.put((long) id,
@@ -97,17 +97,27 @@ final class V17StretchReadTest {
 
   @ParameterizedTest
   @ValueSource(longs = {1, 100, 1_000})
-  void readsWindowsLineEnds(long stretch) throws IOException {
-    Path windows = folder.resolve("windows.db");
-    Files.writeString(windows,
-        Files.readString(database, LATIN1).replace("\n", "\r\n").replace("graph\r\n", "graph\n"),
-        LATIN1);
-    Path again = folder.resolve("again.db");
-    LambdaMooV17Codec codec = new LambdaMooV17Codec();
+  void reportsDamagedNumbersAsOneThreadDoes(long stretch) throws IOException {
+    String text = Files.readString(database, LATIN1);
+    Path damaged = folder.resolve("damaged.db");
+    Files.writeString(damaged, text.replace("\n#50\n#52\n0\n", "\n#50\n#52\nx\n"), LATIN1);
+    Path one = folder.resolve("one.db");
+    Path several = folder.resolve("several.db");
 
-    codec.writeAtomic(again, codec.read(windows, stretch).world().snapshot(), List.of(), List.of());
+    List<String> expected = reread(damaged, 1L << 40, one);
 
-    assertArrayEquals(Files.readAllBytes(database), Files.readAllBytes(again));
+    assertEquals(1, expected.size());
+    assertEquals(expected, reread(damaged, stretch, several));
+    assertArrayEquals(Files.readAllBytes(one), Files.readAllBytes(several));
+  }
+
+  /** Writes what was read to another file, and returns what the log heard. */
+  private static List<String> reread(Path from, long stretch, Path to) throws IOException {
+    List<String> log = new ArrayList<>();
+    LambdaMooV17Codec codec = 
+        new LambdaMooV17Codec(new DatabaseVerbCompiler(name -> true, log::add));
+    codec.writeAtomic(to, codec.read(from, stretch).world().snapshot(), List.of(), List.of());
+    return log;
   }
 
   @Test
@@ -115,8 +125,7 @@ final class V17StretchReadTest {
     String text = Files.readString(database, LATIN1);
     List<String> broken = new ArrayList<>();
     for (String[] change : new String[][] {
-        {"\n#40\n#42\n", "\n#41\n#42\n"}, {"\nc 15\n", "\nc 16\n"}, {"\nr 3\n", "\nr 300\n"},
-        {"\n#50\n#52\n0\n", "\n#50\n#52\nx\n"}}) {
+        {"\n#40\n#42\n", "\n#41\n#42\n"}, {"\nc 15\n", "\nc 16\n"}, {"\nr 3\n", "\nr 300\n"}}) {
       assertTrue(text.contains(change[0]), change[0]);
       broken.add(text.replaceFirst(change[0], change[1]));
     }
