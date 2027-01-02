@@ -11,8 +11,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import org.jspecify.annotations.Nullable;
+import world.mongoose.banteng.bytecode.BytecodeProgram;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.Function;
 import world.mongoose.banteng.builtin.family.ConversionBuiltins;
 import world.mongoose.banteng.builtin.family.ConnectionBuiltins;
 
@@ -171,6 +174,37 @@ public final class BuiltinCatalog {
     return Optional.ofNullable(spec != null ? spec : specs.get(name.toLowerCase(Locale.ROOT)));
   }
 
+  /** A builtin as one catalog knows it. */
+  private record Link(BuiltinCatalog catalog, BuiltinSpec spec) {}
+
+  /** The builtin a CALL instruction names, or null. */
+  @SuppressWarnings("ReferenceEquality") // a link is good only for the catalog that made it
+  public @Nullable BuiltinSpec spec(BytecodeProgram.Instruction call) {
+    if (call.link() instanceof Link(BuiltinCatalog catalog, BuiltinSpec linked) && catalog == this) {
+      return linked;
+    }
+    BuiltinSpec found = spec(call.text().orElseThrow()).orElse(null);
+    if (found != null) {
+      call.setLink(new Link(this, found));
+    }
+    return found;
+  }
+
+  /**
+   * What a CALL instruction's builtin gives when that takes only a look at its arguments, else null:
+   * {@link #invoke} then does the call whole, every refusal and error included.
+   */
+  public @Nullable MooValue valueOfArguments(
+      BytecodeProgram.Instruction call, List<MooValue> arguments) {
+    BuiltinSpec spec = spec(call);
+    if (spec == null) return null;
+    Function<List<MooValue>, BuiltinResult> function = spec.ofArguments();
+    if (function == null || !accepts(spec, arguments)) return null;
+    Set<String> guarded = serverOptions.protectedFunctions();
+    if (!guarded.isEmpty() && guarded.contains(spec.name())) return null;
+    return function.apply(arguments) instanceof BuiltinResult.Value value ? value.value() : null;
+  }
+
   /** Validates and invokes one exact manifest entry. */
   public BuiltinResult invoke(BuiltinSpec spec, BuiltinCall call) {
     List<MooValue> arguments = call.arguments();
@@ -186,13 +220,7 @@ public final class BuiltinCatalog {
       if (!world.isWizard(programmer)) return BuiltinResult.error(ErrorValue.E_PERM);
     }
     if (!acceptsArity(spec, arguments.size())) {
-      int minimum = spec.callShapes().stream().mapToInt(shape -> shape.required().size()).min().orElseThrow();
-      int maximum = spec.callShapes().stream().anyMatch(shape -> shape.variadic().isPresent()) ? -1
-          : spec.callShapes().stream().mapToInt(shape -> shape.required().size() + shape.optional().size()).max().orElseThrow();
-      String expected = minimum == maximum ? Integer.toString(minimum) : minimum + "-" + maximum;
-      return BuiltinResult.raised(ErrorValue.E_ARGS,
-          StringValue.of("Incorrect number of arguments (expected " + expected + "; got " + arguments.size() + ")"),
-          new IntegerValue(0));
+      return wrongArity(spec, arguments.size());
     }
     if (!accepts(spec, arguments) && !isPromotedFloatMath(spec, call)) {
       return BuiltinResult.error(ErrorValue.E_TYPE);
@@ -201,6 +229,16 @@ public final class BuiltinCatalog {
       return BuiltinResult.error(ErrorValue.E_PERM);
     }
     return spec.implementation().invoke(call);
+  }
+
+  private static BuiltinResult wrongArity(BuiltinSpec spec, int given) {
+    int minimum = spec.callShapes().stream().mapToInt(shape -> shape.required().size()).min().orElseThrow();
+    int maximum = spec.callShapes().stream().anyMatch(shape -> shape.variadic().isPresent()) ? -1
+        : spec.callShapes().stream().mapToInt(shape -> shape.required().size() + shape.optional().size()).max().orElseThrow();
+    String expected = minimum == maximum ? Integer.toString(minimum) : minimum + "-" + maximum;
+    return BuiltinResult.raised(ErrorValue.E_ARGS,
+        StringValue.of("Incorrect number of arguments (expected " + expected + "; got " + given + ")"),
+        new IntegerValue(0));
   }
 
   /** Float functions take integers too when numbers are promoted. */
@@ -214,15 +252,17 @@ public final class BuiltinCatalog {
   }
 
   private static boolean acceptsArity(BuiltinSpec spec, int arguments) {
-    for (CallShape shape : spec.callShapes()) {
-      if (shape.acceptsArity(arguments)) return true;
+    List<CallShape> shapes = spec.callShapes();
+    for (int index = 0; index < shapes.size(); index++) {
+      if (shapes.get(index).acceptsArity(arguments)) return true;
     }
     return false;
   }
 
   private static boolean accepts(BuiltinSpec spec, List<MooValue> arguments) {
-    for (CallShape shape : spec.callShapes()) {
-      if (shape.accepts(arguments)) return true;
+    List<CallShape> shapes = spec.callShapes();
+    for (int index = 0; index < shapes.size(); index++) {
+      if (shapes.get(index).accepts(arguments)) return true;
     }
     return false;
   }

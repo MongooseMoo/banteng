@@ -8,7 +8,10 @@ Plan: "once it is merged, then work strictly on performance -- this is unuseably
 - [x] Merge that first part: `gh pr create`. Done when CI is green and it has merged. | Evidence: PR #145 is merged, with all six checks green.
 - [x] Make property, list and builtin work cheaper: `opbench.py`. Done when a property write costs half of what it did after the first part and every unit test passes. | Evidence: a property write takes 392 ns against 1097 after the first part, and the whole unit test task succeeded.
 - [x] Check that second part whole: `try.sh banteng-perf2 12`. Done when nothing fails. | Evidence: 16392 conformance tests passed, 0 failed, 21 skipped, the same skips as on master; `gradlew check` from a clean build folder succeeded.
-- [ ] Merge that second part: `gh pr create`. Done when CI is green and it has merged.
+- [x] Merge that second part: `gh pr create`. Done when CI is green and it has merged. | Evidence: PR #146 is merged, with all six checks green there and in the merge queue.
+- [x] Load the database on several threads and keep the interpreter's top values, property reads and simple builtins in its small loop: `opbench.py`. Done when a property read and `length()` cost no more than Barn's and the server listens as soon as ToastStunt. | Evidence: a property read takes 180 ns against Barn's 252, `length()` 109 against 111, and the server listened after 9.5 s and 9.1 s against ToastStunt's 10.8 s.
+- [x] Check that third part whole: `p3full.sh`. Done when nothing fails. | Evidence: `gradlew check` from a clean build folder succeeded; 16653 conformance tests passed, 0 failed, 21 skipped.
+- [ ] Merge that third part: `gh pr create`. Done when CI is green and it has merged.
 - [ ] Speed up the interpreter's basic operations: `opbench.py`. Done when each is near ToastStunt or Barn.
 - [ ] Run every unit test and the whole conformance suite: `try.sh banteng-perf 12`. Done when nothing fails.
 - [ ] Open the PR with before and after numbers: `gh pr create`. Done when CI is green and it has merged.
@@ -151,7 +154,39 @@ GitHub, and compare its commit with GitHub's before believing a result.
 - The parallel collector, compact object headers and a fixed heap were each tried for one run. None
   shortened the waits.
 
+## Third part, on `perf/tick-cost`
+
+- The permanent objects of a database are read by several threads, each from an object that starts in
+  its own part of the file. What one read counts only if the objects before it end where it began.
+  Damaged numbers are reported by reading that part again in order.
+- `FastOps` holds the top two stack values, the ticks and loop positions in locals, and builds short
+  lists itself. Hot methods were split to stay under HotSpot's 325 bytecodes for inlining.
+- A check script that does not copy the sources first tests the last build and says nothing. Once it
+  reported success for a merge that did not compile. It now copies them.
+
+Mongoose, two alternating runs of each on a busy machine, ToastStunt once:
+
+| | ToastStunt | Second part | Third part |
+| --- | --- | --- | --- |
+| listening after | 10.8 s | 15.2 s, 15.2 s | 9.5 s, 9.1 s |
+| greeting after | 11.2 s | 18.8 s, 19.5 s | 12.6 s, 12.5 s |
+| look, median | 0.07 s | 0.08 s, 0.07 s | 0.06 s, 0.07 s |
+| look, worst | 1.4 s | 3.1 s, 3.1 s | 1.5 s, 2.8 s |
+| unknown command, median | 0.04 s | 0.12 s, 0.07 s | 0.06 s, 0.06 s |
+| unknown command, worst | 1.8 s | 5.6 s, 3.0 s | 3.2 s, 3.2 s |
+
+Operations, in nanoseconds, best of three alternating runs, second part then third: add 101, 65;
+`if` 96, 57; property read 261, 180; `$name` 159, 105; property write 398, 382; verb call 420, 403;
+with arguments 931, 720; `length()` 271, 109; `typeof()` 281, 115; `valid()` 286, 227; list index
+138, 92; list append 397, 320; `respond_to()` 639, 546; `suspend(0)` 24504, 25784.
+
+- A builtin registered with `ofArguments` looks at nothing but its arguments and has no effects, so
+  `FastOps` runs it itself. On an error, a wrong argument or a protected name it does nothing, and
+  `MooVm` makes the call again whole.
+- The suite's row for SIGPIPE compared the words of GNU's `yes`, which GitHub's Ubuntu 26.04 does not
+  print. With Q's yes the row now has the shell signal itself (moo-conformance-tests PR #404).
+
 ## Next step
 
-The costs of one tick: property reads, builtin calls and verb calls are each two or three times
-ToastStunt's. Then startup, and the memory Banteng uses (8 to 10 GB here, ToastStunt 1.2 GB).
+`respond_to()` and other builtins that look at objects, and adding, cost under twice what ToastStunt's
+do. Then the memory Banteng uses (8 to 12 GB on Mongoose, ToastStunt 1.2 GB).

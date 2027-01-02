@@ -43,15 +43,15 @@ public final class TaskBudget {
   }
 
   /**
-   * Whether an instruction can take its ticks with no limit to look at. The CPU time limit is
+   * Whether an instruction can take its ticks with no limit to look at, with so many left. The CPU time limit is
    * looked at whenever the ticks left are a multiple of 1024.
    */
-  boolean canSpend(int ticks) {
+  static boolean canSpend(long remainingTicks, int ticks) {
     return remainingTicks > ticks && (remainingTicks & 1023) != 0;
   }
 
-  void spend(int ticks) {
-    remainingTicks -= ticks;
+  void setRemainingTicks(long ticks) {
+    remainingTicks = ticks;
   }
 
   void decrementRemainingTicks() {

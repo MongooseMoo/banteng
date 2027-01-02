@@ -558,11 +558,22 @@ public sealed interface MooValue
   final class WaifValue implements MooValue {
     private final long keyOrder = ValueSemantics.nextIdentityKeyOrder();
     private volatile ObjectValue classObject;
-    private final ObjectValue owner;
+    private volatile ObjectValue owner;
 
     public WaifValue(ObjectValue classObject, ObjectValue owner) {
       this.classObject = classObject;
       this.owner = owner;
+    }
+
+    /** A WAIF a database refers to before the part that describes it has been read. */
+    public static WaifValue undescribed() {
+      return new WaifValue(new ObjectValue(-1), new ObjectValue(-1));
+    }
+
+    /** Gives an {@link #undescribed} WAIF what its database says of it, before anything uses it. */
+    public void describe(ObjectValue itsClass, ObjectValue itsOwner) {
+      classObject = itsClass;
+      owner = itsOwner;
     }
 
     long keyOrder() {

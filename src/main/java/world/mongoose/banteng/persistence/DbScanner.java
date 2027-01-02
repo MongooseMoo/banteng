@@ -3,6 +3,9 @@ package world.mongoose.banteng.persistence;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,6 +46,27 @@ final class DbScanner implements Closeable {
     if (log == null) throw malformed("unsupported value tag " + tag);
     log.accept("DBIO_READ_VAR: Unknown type (" + tag + ") at DB file pos. "
         + (bufferStart + position));
+  }
+
+  /** Reads a file from a byte of it on. */
+  static DbScanner at(Path file, long start, @Nullable Consumer<String> log)
+      throws IOException {
+    FileChannel channel = FileChannel.open(file);
+    try {
+      channel.position(start);
+    } catch (IOException | RuntimeException failure) {
+      channel.close();
+      throw failure;
+    }
+    DbScanner scanner = new DbScanner(Channels.newInputStream(channel), log);
+    scanner.bufferStart = start;
+    return scanner;
+  }
+
+  /** Where in the file the next line starts. */
+  long lineStart() throws IOException {
+    startLine();
+    return bufferStart + position;
   }
 
   @Override
@@ -148,6 +172,11 @@ final class DbScanner implements Closeable {
 
   static int readCount(DbScanner input, String field) throws IOException {
     return count(readInt(input, field), field);
+  }
+
+  /** How many elements to make room for at first: a count is only what the file says. */
+  static int capacity(int count) {
+    return Math.min(count, 1 << 16);
   }
 
   static int parseCount(String text, String field) throws IOException {

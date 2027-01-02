@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import org.junit.jupiter.api.Test;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
@@ -59,5 +60,19 @@ final class WorldPropertiesTest {
         List.of(slot(":kind", new IntegerValue(1), true), slot("size", new IntegerValue(2), true)));
     assertTrue(before.withValue(1, new IntegerValue(3)).sharesLayout(before));
     assertFalse(before.withValue(0, new IntegerValue(3)).sharesLayout(before));
+  }
+
+  @Test
+  void onlyTheServersOwnNamesAreReserved() {
+    for (String name : List.of("name", "owner", "programmer", "wizard", "r", "w", "f", "a",
+        "location", "last_move", "contents")) {
+      assertTrue(WorldProperty.isReservedName(name), name);
+      assertTrue(WorldProperty.isReservedName(name.toUpperCase(Locale.ROOT)), name);
+      assertFalse(WorldProperty.isReservedName(name + "s"), name);
+      assertFalse(WorldProperty.isReservedName("_" + name), name);
+    }
+    for (String name : List.of("", "b", "nope", "other", "waters", "contains", "lastmoved")) {
+      assertFalse(WorldProperty.isReservedName(name), name);
+    }
   }
 }

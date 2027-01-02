@@ -1,6 +1,7 @@
 package world.mongoose.banteng.vm;
 
 import java.util.Locale;
+import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinCatalog;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
@@ -45,10 +46,41 @@ final class PropertyOps {
         incorrect == MooValue.Type.STRING ? MooValue.Type.OBJECT : MooValue.Type.STRING);
   }
 
+  /**
+   * The value of a property that someone added to an object and the running verb may read, or null
+   * if reading it takes {@link #getProperty}: a built-in name, another kind of receiver, or an error.
+   */
+  static @Nullable MooValue plainValue(
+      MooValue receiver, MooValue name, VmState state, WorldTxn world) {
+    if (!(name instanceof StringValue propertyName) || !(receiver instanceof ObjectValue object)
+        || world.object(object.value()).isEmpty()) {
+      return null;
+    }
+    String nameText = propertyName.text();
+    WorldProperty property = world.property(object.value(), nameText).orElse(null);
+    if (property == null || WorldProperty.isReservedName(nameText)
+        || !Access.canRead(world, state.programmer(), property.owner(), property.perms())) {
+      return null;
+    }
+    return property.clear() ? world.readObjectProperty(object.value(), nameText).orElse(null)
+        : property.value();
+  }
+
   static void getProperty(
       Frame frame, VmState state, WorldTxn world, BuiltinCatalog builtins) {
     MooValue name = frame.operandStack.pop();
     MooValue receiver = frame.operandStack.pop();
+    // Each kind has a method of its own: HotSpot inlines no hot method over 325 bytes.
+    if (name instanceof StringValue propertyName && receiver instanceof ObjectValue object) {
+      getObjectProperty(frame, state, world, builtins, object, propertyName.text());
+    } else {
+      getOtherProperty(frame, state, world, builtins, name, receiver);
+    }
+  }
+
+  private static void getOtherProperty(
+      Frame frame, VmState state, WorldTxn world, BuiltinCatalog builtins, MooValue name,
+      MooValue receiver) {
     if (!(name instanceof StringValue propertyName)) {
       propertyTypeMismatch(state, name, receiver, world);
       return;
@@ -117,10 +149,12 @@ final class PropertyOps {
       frame.instructionPointer++;
       return;
     }
-    if (!(receiver instanceof ObjectValue object)) {
-      propertyTypeMismatch(state, name, receiver, world);
-      return;
-    }
+    propertyTypeMismatch(state, name, receiver, world);
+  }
+
+  private static void getObjectProperty(
+      Frame frame, VmState state, WorldTxn world, BuiltinCatalog builtins, ObjectValue object,
+      String nameText) {
     if (world.object(object.value()).isEmpty()) {
       // Toast execute.cc OP_GET_PROP: an invalid object gives E_INVIND before any lookup.
       ErrorOps.raise(state, ErrorValue.E_INVIND, world);
@@ -143,7 +177,7 @@ final class PropertyOps {
       value = world.readObjectProperty(object.value(), nameText).orElse(null);
     }
     if (value == null) {
-      ErrorOps.notFound(state, ErrorValue.E_PROPNF, receiver, nameText, world, true);
+      ErrorOps.notFound(state, ErrorValue.E_PROPNF, object, nameText, world, true);
       return;
     }
     frame.operandStack.push(value);

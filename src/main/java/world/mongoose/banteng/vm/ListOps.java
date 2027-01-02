@@ -16,7 +16,7 @@ import world.mongoose.banteng.world.WorldTxn;
 
 /** List and map construction operations. */
 final class ListOps {
-  private static final ListValue EMPTY_LIST = new ListValue(List.of());
+  static final ListValue EMPTY_LIST = new ListValue(List.of());
 
   private ListOps() {}
 

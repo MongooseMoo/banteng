@@ -36,18 +36,18 @@ public final class ConversionBuiltins {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
         registrar.builtin("tostr", List.of(new CallShape(List.of(), List.of(), Optional.of(ANY)))).implementation(call ->
                 limitedString(toStringValue(call.arguments()), call.world()));
-        registrar.builtin("tofloat", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> toFloat(call.arguments()));
-        registrar.builtin("toint", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> toInteger(call.arguments()));
+        registrar.builtin("tofloat", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).ofArguments(ConversionBuiltins::toFloat);
+        registrar.builtin("toint", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).ofArguments(ConversionBuiltins::toInteger);
         registrar.builtin("toliteral", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call ->
                 limitedString(toLiteral(call.arguments()), call.world()));
-        registrar.builtin("toobj", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> toObject(call.arguments()));
+        registrar.builtin("toobj", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).ofArguments(ConversionBuiltins::toObject);
         registrar.builtin("equal", List.of(new CallShape(List.of(ANY, ANY), List.of(), Optional.empty()))).implementation(call ->
                 equalValues(call.arguments(), call.hosts().valueSemantics()));
     }
 
     public static void registerTypeOf(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("typeof", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).implementation(call -> typeOf(call.arguments()));
+        registrar.builtin("typeof", List.of(new CallShape(List.of(ANY), List.of(), Optional.empty()))).ofArguments(ConversionBuiltins::typeOf);
     }
 
     public static BuiltinResult toStringValue(List<MooValue> arguments) {

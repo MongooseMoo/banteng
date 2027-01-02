@@ -47,9 +47,9 @@ public final class StringBuiltins {
 
     public static void registerSearchAndCompare(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("index", List.of(new CallShape(List.of(STRING, STRING), List.of(ANY, INTEGER), Optional.empty()))).implementation(call -> stringIndex(call.arguments(), false));
-        registrar.builtin("rindex", List.of(new CallShape(List.of(STRING, STRING), List.of(ANY, INTEGER), Optional.empty()))).implementation(call -> stringIndex(call.arguments(), true));
-        registrar.builtin("strcmp", List.of(new CallShape(List.of(STRING, STRING), List.of(), Optional.empty()))).implementation(call -> stringCompare(call.arguments()));
+        registrar.builtin("index", List.of(new CallShape(List.of(STRING, STRING), List.of(ANY, INTEGER), Optional.empty()))).ofArguments(arguments -> stringIndex(arguments, false));
+        registrar.builtin("rindex", List.of(new CallShape(List.of(STRING, STRING), List.of(ANY, INTEGER), Optional.empty()))).ofArguments(arguments -> stringIndex(arguments, true));
+        registrar.builtin("strcmp", List.of(new CallShape(List.of(STRING, STRING), List.of(), Optional.empty()))).ofArguments(StringBuiltins::stringCompare);
     }
 
     private static BuiltinResult stringSubstitute(List<MooValue> arguments, WorldTxn world) {

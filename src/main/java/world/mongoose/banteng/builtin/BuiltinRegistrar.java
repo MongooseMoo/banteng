@@ -1,6 +1,8 @@
 package world.mongoose.banteng.builtin;
 
 import java.util.List;
+import java.util.function.Function;
+import world.mongoose.banteng.value.MooValue;
 
 /** Appends builtin specifications in the family's declared order. */
 public final class BuiltinRegistrar {
@@ -36,7 +38,13 @@ public final class BuiltinRegistrar {
     }
 
     public void implementation(BuiltinHandler handler) {
-      entries.add(new BuiltinSpec(name, shapes, permission, irrevocable, handler));
+      entries.add(new BuiltinSpec(name, shapes, permission, irrevocable, handler, null));
+    }
+
+    /** For a quick builtin that has no effects and looks at nothing but its arguments. */
+    public void ofArguments(Function<List<MooValue>, BuiltinResult> function) {
+      entries.add(new BuiltinSpec(name, shapes, permission, irrevocable,
+          call -> function.apply(call.arguments()), function));
     }
   }
 }

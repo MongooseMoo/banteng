@@ -44,10 +44,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Consumer;
 import jdk.jfr.FlightRecorder;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
@@ -233,8 +236,21 @@ public final class LambdaMooV17Codec implements DbCodec {
   @Override
   public Checkpoint read(Path database) throws IOException {
     Objects.requireNonNull(database, "database");
-    try (DbScanner input =
-        new DbScanner(Files.newInputStream(database), verbCompiler.log())) {
+    long bytes = Files.isRegularFile(database) ? Files.size(database) : 0;
+    return read(database, Math.max(MIN_STRETCH, bytes / (4L * readers())));
+  }
+
+  /** Files shorter than this are read by one thread. */
+  private static final long MIN_STRETCH = 4L << 20;
+
+  private static int readers() {
+    return Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
+  }
+
+  /** {@code stretch} is how many bytes of objects one thread reads at a time. */
+  Checkpoint read(Path database, long stretch) throws IOException {
+    Consumer<String> log = verbCompiler.log();
+    try (DbScanner input = new DbScanner(Files.newInputStream(database), log)) {
       requireExact(input, HEADER, "v17 header");
       int playerCount = readCount(input, "player count");
       List<Long> players = new ArrayList<>(playerCount);
@@ -255,71 +271,232 @@ public final class LambdaMooV17Codec implements DbCodec {
       List<DurableTask> tasks = taskTail.tasks();
       List<ActiveConnection> activeConnections = taskTail.connections();
 
-      Map<Long, RawObject> objects = new LinkedHashMap<>();
-      long expectedObjectId = 0;
       int permanentSlotCount = readCount(input, "permanent object batch count");
-      for (int index = 0; index < permanentSlotCount; index++) {
-        RawObject object = readObject(input, expectedObjectId++, context);
-        if (object != null && objects.putIfAbsent(object.id(), object) != null) {
+      long objectsStart = input.lineStart();
+      if (Files.isRegularFile(database) && Files.size(database) - objectsStart > stretch) {
+        ObjectSection section =
+            readObjectsTogether(
+                database, objectsStart, permanentSlotCount, stretch, context, log);
+        try (DbScanner rest = DbScanner.at(database, section.end(), log)) {
+          return readRest(rest, section.objects(), permanentSlotCount, context, players,
+              pendingFinalization, tasks, activeConnections);
+        }
+      }
+      Map<Long, RawObject> objects = new LinkedHashMap<>();
+      for (long objectId = 0; objectId < permanentSlotCount; objectId++) {
+        RawObject object = readObject(input, objectId, context);
+        if (object != null) {
+          objects.put(objectId, object);
+        }
+      }
+      return readRest(input, objects, permanentSlotCount, context, players, pendingFinalization,
+          tasks, activeConnections);
+    }
+  }
+
+  private record ObjectSection(Map<Long, RawObject> objects, long end) {}
+
+  /** Objects one thread read on their own, from where the first starts to where the next would. */
+  private record Stretch(
+      long start, long firstId, List<@Nullable RawObject> objects, long end, ReadContext context) {}
+
+  /**
+   * Reads the permanent objects with several threads. Each finds an object that starts in its own
+   * part of the file and reads on to the first that starts after it. What it read counts only if
+   * the objects before it end exactly where it began, at the same object number: then reading the
+   * file from the start gives the same. Whatever does not join on is read here, one by one.
+   */
+  private static ObjectSection readObjectsTogether(
+      Path database, long start, int count, long length, ReadContext context,
+      Consumer<String> log) throws IOException {
+    long size = Files.size(database);
+    List<Future<@Nullable Stretch>> stretches = new ArrayList<>();
+    Map<Long, RawObject> objects = new LinkedHashMap<>();
+    ExecutorService readers = Executors.newFixedThreadPool(readers());
+    try {
+      for (long from = start; from < size; from += length) {
+        long first = from;
+        stretches.add(readers.submit(
+            () -> readStretch(database, first, first + length, first == start, count, context)));
+      }
+      long position = start;
+      long nextId = 0;
+      for (Future<@Nullable Stretch> reading : stretches) {
+        Stretch stretch = nextId < count ? outcome(reading) : null;
+        if (stretch == null) {
+          continue;
+        }
+        if (position < stretch.start()) {
+          try (DbScanner between = DbScanner.at(database, position, log)) {
+            while (nextId < count && between.lineStart() < stretch.start()) {
+              addObject(objects, readObject(between, nextId++, context));
+            }
+            position = between.lineStart();
+          }
+        }
+        if (nextId < count && position == stretch.start() && nextId == stretch.firstId()
+            && context.join(stretch.context())) {
+          for (RawObject object : stretch.objects()) {
+            addObject(objects, object);
+          }
+          nextId += stretch.objects().size();
+          position = stretch.end();
+        }
+      }
+      if (nextId < count) {
+        try (DbScanner last = DbScanner.at(database, position, log)) {
+          while (nextId < count) {
+            addObject(objects, readObject(last, nextId++, context));
+          }
+          position = last.lineStart();
+        }
+      }
+      return new ObjectSection(objects, position);
+    } finally {
+      readers.shutdownNow();
+    }
+  }
+
+  private static void addObject(Map<Long, RawObject> objects, @Nullable RawObject object) {
+    if (object != null) {
+      objects.put(object.id(), object);
+    }
+  }
+
+  /** A stretch, or null if it could not be read: reading it in order then finds out why. */
+  private static @Nullable Stretch outcome(Future<@Nullable Stretch> reading) throws IOException {
+    try {
+      return reading.get();
+    } catch (ExecutionException failure) {
+      return null;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IOException("interrupted while reading the database", interrupted);
+    }
+  }
+
+  private static @Nullable Stretch readStretch(
+      Path database, long from, long until, boolean isStart, int count, ReadContext whole)
+      throws IOException {
+    try (DbScanner input = DbScanner.at(database, isStart ? from : from - 1, null)) {
+      if (!isStart) {
+        // The byte before tells whether a line starts here.
+        input.readLine();
+      }
+      while (true) {
+        long start = input.lineStart();
+        long firstId = 0;
+        if (!isStart) {
+          String line = start < until ? input.readLine() : null;
+          if (line == null) {
+            return null;
+          }
+          firstId = headerId(line);
+          if (firstId < 0 || firstId >= count) {
+            continue;
+          }
+        }
+        Stretch stretch = readStretchAt(database, start, firstId, until, count, whole);
+        if (stretch != null || isStart) {
+          return stretch;
+        }
+      }
+    }
+  }
+
+  /** The number in a line that could be an object's header, or -1. */
+  private static long headerId(String line) {
+    int digits = 1;
+    while (digits < line.length() && line.charAt(digits) >= '0' && line.charAt(digits) <= '9') {
+      digits++;
+    }
+    return digits > 1 && digits < 12 && digits == line.length() && line.charAt(0) == '#'
+        ? Long.parseLong(line, 1, digits, 10) : -1;
+  }
+
+  private static @Nullable Stretch readStretchAt(
+      Path database, long start, long firstId, long until, int count, ReadContext whole)
+      throws IOException {
+    ReadContext context = whole.part();
+    List<@Nullable RawObject> objects = new ArrayList<>();
+    try (DbScanner input = DbScanner.at(database, start, null)) {
+      long id = firstId;
+      while (id < count && input.lineStart() < until) {
+        try {
+          objects.add(readObject(input, id++, context));
+        } catch (IOException | RuntimeException failure) {
+          if (objects.isEmpty()) {
+            // A line of text that only looked like a header.
+            return null;
+          }
+          throw failure;
+        }
+      }
+      return new Stretch(start, firstId, objects, input.lineStart(), context);
+    }
+  }
+
+  private Checkpoint readRest(
+      DbScanner input, Map<Long, RawObject> objects, int permanentSlotCount, ReadContext context,
+      List<Long> players, List<MooValue> pendingFinalization, List<DurableTask> tasks,
+      List<ActiveConnection> activeConnections)
+      throws IOException {
+    long expectedObjectId = permanentSlotCount;
+    while (true) {
+      int batchCount = readCount(input, "anonymous object batch count");
+      if (batchCount == 0) {
+        break;
+      }
+      for (int index = 0; index < batchCount; index++) {
+        long objectId = expectedObjectId++;
+        if (!context.anonymousById.containsKey(objectId)) {
+          throw malformed("anonymous object body has no preceding reference #" + objectId);
+        }
+        RawObject object = readObject(input, objectId, context);
+        if (object == null) {
+          throw malformed("anonymous object body is recycled #" + objectId);
+        }
+        if (objects.putIfAbsent(object.id(), object) != null) {
           throw malformed("duplicate object #" + object.id());
         }
       }
-      while (true) {
-        int batchCount = readCount(input, "anonymous object batch count");
-        if (batchCount == 0) {
-          break;
-        }
-        for (int index = 0; index < batchCount; index++) {
-          long objectId = expectedObjectId++;
-          if (!context.anonymousById.containsKey(objectId)) {
-            throw malformed("anonymous object body has no preceding reference #" + objectId);
-          }
-          RawObject object = readObject(input, objectId, context);
-          if (object == null) {
-            throw malformed("anonymous object body is recycled #" + objectId);
-          }
-          if (objects.putIfAbsent(object.id(), object) != null) {
-            throw malformed("duplicate object #" + object.id());
-          }
-        }
-      }
+    }
 
-      int programCount = readCount(input, "program count");
-      Map<Long, RawObject> programObjects = objects;
-      Map<ProgramSlot, String> programs = ProgramSectionReader.read(input, programCount,
-          objectId -> {
-            RawObject object = programObjects.get(objectId);
-            return object == null ? -1 : object.verbs().size();
-          });
-      String trailing;
-      while ((trailing = input.readLine()) != null) {
-        if (!trailing.isEmpty()) {
-          throw malformed("unexpected v17 data after program section");
-        }
+    int programCount = readCount(input, "program count");
+    Map<Long, RawObject> programObjects = objects;
+    Map<ProgramSlot, String> programs = ProgramSectionReader.read(input, programCount,
+        objectId -> {
+          RawObject object = programObjects.get(objectId);
+          return object == null ? -1 : object.verbs().size();
+        });
+    String trailing;
+    while ((trailing = input.readLine()) != null) {
+      if (!trailing.isEmpty()) {
+        throw malformed("unexpected v17 data after program section");
       }
+    }
 
-      objects = validateAndRepairHierarchy(objects, permanentSlotCount);
-      int compilerCount = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
-      try (ExecutorService compilers = Executors.newFixedThreadPool(compilerCount)) {
-        Map<ProgramSlot, Future<CompiledVerb>> compiled = compilePrograms(compilers, objects, programs);
-        Map<Long, List<WorldProperty>> restoredProperties = restoreAllProperties(objects);
-        List<WorldObject> restored =
-            restoreObjects(objects, compiled, restoredProperties, permanentSlotCount);
-        Map<AnonymousObjectValue, WorldAnonymousObject> anonymousObjects =
-            restoreAnonymousObjects(
-                objects, compiled, restoredProperties, context, permanentSlotCount);
-        Map<WaifValue, WorldWaif> waifs = restoreWaifs(restored, context);
-        return new Checkpoint(
-            new WorldTxn(
-                players,
-                restored,
-                anonymousObjects,
-                waifs,
-                pendingFinalization,
-                permanentSlotCount - 1L),
-            tasks,
-            activeConnections);
-      }
+    objects = validateAndRepairHierarchy(objects, permanentSlotCount);
+    int compilerCount = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
+    try (ExecutorService compilers = Executors.newFixedThreadPool(compilerCount)) {
+      Map<ProgramSlot, Future<CompiledVerb>> compiled = compilePrograms(compilers, objects, programs);
+      Map<Long, List<WorldProperty>> restoredProperties = restoreAllProperties(objects);
+      List<WorldObject> restored =
+          restoreObjects(objects, compiled, restoredProperties, permanentSlotCount);
+      Map<AnonymousObjectValue, WorldAnonymousObject> anonymousObjects =
+          restoreAnonymousObjects(
+              objects, compiled, restoredProperties, context, permanentSlotCount);
+      Map<WaifValue, WorldWaif> waifs = restoreWaifs(restored, context);
+      return new Checkpoint(
+          new WorldTxn(
+              players,
+              restored,
+              anonymousObjects,
+              waifs,
+              pendingFinalization,
+              permanentSlotCount - 1L),
+          tasks,
+          activeConnections);
     }
   }
 
@@ -843,7 +1020,7 @@ public final class LambdaMooV17Codec implements DbCodec {
     List<Long> children = readObjectLinks(input, context, field + " children", false);
 
     int verbCount = readCount(input, field + " verb count");
-    List<RawVerb> verbs = verbCount == 0 ? List.of() : new ArrayList<>(verbCount);
+    List<RawVerb> verbs = verbCount == 0 ? List.of() : new ArrayList<>(DbScanner.capacity(verbCount));
     for (int index = 0; index < verbCount; index++) {
       verbs.add(
           new RawVerb(
@@ -854,13 +1031,13 @@ public final class LambdaMooV17Codec implements DbCodec {
     }
 
     int propertyNameCount = readCount(input, field + " property-name count");
-    List<String> propertyNames = propertyNameCount == 0 ? List.of() : new ArrayList<>(propertyNameCount);
+    List<String> propertyNames = propertyNameCount == 0 ? List.of() : new ArrayList<>(DbScanner.capacity(propertyNameCount));
     for (int index = 0; index < propertyNameCount; index++) {
       propertyNames.add(DbScanner.readPropertyName(input));
     }
     int propertyValueCount = readCount(input, field + " property-value count");
     List<RawPropertySlot> propertySlots =
-        propertyValueCount == 0 ? List.of() : new ArrayList<>(propertyValueCount);
+        propertyValueCount == 0 ? List.of() : new ArrayList<>(DbScanner.capacity(propertyValueCount));
     for (int index = 0; index < propertyValueCount; index++) {
       try {
         int tag = readInt(input, "property value tag");
@@ -1251,8 +1428,7 @@ public final class LambdaMooV17Codec implements DbCodec {
       if (objectId < 0) {
         throw malformed("invalid anonymous object reference #" + objectId);
       }
-      return context.anonymousById.computeIfAbsent(
-          objectId, ignored -> new AnonymousObjectValue());
+      return context.anonymous(objectId);
     });
   }
 
@@ -1265,19 +1441,21 @@ public final class LambdaMooV17Codec implements DbCodec {
     int index = parseCount(header.substring(2), "WAIF identity index");
     if (kind == 'r') {
       requireExact(input, ".", "WAIF reference terminator");
-      WaifValue existing = context.waifs.get(index);
+      WaifValue existing = context.referred(index);
       if (existing == null) {
         throw malformed("WAIF reference precedes creation " + index);
       }
       return existing;
     }
-    if (kind != 'c' || index != context.waifs.size()) {
+    if (kind != 'c' || !context.isNext(index)) {
       throw malformed("invalid WAIF creation index " + index);
     }
-    WaifValue waif =
-        new WaifValue(
-            new ObjectValue(readLong(input, "WAIF class")),
-            new ObjectValue(readLong(input, "WAIF owner")));
+    ObjectValue waifClass = new ObjectValue(readLong(input, "WAIF class"));
+    ObjectValue waifOwner = new ObjectValue(readLong(input, "WAIF owner"));
+    WaifValue waif = context.waif(index);
+    if (!context.isPart) {
+      waif.describe(waifClass, waifOwner);
+    }
     context.waifs.put(index, waif);
     int propertyCount = readCount(input, "WAIF property count");
     Map<Integer, MooValue> overrides = new LinkedHashMap<>();
@@ -1294,7 +1472,7 @@ public final class LambdaMooV17Codec implements DbCodec {
         throw malformed("duplicate WAIF property index " + propertyIndex);
       }
     }
-    context.waifBodies.put(waif, new RawWaif(propertyCount, overrides));
+    context.waifBodies.put(waif, new RawWaif(waifClass, waifOwner, propertyCount, overrides));
     requireExact(input, ".", "WAIF creation terminator");
     return waif;
   }
@@ -1319,7 +1497,7 @@ public final class LambdaMooV17Codec implements DbCodec {
     }
     int count = readCount(input, "list count");
     if (count == 0) return List.of();
-    List<Long> result = new ArrayList<>(count);
+    List<Long> result = new ArrayList<>(DbScanner.capacity(count));
     boolean invalidElement = false;
     for (int index = 0; index < count; index++) {
       int elementTag;
@@ -1395,14 +1573,87 @@ public final class LambdaMooV17Codec implements DbCodec {
     }
   }
 
+  /** The anonymous objects and WAIFs met so far, in the whole database or in a part of it. */
   private static final class ReadContext {
+    /** The one value for each, which the parts share. */
+    private final ConcurrentMap<Long, AnonymousObjectValue> everyAnonymous;
+    private final ConcurrentMap<Integer, WaifValue> everyWaif;
+    private final AnonymousObjectValue invalidAnonymous;
+    private final boolean isPart;
     private final Map<Long, AnonymousObjectValue> anonymousById = new LinkedHashMap<>();
-    private final AnonymousObjectValue invalidAnonymous = new AnonymousObjectValue();
     private final Map<Integer, WaifValue> waifs = new LinkedHashMap<>();
     private final IdentityHashMap<WaifValue, RawWaif> waifBodies = new IdentityHashMap<>();
+    /** The index of the first WAIF created here; -1 in a part that has created none. */
+    private int firstWaif;
+    /** The greatest index of a WAIF this part refers to and an earlier one must have created. */
+    private int greatestEarlierWaif = -1;
+
+    private ReadContext() {
+      everyAnonymous = new ConcurrentHashMap<>();
+      everyWaif = new ConcurrentHashMap<>();
+      invalidAnonymous = new AnonymousObjectValue();
+      isPart = false;
+    }
+
+    private ReadContext(ReadContext whole) {
+      everyAnonymous = whole.everyAnonymous;
+      everyWaif = whole.everyWaif;
+      invalidAnonymous = whole.invalidAnonymous;
+      isPart = true;
+      firstWaif = -1;
+    }
+
+    private ReadContext part() {
+      return new ReadContext(this);
+    }
+
+    private AnonymousObjectValue anonymous(long objectId) {
+      return anonymousById.computeIfAbsent(objectId,
+          id -> everyAnonymous.computeIfAbsent(id, ignored -> new AnonymousObjectValue()));
+    }
+
+    private WaifValue waif(int index) {
+      return everyWaif.computeIfAbsent(index, ignored -> WaifValue.undescribed());
+    }
+
+    /** The WAIF of a reference, or null if the database cannot have created it by now. */
+    private @Nullable WaifValue referred(int index) {
+      WaifValue created = waifs.get(index);
+      if (created != null || !isPart || (firstWaif >= 0 && index >= firstWaif)) {
+        return created;
+      }
+      greatestEarlierWaif = Math.max(greatestEarlierWaif, index);
+      return waif(index);
+    }
+
+    /** Whether the next WAIF created here can have this index. */
+    private boolean isNext(int index) {
+      if (firstWaif < 0) {
+        firstWaif = index;
+        return index > greatestEarlierWaif;
+      }
+      return index == firstWaif + waifs.size();
+    }
+
+    /** Takes over what a part met, unless its WAIFs do not follow on from those met before. */
+    private boolean join(ReadContext part) {
+      if (part.greatestEarlierWaif >= waifs.size()
+          || (part.firstWaif >= 0 && part.firstWaif != waifs.size())) {
+        return false;
+      }
+      part.anonymousById.forEach(anonymousById::putIfAbsent);
+      waifs.putAll(part.waifs);
+      for (Map.Entry<WaifValue, RawWaif> entry : part.waifBodies.entrySet()) {
+        RawWaif body = entry.getValue();
+        entry.getKey().describe(body.waifClass(), body.owner());
+        waifBodies.put(entry.getKey(), body);
+      }
+      return true;
+    }
   }
 
-  private record RawWaif(int propertyCount, Map<Integer, MooValue> overrides) {
+  private record RawWaif(
+      ObjectValue waifClass, ObjectValue owner, int propertyCount, Map<Integer, MooValue> overrides) {
     private RawWaif {
       overrides = Map.copyOf(overrides);
     }
