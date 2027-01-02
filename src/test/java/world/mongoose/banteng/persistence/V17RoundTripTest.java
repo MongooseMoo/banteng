@@ -44,7 +44,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 final class V17RoundTripTest {
   @Test
-  void reportsUnsupportedValueTagsInDatabaseVocabulary(@TempDir Path temporaryDirectory)
+  void readsAnUnknownValueTypeAsZeroAndReadsOn(@TempDir Path temporaryDirectory)
       throws IOException {
     Path checkpoint = temporaryDirectory.resolve("unsupported-value.db");
     Files.writeString(
@@ -54,6 +54,7 @@ final class V17RoundTripTest {
         0
         1 values pending finalization
         23
+        no clocks here
         """,
         StringValue.charset());
 
@@ -61,7 +62,7 @@ final class V17RoundTripTest {
         assertThrows(IOException.class, () -> new LambdaMooV17Codec().read(checkpoint));
 
     assertEquals(
-        "unsupported v17 value tag 23 at pending finalization value 1", error.getMessage());
+        "invalid clock count: no clocks here", error.getMessage());
   }
 
   @Test

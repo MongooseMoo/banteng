@@ -46,6 +46,7 @@ public record VmSnapshot(
     List<ConnectionBuiltins.ForcedInputRequest> forcedInputRequests,
     List<ConnectionBuiltins.NotificationRequest> notificationRequests,
     List<CheckpointRequest> checkpointRequests,
+    List<String> logLines,
     List<AnonymousObjectValue> anonymousCollectionDeferrals,
     VmState.Outcome outcome,
     Optional<MooValue> returnValue,
@@ -72,6 +73,7 @@ public record VmSnapshot(
     forcedInputRequests = List.copyOf(forcedInputRequests);
     notificationRequests = List.copyOf(notificationRequests);
     checkpointRequests = List.copyOf(checkpointRequests);
+    logLines = List.copyOf(logLines);
     anonymousCollectionDeferrals = List.copyOf(anonymousCollectionDeferrals);
     if (elapsedCpuNanos < 0
         || remainingCpuNanos < 0
@@ -137,6 +139,9 @@ public record VmSnapshot(
     }
     size = add(size, Integer.BYTES);
     size = add(size, multiply(checkpointRequests.size(), Byte.BYTES));
+    for (String line : logLines) {
+      size = add(size, textSize(line));
+    }
     size = add(size, Integer.BYTES);
     for (AnonymousObjectValue anonymous : anonymousCollectionDeferrals) {
       size = add(size, valueSize(anonymous));

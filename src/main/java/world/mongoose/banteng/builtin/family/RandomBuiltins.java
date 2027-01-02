@@ -55,20 +55,24 @@ public final class RandomBuiltins {
                 return BuiltinResult.error(ErrorValue.E_INVARG);
             }
             double scale = Math.pow(10.0, (double) precision);
-            double rounded = MathBuiltins.roundHalfAway(value * scale) / scale;
-            value = Math.min(
-                    Math.max(rounded, Math.min(minimum, maximum)), Math.max(minimum, maximum));
+            value = MathBuiltins.roundHalfAway(value * scale) / scale;
+            // std::min and std::max keep their first argument when a NaN leaves the two unordered.
+            double lowest = maximum < minimum ? maximum : minimum;
+            double highest = minimum < maximum ? maximum : minimum;
+            value = value < lowest ? lowest : value;
+            value = highest < value ? highest : value;
         }
         return BuiltinResult.value(new FloatValue(value));
     }
 
     private static BuiltinResult randomBytes(List<MooValue> arguments, WorldTxn world, SecureRandom secureRandom) {
-        long requested = ((IntegerValue) arguments.getFirst()).value();
+        // Toast numbers.cc bf_random_bytes reads the count into a C int.
+        int requested = (int) ((IntegerValue) arguments.getFirst()).value();
         if (requested < 0 || requested > 10_000) {
             return BuiltinResult.raised(
                     ErrorValue.E_INVARG, StringValue.of("Invalid count"), arguments.getFirst());
         }
-        byte[] random = new byte[(int) requested];
+        byte[] random = new byte[requested];
         secureRandom.nextBytes(random);
         ByteArrayOutputStream encoded = new ByteArrayOutputStream(random.length);
         for (byte current : random) {

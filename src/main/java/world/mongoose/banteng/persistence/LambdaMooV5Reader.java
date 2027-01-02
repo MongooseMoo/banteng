@@ -62,7 +62,7 @@ public final class LambdaMooV5Reader implements DbCodec {
   public Checkpoint read(Path database) throws IOException {
     Objects.requireNonNull(database, "database");
     try (DbScanner input =
-        new DbScanner(Files.newInputStream(database))) {
+        new DbScanner(Files.newInputStream(database), verbCompiler.log())) {
       requireExact(input, HEADER, "v5 header");
       int objectSlotCount = readCount(input, "object slot count");
       int programCount = readCount(input, "program count");
@@ -88,7 +88,7 @@ public final class LambdaMooV5Reader implements DbCodec {
             return object == null ? -1 : object.verbs().size();
           });
       TaskSectionReader.Tail tail = new TaskSectionReader(5,
-          (reader, tag, location) -> ValueTagDecoder.readV5(reader, tag)).read(input);
+          (reader, tag, location) -> ValueTagDecoder.readV5(reader, tag), verbCompiler).read(input);
       if (input.readLine() != null) throw malformed("unexpected data after task tail");
 
       validatePlayers(players, rawObjects);

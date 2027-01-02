@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Arrays;
 import java.util.concurrent.Callable;
 import world.mongoose.banteng.logging.ServerLog;
@@ -17,6 +18,7 @@ import world.mongoose.banteng.persistence.DbCodec;
 import world.mongoose.banteng.world.Checkpoint;
 import world.mongoose.banteng.world.WorldObject;
 import world.mongoose.banteng.world.WorldProperty;
+import world.mongoose.banteng.world.WorldTxn;
 import world.mongoose.banteng.runtime.MooRuntime;
 import world.mongoose.banteng.runtime.PublicationScheduler;
 import world.mongoose.banteng.runtime.TaskRegistry;
@@ -29,6 +31,7 @@ import world.mongoose.banteng.persistence.LambdaMooV5Reader;
 import world.mongoose.banteng.server.MooServer;
 import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.value.MooValue;
+import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.ValueSemantics;
 import org.jspecify.annotations.Nullable;
@@ -142,6 +145,7 @@ public final class Banteng implements Callable<Integer> {
         serverLog.error(failure.toString());
         throw failure;
       }
+      setIntegerLimits(loaded.world());
       for (WorldObject object : loaded.world().snapshot().objects().values()) {
         for (WorldProperty property : object.properties()) {
           if (!property.defined()) break;
@@ -172,6 +176,18 @@ public final class Banteng implements Callable<Integer> {
       }
     }
     return CommandLine.ExitCode.OK;
+  }
+
+  /** Gives #0.maxint and #0.minint this server's limits (server.cc set_system_object_integer_limits). */
+  static void setIntegerLimits(WorldTxn world) {
+    try (WorldTxn transaction = world.begin()) {
+      Map.of("maxint", Long.MAX_VALUE, "minint", -Long.MAX_VALUE).forEach((name, limit) -> {
+        if (transaction.property(0, name).isPresent()) {
+          transaction.writeObjectProperty(0, name, new IntegerValue(limit));
+        }
+      });
+      transaction.commit();
+    }
   }
 
   /** Process entry point. */

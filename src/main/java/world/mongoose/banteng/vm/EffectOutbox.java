@@ -15,6 +15,7 @@ public final class EffectOutbox {
   final Queue<ConnectionBuiltins.ForcedInputRequest> forcedInputRequests = new ArrayDeque<>();
   final Queue<ConnectionBuiltins.NotificationRequest> notificationRequests = new ArrayDeque<>();
   final Queue<CheckpointRequest> checkpointRequests = new ArrayDeque<>();
+  final Queue<String> logLines = new ArrayDeque<>();
   final Queue<AnonymousObjectValue> anonymousCollectionDeferrals = new ArrayDeque<>();
   /** Returns ordered output staged by this execution. */
   public List<String> output() {
@@ -89,6 +90,15 @@ public final class EffectOutbox {
   /** Removes and returns checkpoint requests in task execution order. */
   public List<CheckpointRequest> drainCheckpointRequests() {
     return drain(checkpointRequests);
+  }
+
+  void stageLogLine(String line) {
+    logLines.add(line);
+  }
+
+  /** Removes and returns the server log lines in task execution order. */
+  public List<String> drainLogLines() {
+    return drain(logLines);
   }
 
   void deferAnonymousCollection(List<AnonymousObjectValue> identities) {

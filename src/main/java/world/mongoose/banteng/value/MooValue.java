@@ -240,7 +240,7 @@ public sealed interface MooValue
         return Double.doubleToRawLongBits(value) < 0 ? "-0.0" : "0.0";
       }
       if (Double.isInfinite(value)) return value < 0.0 ? "-inf.0" : "inf.0";
-      if (Double.isNaN(value)) return "nan.0";
+      if (Double.isNaN(value)) return Double.doubleToRawLongBits(value) < 0 ? "-nan.0" : "nan.0";
       String formatted = String.format(Locale.ROOT, "%.15g", new BigDecimal(value));
       int exponent = Math.max(formatted.indexOf('e'), formatted.indexOf('E'));
       String significand = exponent < 0 ? formatted : formatted.substring(0, exponent);

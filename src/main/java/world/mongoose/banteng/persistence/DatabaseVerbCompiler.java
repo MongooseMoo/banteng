@@ -26,29 +26,39 @@ public record DatabaseVerbCompiler(Predicate<String> knownBuiltin, Consumer<Stri
   /** Compiles a stored verb; {@code stored} is null when the database holds no program for it. */
   WorldVerb compile(long objectId, RawVerb verb, @Nullable String stored, int databaseVersion)
       throws IOException {
-    String source = stored == null ? "" : stored;
-    List<MooCompiler.Diagnostic> warnings = new ArrayList<>();
-    BytecodeProgram program;
-    try {
-      program = new MooCompiler().compileStored(source, knownBuiltin, warnings::add);
-    } catch (IllegalArgumentException error) {
-      throw new IOException("unparsable verb program: " + verb.names(), error);
-    }
-    if (!warnings.isEmpty()) {
-      log.accept("PARSER: Warning in #" + objectId + ":" + verb.names() + ":");
-      for (MooCompiler.Diagnostic warning : warnings) {
-        log.accept(warning.display());
-      }
-      source = program.source() + "\n";
-    }
+    StoredProgram loaded = load(stored == null ? "" : stored, databaseVersion,
+        "#" + objectId + ":" + verb.names());
     int permissions = verb.permissions();
     try {
       return new WorldVerb(StringValue.of(verb.names()), verb.owner(), new VerbPerms(permissions & 15),
           ArgSpec.fromValue((permissions >> 4) & 3), verb.preposition(),
-          ArgSpec.fromValue((permissions >> 6) & 3), source, program,
+          ArgSpec.fromValue((permissions >> 6) & 3), loaded.source(), loaded.program(),
           stored == null ? WorldVerb.UNPROGRAMMED : databaseVersion);
     } catch (IllegalArgumentException error) {
       throw new IOException("invalid verb metadata: " + verb.names(), error);
     }
+  }
+
+  /** A program read from a database, with the source this server writes for it. */
+  record StoredProgram(String source, BytecodeProgram program) {}
+
+  /**
+   * Compiles a program saved by a server of some language version; {@code name} names it in
+   * warnings (Toast db_io.cc dbio_read_program).
+   */
+  StoredProgram load(String source, int languageVersion, String name) throws IOException {
+    List<MooCompiler.Diagnostic> warnings = new ArrayList<>();
+    BytecodeProgram program;
+    try {
+      program = new MooCompiler()
+          .compileStored(source, languageVersion, knownBuiltin, warnings::add);
+    } catch (IllegalArgumentException error) {
+      throw new IOException("unparsable program: " + name, error);
+    }
+    for (MooCompiler.Diagnostic warning : warnings) {
+      log.accept("PARSER: Warning in " + name + ":");
+      log.accept("           " + warning.display());
+    }
+    return new StoredProgram(warnings.isEmpty() ? source : program.source() + "\n", program);
   }
 }

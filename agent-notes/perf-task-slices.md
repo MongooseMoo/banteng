@@ -101,6 +101,35 @@ takes it; an empty interface name is `E_QUOTA`; and a failed host lookup raises 
 "getaddrinfo error" and the resolver's words. Banteng still ignores `listen()`'s `tls` option and
 opens a plain listener, as it did before.
 
+While that PR waited in the merge queue the suite gained 66 more files, written against ToastStunt
+2.8.1, and 146 of their tests and later ones failed. About 100 were real differences; the rest were
+tests run after one that had left a server option changed. What was fixed, in the second part's PR:
+
+- Any programmer could set the name, owner and `r`, `w`, `f` and `a` flags of any permanent object.
+  ToastStunt's rules now hold, and `$server_options.protect_NAME` counts for built-in properties.
+- `sqlite_query()`, `sqlite_execute()` and `curl()` with threads off could run in an early run that
+  was then thrown away and run again. They now wait for the task's turn.
+- `max_background_threads` limits threaded builtins. A killed task's thread counts until it ends.
+- `handle_lagging_task` takes the place of the error hook of the run it reports; the error hook is
+  called only if it fails too. All three hooks keep the failed task's number and `task_local()`.
+- A task out of ticks or seconds shows its player ToastStunt's whole traceback, not one line.
+- Any stored text with a carriage return stopped every checkpoint, because the writer refused it, and
+  the reader ended lines at one. Only a newline ends a line now, as in `db_io.cc`. Infinities and NaN
+  read back too.
+- Login messages, intrinsic commands, connection options, change logging, damaged databases, exec's
+  process table, crypt salts, JSON numbers, NaN signs, lookbehind errors, numbers cut to 32 bits,
+  handle and sort order, and what `pass()` goes by all follow ToastStunt's source.
+
+Still different, and in no test: the traceback line of code run by `eval()` shows programmer #-1 and
+the source line, where ToastStunt shows the real programmer and counts one line to a statement;
+`file_list()` is alphabetical; PCRE2's own text is given only for lookbehind errors; no TLS.
+
+A newline in stored text still makes the checkpoint fail. The format has no way to write one:
+ToastStunt writes it raw, so the rest of the text reads back as the next line.
+
+A suite copy that fetches from a folder on this machine goes stale without a word. Fetch it from
+GitHub, and compare its commit with GitHub's before believing a result.
+
 ## Second part, on `perf/property-writes`
 
 - A stack frame keeps what `callers()` shows for it, an object indexes its verbs' names when it has

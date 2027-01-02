@@ -149,10 +149,31 @@ final class MooCompilerTest {
     assertEquals(
         List.of(
             new MooCompiler.Diagnostic(1, "No enclosing loop for `break' statement"),
-            new MooCompiler.Diagnostic(1, "Malformed object number"),
-            new MooCompiler.Diagnostic(2, "No enclosing loop for `continue' statement"),
-            new MooCompiler.Diagnostic(2, "Malformed floating-point literal")),
+            new MooCompiler.Diagnostic(1, "Malformed object number")),
         result.diagnostics());
+  }
+
+  @Test
+  void keepsReadingAfterSemanticErrors() {
+    // Each expected list is what Toast's eval() answered for the same lines.
+    assertEquals(
+        List.of(
+            new MooCompiler.Diagnostic(1, "Illegal expression on left side of assignment."),
+            new MooCompiler.Diagnostic(1, "syntax error")),
+        new MooCompiler().compileResult("(1 = 2) +;\n").diagnostics());
+    assertEquals(
+        List.of(
+            new MooCompiler.Diagnostic(1, "Unknown built-in function: nofunc"),
+            new MooCompiler.Diagnostic(2, "No enclosing loop for `break' statement")),
+        new MooCompiler()
+            .compileResult("nofunc();\nbreak;\n", name -> !name.equals("nofunc")).diagnostics());
+  }
+
+  @Test
+  void endsTheProgramAtAnUnclosedComment() {
+    assertEquals(
+        List.of(new MooCompiler.Diagnostic(1, "End of program while in a comment")),
+        new MooCompiler().compileResult("/* never closed\n").diagnostics());
   }
 
   @Test
@@ -208,11 +229,16 @@ final class MooCompilerTest {
             new MooCompiler.Diagnostic(1, "Missing quote"),
             new MooCompiler.Diagnostic(2, "syntax error")),
         compiler.compileResult("return \"unterminated;\n").diagnostics());
+    // Toast's lexer answers end of input after a malformed number.
     assertEquals(
-        List.of(new MooCompiler.Diagnostic(1, "Malformed object number")),
+        List.of(
+            new MooCompiler.Diagnostic(1, "Malformed object number"),
+            new MooCompiler.Diagnostic(1, "syntax error")),
         compiler.compileResult("return #invalid;\n").diagnostics());
     assertEquals(
-        List.of(new MooCompiler.Diagnostic(1, "Malformed floating-point literal")),
+        List.of(
+            new MooCompiler.Diagnostic(1, "Malformed floating-point literal"),
+            new MooCompiler.Diagnostic(1, "syntax error")),
         compiler.compileResult("return 1e+;\n").diagnostics());
     assertEquals(
         List.of(new MooCompiler.Diagnostic(1, "Floating-point literal out of range")),
@@ -318,7 +344,7 @@ final class MooCompilerTest {
   }
 
   @Test
-  void retainsExactOneBasedSourceLineForEveryInstruction() {
+  void numbersEveryInstructionByTheLineVerbCodeLists() {
     BytecodeProgram program =
         new MooCompiler()
             .compile(
@@ -329,7 +355,7 @@ final class MooCompilerTest {
                 """);
 
     assertEquals(
-        List.of(1, 1, 1, 1, 3, 3, 3, 2),
+        List.of(1, 1, 1, 1, 2, 2, 2, 2),
         IntStream.range(0, program.instructions().size()).mapToObj(program::sourceLine).toList());
     assertTrue(program.instructions().stream().allMatch(instruction -> instruction.sourceLine() > 0));
 
@@ -345,7 +371,41 @@ final class MooCompilerTest {
             .filter(index -> hostCall.instructions().get(index).opcode() == BytecodeProgram.Opcode.CALL)
             .findFirst()
             .orElseThrow();
-    assertEquals(2, hostCall.sourceLine(callInstruction));
+    assertEquals(1, hostCall.sourceLine(callInstruction));
+  }
+
+  @Test
+  void countsEachStatementPartAsOneListedLineHoweverItWasWritten() {
+    BytecodeProgram program =
+        new MooCompiler()
+            .compile(
+                """
+                if (a1()) b2(); elseif (a3()) b4(); else b6(); endif
+                for x in (a8()) b9(); endfor while (a11()) b12();
+
+                endwhile try b15(); except (a16()) b17(); except e (ANY) b19(); endtry
+                try b22(); finally b24(); endtry fork (a26()) b27(); endfork b29();
+                """);
+
+    assertEquals(
+        List.of("a1", "b2", "a3", "b4", "b6", "a8", "b9", "a11", "b12", "a16", "b15", "b17",
+            "b19", "b22", "b24", "a26", "b29"),
+        calledFunctions(program));
+    assertEquals(List.of("b27"), calledFunctions(program.forkVectors().getFirst()));
+    for (BytecodeProgram vector : List.of(program, program.forkVectors().getFirst())) {
+      for (BytecodeProgram.Instruction instruction : vector.instructions()) {
+        if (instruction.opcode() == BytecodeProgram.Opcode.CALL) {
+          String name = instruction.text().orElseThrow();
+          assertEquals(Integer.parseInt(name.substring(1)), instruction.sourceLine(), name);
+        }
+      }
+    }
+  }
+
+  private static List<String> calledFunctions(BytecodeProgram program) {
+    return program.instructions().stream()
+        .filter(instruction -> instruction.opcode() == BytecodeProgram.Opcode.CALL)
+        .map(instruction -> instruction.text().orElseThrow()).toList();
   }
 
   @Test

@@ -15,20 +15,33 @@ import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.value.MooValue.StringValue;
 
 final class PcreLookbehindTest {
+  /** Each offset was observed from libpcre2-8 10.42's pcre2_compile. */
   @ParameterizedTest
-  @ValueSource(
-      strings = {
-        "(?<=a+)b",
-        "(?<!p(..?.)+).",
-        "(?<=a?)b",
-        "(?<=a{1,3})b",
-        "(?<=a(b|cd))e",
-        "(a+)(?<=\\1)b",
-        "(?<=a*)b",
-        "(?<=x(?<=a?)y)z",
+  @CsvSource(
+      delimiter = ';',
+      value = {
+        "(?<=a+)b;0",
+        "(?<!p(..?.)+).;0",
+        "(?<=a?)b;0",
+        "(?<=a{1,3})b;0",
+        "(?<=a(b|cd))e;0",
+        "(a+)(?<=\\1)b;4",
+        "(?<=a*)b;0",
+        "(?<=x(?<=a?)y)z;5",
+        "(?<=a+(?<=b+)c)d;0",
+        "(?<=(?<=b+)a+)d;4",
+        "(?<=(?=(?<=a+)c)b)c;7",
+        "(?<=a)(?<=b+)c(?<=d+);6",
+        "(?<=(a(?<=b|c+)))d;6",
+        "(?<=(?:)*b)c;0",
+        "(?<=(?<=a)*b)c;0",
+        "(?<=(a+){0}b)c;0",
+        "(?<=\\Qab\\E+)c;0",
       })
-  void rejectsVariableWidthLookbehindLikePcre2_10_42(String pattern) {
-    assertThrows(PatternSyntaxException.class, () -> PcreLookbehind.check(pattern));
+  void rejectsVariableWidthLookbehindLikePcre2_10_42(String pattern, int offset) {
+    PcreLookbehind.VariableWidthException failure = assertThrows(
+        PcreLookbehind.VariableWidthException.class, () -> PcreLookbehind.check(pattern));
+    assertEquals(offset, failure.getIndex());
   }
 
   @ParameterizedTest
@@ -41,6 +54,8 @@ final class PcreLookbehindTest {
         "xab;(a)(?<=\\1)b;1-3",
         "aab;(?<x>a)(?<=\\k<x>)b;1-3",
         "ab;(?<=a(?=b+))b;1-2",
+        "abc;(?<=(?=b+)*b)c;2-3",
+        "aab;(?<x>a)(?<=(?P=x))b;1-3",
         "ab cb;(?<=a)b;1-2",
         "ab;(?<=a{1,1})b;1-2",
         "aab;a+b;0-3",

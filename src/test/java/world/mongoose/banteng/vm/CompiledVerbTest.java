@@ -109,14 +109,14 @@ final class CompiledVerbTest {
   }
 
   @Test
-  void normalAndPassCarryOverOnlyTheBuiltInVariables() {
+  void normalAndProtectedCarryOverOnlyTheBuiltInVariables() {
     WorldVerb target = verb("work", "return {this, player, caller, args, argstr, dobjstr, subject};");
     ResolvedVerb resolution = new ResolvedVerb(target, new ObjectValue(1));
     Map<String, MooValue> locals = Map.of(
         "this", new ObjectValue(3), "player", new ObjectValue(4),
         "verb", StringValue.of("work"), "argstr", StringValue.of("raw command"),
         "dobjstr", StringValue.of("direct"), "subject", new IntegerValue(99), "caller_only", new IntegerValue(42));
-    for (MooVm.VerbCallKind kind : List.of(MooVm.VerbCallKind.NORMAL, MooVm.VerbCallKind.PASS)) {
+    for (MooVm.VerbCallKind kind : List.of(MooVm.VerbCallKind.NORMAL, MooVm.VerbCallKind.PROTECTED)) {
       VmState state = new VmState(new TaskOrigin(locals, 3, TaskOrigin.inferVerbLocation(locals),
         TaskOrigin.calledVerb(locals), TaskOrigin.calledVerb(locals), true), new TaskBudget(60_000, 5, 50));
       state.ensureRoot(new MooCompiler().compile("return {subject, caller_only};"));

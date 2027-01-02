@@ -176,7 +176,7 @@ final class WaifIndexedAssignmentTest {
   private static VmSnapshot withFrames(VmSnapshot s, List<VmSnapshot.Frame> frames) {
     return new VmSnapshot(frames.getLast().locals(), s.initialProgrammer(), s.initialVerbLocation(),
         s.initialCalledVerb(), s.initialFullVerbName(), frames, s.output(), s.connectionOptionRequests(),
-        s.bootPlayerTargets(), s.forcedInputRequests(), s.notificationRequests(), s.checkpointRequests(),
+        s.bootPlayerTargets(), s.forcedInputRequests(), s.notificationRequests(), s.checkpointRequests(), s.logLines(),
         s.anonymousCollectionDeferrals(), s.outcome(), s.returnValue(), s.pendingError(), s.uncaughtError(),
         s.forkRequest(), s.suspensionDelaySeconds(), s.awaitingHostResult(),
         s.pendingBuiltin(), s.taskLocal(), s.remainingTicks(), s.elapsedCpuNanos(), s.remainingCpuNanos(),

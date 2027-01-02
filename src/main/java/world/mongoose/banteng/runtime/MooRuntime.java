@@ -69,6 +69,7 @@ import world.mongoose.banteng.world.WorldSnapshot;
 import world.mongoose.banteng.world.WorldTxn;
 import world.mongoose.banteng.world.WorldVerb;
 import world.mongoose.banteng.world.WorldWaif;
+import world.mongoose.banteng.vm.ErrorOps;
 import world.mongoose.banteng.vm.MooVm;
 import world.mongoose.banteng.vm.MooVm.RootVerbCall;
 import world.mongoose.banteng.vm.MooVm.CommandArguments;
@@ -110,8 +111,11 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   private final List<NameRewrite> nameRewrites = new ArrayList<>();
   private final AtomicLong connectionGenerations = new AtomicLong();
   private volatile boolean checkpointAttempted;
+  /** Room to write a deeply nested value, which takes a call for each level. */
+  private static final long DEEP_VALUE_STACK_BYTES = 64L << 20;
   private final ExecutorService checkpointer =
-      Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("moo-checkpoint").factory());
+      Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("moo-checkpoint")
+          .stackSize(DEEP_VALUE_STACK_BYTES).factory());
   @GuardedBy("this")
   private long sessionRevision;
 
@@ -302,10 +306,6 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   }
 
   private RuntimeStep gracefulShutdownNow(AttemptContext context) {
-    for (long connectionId : context.sessions.keySet()) {
-      context.effects.add(RuntimeEffect.write(connectionId,
-          List.of("*** Shutting down: shutdown signal received ***")));
-    }
     context.effects.add(RuntimeEffect.checkpoint(true, "shutdown signal received"));
     return RuntimeStep.returned(List.of());
   }
@@ -422,10 +422,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   }
 
   private static String defaultFlushCommand(AttemptContext context) {
-    return context.world.readObjectProperty(0, "server_options").orElse(null)
-            instanceof ObjectValue options
-        && context.world.readObjectProperty(options.value(), "default_flush_command").orElse(null)
-            instanceof StringValue command ? command.text() : ".flush";
+    // Toast tasks.cc default_flush_command: any value but a string means no flush command.
+    return context.world.serverOption(0, "default_flush_command")
+        .map(option -> option instanceof StringValue command ? command.text() : "")
+        .orElse(".flush");
   }
 
   /** Registers an irrevocably opened outbound socket in the current scheduler attempt. */
@@ -518,16 +518,25 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     if (transition == RuntimeTransition.START_SCRIPT_RETURN
         || transition == RuntimeTransition.CHECKPOINT_STARTED_RETURN) {
       if (transition == RuntimeTransition.CHECKPOINT_STARTED_RETURN) {
-        context.effects.add(RuntimeEffect.checkpoint(continuation.flag(), continuation.text()));
+        context.effects.add(RuntimeEffect.checkpoint(false, continuation.text()));
       }
       List<String> output = List.copyOf(state.effects().output());
       state.effects().clearOutput();
       return Optional.of(output);
     }
+    if (transition == RuntimeTransition.LOGIN_OLD_CLIENT_DISCONNECTED_THEN_ASSOCIATE) {
+      state.effects().clearOutput();
+      RuntimeStep login = loginFlow.associateRedirectedLogin(context, continuation);
+      if (login.output().isEmpty()) {
+        context.spawnedSteps.add(login);
+      }
+      return Optional.of(login.output().orElse(List.of()));
+    }
     boolean command = transition == RuntimeTransition.LINE_DO_COMMAND_GATE_THEN_DISPATCH
         || transition == RuntimeTransition.LINE_SELECTED_COMMAND_APPEND_OUTPUT;
     if (!command && transition != RuntimeTransition.LOGIN_AUTHENTICATE_AND_ASSOCIATE
         && transition != RuntimeTransition.LOGIN_BLANK_TRUTH_GATE
+        && transition != RuntimeTransition.LOGIN_HOOK_RETURN_OUTPUT
         && transition != RuntimeTransition.TRANSPORT_OOB_RETURN_OUTPUT
         && transition != RuntimeTransition.LINE_OOB_RETURN_OUTPUT
         && transition != RuntimeTransition.LAG_HANDLER_RETURN) {
@@ -600,7 +609,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       return loginFlow.executeLogin(context, connectionId, line);
     }
 
-    RuntimeStep programming = executeProgrammingOrOutputControl(context, connection, player, line);
+    RuntimeStep programming = executeIntrinsicCommand(context, connectionId, connection, player, line);
     if (programming != null) {
       return programming;
     }
@@ -653,86 +662,74 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         completedDoCommand.map(VmState::taskLocal));
   }
 
-  @Nullable RuntimeStep executeProgrammingOrOutputControl(AttemptContext context,
+  /**
+   * Runs the commands the server itself knows, and takes the lines of a verb being programmed
+   * (Toast tasks.cc do_command_task and do_intrinsic_command). Null for any other line.
+   */
+  @Nullable RuntimeStep executeIntrinsicCommand(AttemptContext context, long connectionId,
       ConnectionState connection, long player, String line) {
     if (connection.programmingObject >= 0) {
       return executeProgramInput(context, connection, line);
     }
+    CommandParser.ParsedCommand command = CommandParser.parse(line);
+    StringValue intrinsic =
+        ConnectionBuiltins.intrinsicCommand(command.verb()).map(StringValue::of).orElse(null);
+    if (intrinsic == null || context.connections.intrinsicCommands(connectionId)
+        .filter(enabled -> !enabled.elements().contains(intrinsic)).isPresent()) {
+      return null;
+    }
+    Optional<String> delimiter = Optional.of(command.argstr()).filter(text -> !text.isEmpty());
+    switch (intrinsic.text()) {
+      case "PREFIX", "OUTPUTPREFIX" -> connection.prefix = delimiter;
+      case "SUFFIX", "OUTPUTSUFFIX" -> connection.suffix = delimiter;
+      default -> {
+        if (!context.world.object(player).map(WorldObject::flags).filter(ObjectFlags::isProgrammer)
+            .isPresent()) {
+          return null;
+        }
+        return RuntimeStep.returned(List.of(command.words().size() == 2
+            ? startProgramming(context, connection, player, command.words().get(1))
+            : "Usage:  .program object:verb"));
+      }
+    }
+    return RuntimeStep.returned(List.of());
+  }
 
-    CommandParser.ParsedCommand programmingCommand = CommandParser.parse(line);
-    List<String> programmingWords = programmingCommand.words();
-    boolean programmer =
-        context.world.object(player).map(object -> ObjectFlags.isProgrammer(object.flags())).orElse(false);
-    if (programmer && programmingCommand.verb().equals(".program")) {
-      if (programmingWords.size() != 2) {
-        return RuntimeStep.returned(List.of("Usage:  .program object:verb"));
-      }
-      String descriptor = programmingWords.get(1);
-      int colon = descriptor.indexOf(':');
-      if (colon < 0 || colon == descriptor.length() - 1) {
-        return RuntimeStep.returned(
-            List.of("You must specify a verb; use the format object:verb."));
-      }
-      String objectReference = descriptor.substring(0, colon);
-      long objectId = matchProgramObject(context, player, objectReference);
-      if (objectId == -3) {
-        return RuntimeStep.returned(List.of("I don't see \"" + objectReference + "\" here."));
-      }
-      if (objectId == -2) {
-        return RuntimeStep.returned(
-            List.of("I don't know which \"" + objectReference + "\" you mean."));
-      }
-      if (objectId < 0) {
-        return RuntimeStep.returned(
-            List.of("\"" + objectReference + "\" is not a valid object."));
-      }
-      String verbName = descriptor.substring(colon + 1);
-      OptionalLong definingObject = context.world.verbLocation(objectId, verbName, false);
-      if (definingObject.isEmpty()) {
-        return RuntimeStep.returned(
-            List.of("That object does not have that verb definition."));
-      }
-      WorldObject object = context.world.object(definingObject.orElseThrow()).orElseThrow();
-      WorldObject requestedObject = context.world.object(objectId).orElseThrow();
-      WorldVerb verb = context.world.verb(object.id(), verbName, false).orElseThrow();
-      int verbIndex = object.verbs().indexOf(verb);
-      if (verbIndex < 0) {
-        return RuntimeStep.returned(
-            List.of("That object does not have that verb definition."));
-      }
-      if (!Access.canWrite(context.world, player, verb.owner(), verb.perms())) {
-        return RuntimeStep.returned(List.of("Permission denied."));
-      }
-      connection.programmingObject = object.id();
-      connection.programmingVerbName = verbName;
-      connection.programmingSource.setLength(0);
-      return RuntimeStep.returned(
-          List.of(
-              "Now programming "
-                  + requestedObject.name()
-                  + ":"
-                  + verb.names()
-                  + ".  Use \".\" to end."));
+  /** Toast tasks.cc find_verb_for_programming and start_programming; returns the reply. */
+  private static String startProgramming(
+      AttemptContext context, ConnectionState connection, long player, String descriptor) {
+    int colon = descriptor.indexOf(':');
+    if (colon < 0 || colon == descriptor.length() - 1) {
+      return "You must specify a verb; use the format object:verb.";
     }
-
-    if (line.regionMatches(true, 0, "OUTPUTPREFIX ", 0, "OUTPUTPREFIX ".length())) {
-      connection.prefix = Optional.of(line.substring("OUTPUTPREFIX ".length()));
-      return RuntimeStep.returned(List.of());
+    String reference = descriptor.substring(0, colon);
+    String verbName = descriptor.substring(colon + 1);
+    long objectId = matchProgramObject(context, player, reference);
+    WorldObject object = context.world.object(objectId).orElse(null);
+    if (object == null) {
+      return switch ((int) Math.max(objectId, Integer.MIN_VALUE)) {
+        case -3 -> "I don't see \"" + reference + "\" here.";
+        case -2 -> "I don't know which \"" + reference + "\" you mean.";
+        default -> "\"" + reference + "\" is not a valid object.";
+      };
     }
-    if (line.regionMatches(true, 0, "OUTPUTSUFFIX ", 0, "OUTPUTSUFFIX ".length())) {
-      connection.suffix = Optional.of(line.substring("OUTPUTSUFFIX ".length()));
-      return RuntimeStep.returned(List.of());
+    int verbIndex = WorldTxn.definedVerbIndex(object.verbs(), StringValue.of(verbName));
+    if (verbIndex < 0) {
+      return "That object does not have that verb definition.";
     }
-    if (line.regionMatches(true, 0, "PREFIX ", 0, "PREFIX ".length())) {
-      connection.prefix = Optional.of(line.substring("PREFIX ".length()));
-      return RuntimeStep.returned(List.of());
+    WorldVerb verb = object.verbs().get(verbIndex);
+    if (!Access.canWrite(context.world, player, verb.owner(), verb.perms())
+        || (!context.world.isWizard(player)
+            && context.world.serverOption(0, "protect_set_verb_code")
+                .filter(MooValue::isTruthy).isPresent())) {
+      return "Permission denied.";
     }
-    if (line.regionMatches(true, 0, "SUFFIX ", 0, "SUFFIX ".length())) {
-      connection.suffix = Optional.of(line.substring("SUFFIX ".length()));
-      return RuntimeStep.returned(List.of());
-    }
-
-    return null;
+    connection.programmingObject = objectId;
+    connection.programmingVerbName = verbName;
+    connection.programmingSource.setLength(0);
+    context.effects.add(RuntimeEffect.log(List.of("CODE_CHANGE: %s (#%d) set verb #%d:%s via .PROGRAM"
+        .formatted(context.world.object(player).orElseThrow().name(), player, objectId, verbName))));
+    return "Now programming " + object.name() + ":" + verb.names() + ".  Use \".\" to end.";
   }
 
   RuntimeStep executeProgramInput(AttemptContext context, ConnectionState connection, String line) {
@@ -745,11 +742,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       clearProgramming(connection);
       return RuntimeStep.returned(List.of("That object appears to have disappeared ..."));
     }
-    WorldVerb verb =
-        context.world
-            .verb(connection.programmingObject, connection.programmingVerbName, false)
-            .orElse(null);
-    int verbIndex = verb == null ? -1 : definingObject.verbs().indexOf(verb);
+    int verbIndex = WorldTxn.definedVerbIndex(
+        definingObject.verbs(), StringValue.of(connection.programmingVerbName));
     if (verbIndex < 0) {
       clearProgramming(connection);
       return RuntimeStep.returned(List.of("That verb appears to have disappeared ..."));
@@ -759,7 +753,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     MooCompiler.CompilationResult compilation =
         new MooCompiler()
             .compileResult(
-                source.endsWith("\n") ? source.substring(0, source.length() - 1) : source);
+                source.endsWith("\n") ? source.substring(0, source.length() - 1) : source,
+                name -> builtins.spec(name).isPresent());
     List<String> output =
         compilation.diagnostics().stream()
             .map(MooCompiler.Diagnostic::display)
@@ -768,7 +763,9 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     boolean installed =
         compilation.program().isPresent()
             && context.world
-                .setVerbCode(connection.programmingObject, verbIndex, source, compilation.program().orElseThrow())
+                .setVerbCode(connection.programmingObject, verbIndex,
+                    compilation.program().orElseThrow().storedSource(),
+                    compilation.program().orElseThrow())
                 .isOk();
     output.add(installed ? "Verb programmed." : "Verb not programmed.");
     clearProgramming(connection);
@@ -783,10 +780,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     if (!words.isEmpty()) {
       long room = context.world.object(player).orElseThrow().location();
       long huhReceiver = room;
-      MooValue serverOptions = context.world.readObjectProperty(0, "server_options").orElse(null);
-      if (serverOptions instanceof ObjectValue options
-          && context.world.readObjectProperty(options.value(), "player_huh").orElse(null)
-              instanceof IntegerValue playerHuh
+      if (context.world.serverOption(0, "player_huh").orElse(null) instanceof IntegerValue playerHuh
           && playerHuh.value() != 0) {
         huhReceiver = player;
       }
@@ -900,13 +894,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
             false));
   }
 
-  private long matchProgramObject(AttemptContext context, long player, String reference) {
+  private static long matchProgramObject(AttemptContext context, long player, String reference) {
     if (reference.startsWith("$")) {
-      MooValue value = context.world.readObjectProperty(0, reference.substring(1)).orElse(null);
-      if (value instanceof ObjectValue object && context.world.object(object.value()).isPresent()) {
-        return object.value();
-      }
-      return -1;
+      return context.world.readObjectProperty(0, reference.substring(1)).orElse(null)
+          instanceof ObjectValue object ? object.value() : -1;
     }
     return CommandParser.matchObject(player, reference, context.world);
   }
@@ -918,18 +909,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   }
 
   List<String> serverMessage(AttemptContext context, long listenerHandler, String name, String fallback) {
-    MooValue listenerOptions =
-        context.world.readObjectProperty(listenerHandler, "server_options").orElse(null);
-    MooValue message =
-        listenerOptions instanceof ObjectValue options
-            ? context.world.readObjectProperty(options.value(), name).orElse(null)
-            : null;
-    if (message == null && listenerHandler != 0) {
-      MooValue rootOptions = context.world.readObjectProperty(0, "server_options").orElse(null);
-      if (rootOptions instanceof ObjectValue options) {
-        message = context.world.readObjectProperty(options.value(), name).orElse(null);
-      }
-    }
+    MooValue message = context.world.serverOption(listenerHandler, name).orElse(null);
     if (message == null) {
       return List.of(fallback);
     }
@@ -958,14 +938,63 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     }
   }
 
+  /** The #0 verb told of a run's failure (execute.cc save_handler_info). */
+  enum FailureHook {
+    NONE(""),
+    UNCAUGHT_ERROR("handle_uncaught_error"),
+    TASK_TIMEOUT("handle_task_timeout");
+
+    final String verb;
+
+    FailureHook(String verb) {
+      this.verb = verb;
+    }
+
+    static FailureHook of(VmState.Outcome outcome) {
+      return switch (outcome) {
+        case ERRORED -> UNCAUGHT_ERROR;
+        case ABORTED, SECONDS_EXHAUSTED -> TASK_TIMEOUT;
+        default -> NONE;
+      };
+    }
+  }
+
   private RuntimeStep startTaskTimeout(AttemptContext context, RuntimeContinuation continuation) {
     VmSnapshot timedOut = continuation.timeoutSnapshot().orElseThrow();
-    String resource = timedOut.outcome() == VmState.Outcome.SECONDS_EXHAUSTED ? "seconds" : "ticks";
-    Optional<ResolvedVerb> handler = context.world.resolveVerb(0, "handle_task_timeout", true);
+    String hook = continuation.text();
+    Optional<ResolvedVerb> handler = context.world.resolveVerb(0, hook, true);
     if (handler.isEmpty()) {
       return RuntimeStep.returned(continuation.output());
     }
+    ListValue frames = timeoutStack(context, timedOut, continuation.first());
+    ListValue traceback = new ListValue(
+        timeoutTraceback(context, timedOut, continuation.first()).stream()
+            .map(StringValue::of).toList());
+    ListValue arguments = new ListValue(
+        List.of(StringValue.of(exhausted(timedOut)), frames, traceback));
+    return startStored(context,
+        handler.orElseThrow(),
+        new RootVerbCall(0, continuation.first(), -1, hook, arguments, ""),
+        RuntimeContinuation.timeoutReturn(continuation.output()),
+        Optional.of(timedOut.taskLocal()));
+  }
 
+  private static String exhausted(VmSnapshot timedOut) {
+    return timedOut.outcome() == VmState.Outcome.SECONDS_EXHAUSTED ? "seconds" : "ticks";
+  }
+
+  @Override
+  public List<String> timeoutTraceback(AttemptContext context, VmSnapshot timedOut, long player) {
+    return ErrorOps.formatTraceback(context.world, timeoutStack(context, timedOut, player),
+        "Task ran out of " + exhausted(timedOut));
+  }
+
+  @Override
+  public void logError(String line) {
+    serverLog.error(line);
+  }
+
+  private static ListValue timeoutStack(AttemptContext context, VmSnapshot timedOut, long player) {
     MooValue serverOptions = context.world.readObjectProperty(0, "server_options").orElse(null);
     boolean includeVariables = serverOptions instanceof ObjectValue options
         && context.world.readObjectProperty(options.value(), "include_rt_vars")
@@ -982,19 +1011,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
                   timedOut.initialVerbLocation(),
                   timedOut
                       .initialLocals()
-                      .getOrDefault("player", new ObjectValue(continuation.first())),
+                      .getOrDefault("player", new ObjectValue(player)),
                   new IntegerValue(0))));
     }
-    ListValue frames = new ListValue(stack);
-    ListValue traceback = new ListValue(
-        formatTraceback(context, frames, "Task ran out of " + resource).stream()
-            .map(StringValue::of).toList());
-    ListValue arguments =
-        new ListValue(List.of(StringValue.of(resource), frames, traceback));
-    return startStored(context,
-        handler.orElseThrow(),
-        new RootVerbCall(0, continuation.first(), -1, "handle_task_timeout", arguments, ""),
-        RuntimeContinuation.timeoutReturn(continuation.output()));
+    return new ListValue(stack);
   }
 
   @Override
@@ -1031,7 +1051,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     ListValue arguments = new ListValue(List.of(stack, new FloatValue(elapsedSeconds)));
     return Optional.of(startStored(context, handler,
         new RootVerbCall(0, player, -1, "handle_lagging_task", arguments, ""),
-        RuntimeContinuation.after(RuntimeTransition.LAG_HANDLER_RETURN, 0, "", List.of(), 0, 0, false)));
+        RuntimeContinuation.after(RuntimeTransition.LAG_HANDLER_RETURN, 0, "", List.of(), 0, 0, false),
+        Optional.of(completed.taskLocal())));
   }
 
   RuntimeStep startStored(AttemptContext context,
@@ -1114,6 +1135,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     connectionIo.applyForcedInputRequests(context, task);
     connectionIo.applyNotificationRequests(context, task, taskPlayer);
     connectionIo.applyBootPlayerTargets(context, task);
+    List<String> logLines = task.effects().drainLogLines();
+    if (!logLines.isEmpty()) {
+      context.effects.add(RuntimeEffect.log(logLines));
+    }
     var checkpointRequests = task.effects().drainCheckpointRequests();
     boolean panicPending = checkpointRequests.stream().anyMatch(CheckpointRequest::panic);
     boolean checkpointPending =
@@ -1148,9 +1173,13 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         context.effects.add(RuntimeEffect.panic(request.message()));
         continue;
       }
+      if (request.shutdown()) {
+        context.effects.add(RuntimeEffect.checkpoint(true, request.message()));
+        continue;
+      }
       ResolvedVerb started = context.world.resolveVerb(0, "checkpoint_started", true).orElse(null);
       if (started == null) {
-        context.effects.add(RuntimeEffect.checkpoint(request.shutdown()));
+        context.effects.add(RuntimeEffect.checkpoint(false, ""));
       } else {
         context.spawnedSteps
             .add(
@@ -1165,7 +1194,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
                         List.of(),
                         0,
                         0,
-                        request.shutdown())));
+                        false)));
       }
     }
   }
@@ -1255,7 +1284,9 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       return RuntimeStep.returned(uncaughtHandlerOutput(context, continuation, state, fallback));
     }
     if (continuation.transition().orElseThrow() == RuntimeTransition.LAG_HANDLER_RETURN) {
-      return RuntimeStep.returned(state.effects().output());
+      List<String> output = new ArrayList<>(state.effects().output());
+      output.addAll(errorTraceback(context, state));
+      return RuntimeStep.returned(output);
     }
     if (state.outcome() == VmState.Outcome.ERRORED) {
       if (continuation.transition().orElseThrow() == RuntimeTransition.LINE_SELECTED_COMMAND_APPEND_OUTPUT) {
@@ -1266,12 +1297,16 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
             connection == null ? Optional.empty() : connection.suffix, continuation.connectionId());
       }
       if (continuation.transition().orElseThrow() == RuntimeTransition.CHECKPOINT_STARTED_RETURN) {
-        context.effects.add(RuntimeEffect.checkpoint(continuation.flag(), continuation.text()));
+        context.effects.add(RuntimeEffect.checkpoint(false, continuation.text()));
+      }
+      if (continuation.transition().orElseThrow()
+          == RuntimeTransition.LOGIN_OLD_CLIENT_DISCONNECTED_THEN_ASSOCIATE) {
+        return loginFlow.associateRedirectedLogin(context, continuation);
       }
       finishErroredFinalization(context, continuation);
       List<String> output = new ArrayList<>(continuation.output());
       output.addAll(state.effects().output());
-      output.addAll(formatUncaughtException(context, state));
+      output.addAll(errorTraceback(context, state));
       if (continuation.transition().orElseThrow()
           == RuntimeTransition.LINE_SELECTED_COMMAND_APPEND_OUTPUT) {
         ConnectionState connection = context.sessions.get(continuation.connectionId());
@@ -1294,7 +1329,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       case START_SCRIPT_RETURN -> RuntimeStep.returned(state.effects().output());
       case CHECKPOINT_USER_DISCONNECTED_RETURN -> RuntimeStep.returned(List.of());
       case CHECKPOINT_STARTED_RETURN -> {
-        context.effects.add(RuntimeEffect.checkpoint(continuation.flag(), continuation.text()));
+        context.effects.add(RuntimeEffect.checkpoint(false, continuation.text()));
         yield RuntimeStep.returned(List.of());
       }
       case CHECKPOINT_FINISHED_RETURN -> {
@@ -1325,13 +1360,13 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       case LOGIN_AUTHENTICATE_AND_ASSOCIATE ->
           loginFlow.finishLogin(context,
               continuation.connectionId(), continuation.first(), state);
-      case LOGIN_RECONNECTED_HOOK_THEN_RETURN,
-          LOGIN_NEW_USER_CONNECTED_THEN_RETURN,
-          LOGIN_EXISTING_USER_CONNECTED_THEN_RETURN ->
-          RuntimeStep.returned(continuation.flag() ? List.of() : continuation.output());
+      case LOGIN_HOOK_RETURN_OUTPUT -> {
+        List<String> output = new ArrayList<>(continuation.output());
+        output.addAll(state.effects().output());
+        yield RuntimeStep.returned(output);
+      }
       case LOGIN_OLD_CLIENT_DISCONNECTED_THEN_ASSOCIATE ->
           loginFlow.associateRedirectedLogin(context, continuation);
-      case LOGIN_USER_CREATED_THEN_CONNECTED -> loginFlow.continueCreatedLogin(context, continuation);
       case LOGIN_TIMEOUT_USER_DISCONNECTED_THEN_BOOT ->
           loginFlow.finishLoginTimeout(context, continuation.connectionId(), continuation.output());
       case BOOT_PLAYER_USER_DISCONNECTED_THEN_BOOT ->
@@ -1370,6 +1405,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         });
   }
 
+  /** What an uncaught error's player is told, unless handle_lagging_task took its place. */
+  private List<String> errorTraceback(AttemptContext context, VmState state) {
+    return state.outcome() == VmState.Outcome.ERRORED && context.failureHook != FailureHook.NONE
+        ? formatUncaughtException(context, state) : List.of();
+  }
+
   private List<String> formatUncaughtException(AttemptContext context, VmState state) {
     if (state.returnValue().isEmpty()
         || !(state.returnValue().orElseThrow() instanceof ListValue exception)
@@ -1381,64 +1422,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
           code instanceof ErrorValue error ? error.description() : code.toLiteral(),
           "(End of traceback)");
     }
-    return formatTraceback(context, traceback, message.text());
-  }
-
-  private List<String> formatTraceback(AttemptContext context, ListValue traceback, String description) {
-    List<String> lines = new ArrayList<>();
-    for (int index = 0; index < traceback.size(); index++) {
-      if (!(traceback.elements().get(index) instanceof ListValue frame) || frame.size() < 6) {
-        continue;
-      }
-      MooValue receiver = frame.elements().get(0);
-      String verb =
-          frame.elements().get(1) instanceof StringValue name
-              ? name.text()
-              : "";
-      if (isBuiltinTracebackFrame(frame)) {
-        lines.add("... called from built-in function " + verb + "()");
-        continue;
-      }
-      MooValue location = frame.elements().get(3);
-      long line =
-          frame.elements().get(5) instanceof IntegerValue sourceLine ? sourceLine.value() : 0;
-      String label;
-      if (verb.isEmpty() && location.equals(new ObjectValue(-1))) {
-        label = "#-1:Input to EVAL (this == #-1)";
-      } else {
-        String storedName = verb;
-        if (location instanceof ObjectValue definer) {
-          WorldVerb stored = context.world.verb(definer.value(), verb).orElse(null);
-          if (stored != null) {
-            storedName = stored.names();
-          }
-        }
-        // Toast execute.cc print_error_backtrace: "(this == ...)" only when the receiver is
-        // the verb location itself.
-        label = location.toLiteral() + ":" + storedName
-            + (location.equals(receiver) ? " (this == " + receiver.toLiteral() + ")" : "");
-      }
-      if (index == 0) {
-        lines.add(label + ", line " + line + ":  " + description);
-      } else {
-        lines.add("... called from " + label + ", line " + line);
-      }
-      if (index == 0 && verb.isEmpty() && location.equals(new ObjectValue(-1))
-          && (traceback.size() == 1 || !isBuiltinTracebackFrame(traceback.elements().get(1)))) {
-        lines.add("... called from built-in function eval()");
-      }
-    }
-    lines.add("(End of traceback)");
-    return lines;
-  }
-
-  private static boolean isBuiltinTracebackFrame(MooValue value) {
-    ObjectValue nothing = new ObjectValue(-1);
-    return value instanceof ListValue frame && frame.size() >= 6
-        && frame.elements().get(1) instanceof StringValue name && !name.text().isEmpty()
-        && frame.elements().get(0).equals(nothing)
-        && frame.elements().get(2).equals(nothing)
-        && frame.elements().get(3).equals(nothing);
+    return ErrorOps.formatTraceback(context.world, traceback, message.text());
   }
 
   @Override
@@ -1448,10 +1432,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
 
   private RuntimeStep startUncaughtError(AttemptContext context, VmState state,
       List<String> leading, Optional<String> suffix, long connectionId) {
-    List<String> formatted = formatUncaughtException(context, state);
+    List<String> formatted = errorTraceback(context, state);
     List<String> fallback = new ArrayList<>(leading);
     fallback.addAll(formatted);
-    ResolvedVerb handler = context.world.resolveVerb(0, "handle_uncaught_error", true).orElse(null);
+    String hook = context.failureHook.verb;
+    ResolvedVerb handler = formatted.isEmpty()
+        ? null : context.world.resolveVerb(0, hook, true).orElse(null);
     if (handler == null
         || state.returnValue().isEmpty()
         || !(state.returnValue().orElseThrow() instanceof ListValue exception)
@@ -1478,10 +1464,11 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
             : -1;
     return startStored(context,
         handler,
-        new RootVerbCall(0, player, -1, "handle_uncaught_error", arguments, ""),
+        new RootVerbCall(0, player, -1, hook, arguments, ""),
         RuntimeContinuation.after(
             RuntimeTransition.UNCAUGHT_HANDLER_RETURN, connectionId, suffix.orElse(""),
-            fallback, leading.size(), 0, suffix.isPresent()));
+            fallback, leading.size(), 0, suffix.isPresent()),
+        Optional.of(state.taskLocal()));
   }
 
   private List<String> uncaughtHandlerOutput(AttemptContext context,
@@ -1489,7 +1476,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     int originalStart = Math.toIntExact(continuation.first());
     List<String> output = new ArrayList<>(continuation.output().subList(0, originalStart));
     output.addAll(state.effects().output());
-    if (state.outcome() == VmState.Outcome.ERRORED) output.addAll(formatUncaughtException(context, state));
+    output.addAll(errorTraceback(context, state));
     if (fallback) output.addAll(continuation.output().subList(originalStart, continuation.output().size()));
     if (continuation.flag()) output.add(continuation.text());
     return output;
@@ -1727,6 +1714,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
               .start(() -> loginFlow.monitorUnauthenticatedConnection(effect.connectionId, connection));
         }
       }
+      case LOG -> effect.lines().forEach(serverLog::info);
       case WRITE ->
           listenerControl.ifPresent(
               control -> control.writeConnection(effect.connectionId, effect.lines));
@@ -1749,10 +1737,20 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         Path target =
             checkpoint.orElseThrow(
                 () -> new IllegalStateException("dump_database() requires --checkpoint"));
-        if (effect.binary && !effect.text.isEmpty()) {
-          serverLog.info("SHUTDOWN: shutdown signal received");
+        if (effect.binary) {
+          serverLog.info("SHUTDOWN: " + effect.text);
+          List<Long> connected;
+          synchronized (this) {
+            connected = List.copyOf(publishedConnections.keySet());
+          }
+          for (long connectionId : connected) {
+            writeConnectionOutput(
+                connectionId, List.of("*** Shutting down: " + effect.text + " ***"));
+          }
+          serverLog.info("DUMPING to " + target);
+        } else {
+          serverLog.info("CHECKPOINTING " + (effect.text.isEmpty() ? "to " + target : effect.text));
         }
-        serverLog.info("CHECKPOINTING " + (effect.text.isEmpty() ? "to " + target : effect.text));
         checkpointAttempted = true;
         Supplier<Boolean> write = checkpointWriter(target);
         if (effect.binary) {
@@ -1781,15 +1779,15 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
                     + ".PANIC");
         serverLog.error("PANIC: " + effect.text);
         serverLog.error("PANIC-DUMPING to " + target);
-        try {
-          checkpointCodec.writePanic(
-              target,
-              publishedWorld,
-              scheduler.durableTasks(),
-              activeConnections());
-        } catch (IOException error) {
-          throw new UncheckedIOException("panic dump failed: " + target, error);
-        }
+        List<DurableTask> tasks = scheduler.durableTasks();
+        List<ActiveConnection> connections = activeConnections();
+        CompletableFuture.runAsync(() -> {
+          try {
+            checkpointCodec.writePanic(target, publishedWorld, tasks, connections);
+          } catch (IOException error) {
+            throw new UncheckedIOException("panic dump failed: " + target, error);
+          }
+        }, checkpointer).join();
         listenerControl.orElseThrow().panic();
       }
       case SHUTDOWN -> listenerControl.ifPresent(ConnectionBuiltins.ListenerControl::shutdown);
@@ -1871,11 +1869,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     TRANSPORT_OOB_RETURN_OUTPUT,
     LOGIN_BLANK_TRUTH_GATE,
     LOGIN_AUTHENTICATE_AND_ASSOCIATE,
-    LOGIN_RECONNECTED_HOOK_THEN_RETURN,
     LOGIN_OLD_CLIENT_DISCONNECTED_THEN_ASSOCIATE,
-    LOGIN_NEW_USER_CONNECTED_THEN_RETURN,
-    LOGIN_USER_CREATED_THEN_CONNECTED,
-    LOGIN_EXISTING_USER_CONNECTED_THEN_RETURN,
+    LOGIN_HOOK_RETURN_OUTPUT,
     LOGIN_TIMEOUT_USER_DISCONNECTED_THEN_BOOT,
     BOOT_PLAYER_USER_DISCONNECTED_THEN_BOOT,
     ANONYMOUS_FINALIZATION_RETURN,
@@ -2003,12 +1998,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     }
 
     static RuntimeContinuation timeout(
-        VmSnapshot snapshot, long player, List<String> fallbackOutput) {
+        VmSnapshot snapshot, FailureHook hook, long player, List<String> fallbackOutput) {
       return new RuntimeContinuation(
           Optional.empty(),
           Optional.of(RuntimeTransition.TASK_TIMEOUT_START),
           0,
-          "",
+          hook.verb,
           fallbackOutput,
           player,
           0,
@@ -2089,7 +2084,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       Objects.requireNonNull(loginTimeout, "loginTimeout");
       Objects.requireNonNull(suspendedHostWork, "suspendedHostWork");
       output = output.map(List::copyOf);
-      boolean vm = program.isPresent() && snapshot.isPresent() && continuation.isPresent();
+      boolean vm = program.isPresent() && snapshot.isPresent();
       boolean returned = output.isPresent();
       if (vm == returned || program.isPresent() != snapshot.isPresent()) {
         throw new IllegalArgumentException("runtime step requires VM work or returned output");
@@ -2131,6 +2126,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     long switched = 0;
     boolean switchNotifying;
     boolean binary;
+    boolean clientEcho = true;
     ConnectionBuiltins.KeepAliveOptions keepAlive = ConnectionBuiltins.KeepAliveOptions.defaults();
     Optional<String> prefix = Optional.empty();
     Optional<String> suffix = Optional.empty();
@@ -2154,6 +2150,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       copy.switched = switched;
       copy.switchNotifying = switchNotifying;
       copy.binary = binary;
+      copy.clientEcho = clientEcho;
       copy.keepAlive = keepAlive;
       copy.prefix = prefix;
       copy.suffix = suffix;
@@ -2171,6 +2168,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
           && switched == other.switched
           && switchNotifying == other.switchNotifying
           && binary == other.binary
+          && clientEcho == other.clientEcho
           && keepAlive.equals(other.keepAlive)
           && prefix.equals(other.prefix)
           && suffix.equals(other.suffix)
@@ -2306,6 +2304,11 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     /** A scan found something no task holds, which only a task's own turn can say for certain. */
     boolean foundUnreachable;
 
+    /** Which hook hears how the last run ended. */
+    FailureHook failureHook = FailureHook.NONE;
+    /** Which hook hears that a run of this attempt ran out of ticks or seconds. */
+    FailureHook timeoutHook = FailureHook.NONE;
+
     AttemptContext(
         WorldTxn world,
         long taskId,
@@ -2328,6 +2331,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
   record LeftInput(TaskRegistry.TaskQueue queue, ConnectionState connection) {}
 
   enum RuntimeEffectKind {
+    LOG,
     REOPEN_LOG,
     START_TIMEOUT,
     WRITE,
@@ -2394,6 +2398,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
           RuntimeEffectKind.WRITE, connectionId, lines, false, false, 0, "", false);
     }
 
+    static RuntimeEffect log(List<String> lines) {
+      return new RuntimeEffect(RuntimeEffectKind.LOG, 0, lines, false, false, 0, "", false);
+    }
+
     static RuntimeEffect notify(
         long connectionId, String line, boolean noFlush, boolean noNewline) {
       return new RuntimeEffect(
@@ -2433,10 +2441,6 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     static RuntimeEffect unmatchedInput(long player) {
       return new RuntimeEffect(
           RuntimeEffectKind.UNMATCHED_INPUT, player, List.of(), false, false, 0, "", false);
-    }
-
-    static RuntimeEffect checkpoint(boolean shutdown) {
-      return checkpoint(shutdown, "");
     }
 
     static RuntimeEffect checkpoint(boolean shutdown, String reason) {

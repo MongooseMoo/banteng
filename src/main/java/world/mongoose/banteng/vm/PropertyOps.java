@@ -1,6 +1,7 @@
 package world.mongoose.banteng.vm;
 
 import java.util.Locale;
+import world.mongoose.banteng.builtin.BuiltinCatalog;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
 import world.mongoose.banteng.value.MooValue.ErrorValue;
@@ -11,7 +12,6 @@ import world.mongoose.banteng.value.MooValue.StringValue;
 import world.mongoose.banteng.value.MooValue.WaifValue;
 import world.mongoose.banteng.vm.VmState.Frame;
 import world.mongoose.banteng.world.Access;
-import world.mongoose.banteng.world.WorldAnonymousObject;
 import world.mongoose.banteng.world.WorldProperty;
 import world.mongoose.banteng.world.WorldResult;
 import world.mongoose.banteng.world.WorldTxn;
@@ -45,7 +45,8 @@ final class PropertyOps {
         incorrect == MooValue.Type.STRING ? MooValue.Type.OBJECT : MooValue.Type.STRING);
   }
 
-  static void getProperty(Frame frame, VmState state, WorldTxn world) {
+  static void getProperty(
+      Frame frame, VmState state, WorldTxn world, BuiltinCatalog builtins) {
     MooValue name = frame.operandStack.pop();
     MooValue receiver = frame.operandStack.pop();
     // Each kind has a method of its own: HotSpot inlines no hot method over 325 bytes.
@@ -104,21 +105,11 @@ final class PropertyOps {
       return;
     }
     if (receiver instanceof AnonymousObjectValue anonymous) {
-      WorldAnonymousObject body = world.anonymousObject(anonymous).orElse(null);
-      if (body == null) {
+      if (world.anonymousObject(anonymous).isEmpty()) {
         ErrorOps.raise(state, ErrorValue.E_INVIND, world);
         return;
       }
-      if (nameText.equalsIgnoreCase("owner")) {
-        frame.operandStack.push(new ObjectValue(body.owner()));
-        frame.instructionPointer++;
-        return;
-      }
-      if (nameText.equalsIgnoreCase("programmer") || nameText.equalsIgnoreCase("wizard")) {
-        frame.operandStack.push(new IntegerValue(0));
-        frame.instructionPointer++;
-        return;
-      }
+      if (refusesProtected(nameText, state, world, builtins)) return;
       WorldProperty property = world.property(anonymous, nameText).orElse(null);
       if (property != null) {
         long programmer = state.programmer();
@@ -155,8 +146,13 @@ final class PropertyOps {
       }
     }
     // The slot found is the value too, unless it takes its parent's or a built-in name hides it.
-    MooValue value = property != null && !property.clear() && !WorldProperty.isReservedName(nameText)
-        ? property.value() : world.readObjectProperty(object.value(), nameText).orElse(null);
+    MooValue value;
+    if (property != null && !property.clear() && !WorldProperty.isReservedName(nameText)) {
+      value = property.value();
+    } else {
+      if (refusesProtected(nameText, state, world, builtins)) return;
+      value = world.readObjectProperty(object.value(), nameText).orElse(null);
+    }
     if (value == null) {
       ErrorOps.notFound(state, ErrorValue.E_PROPNF, object, nameText, world, true);
       return;
@@ -165,7 +161,8 @@ final class PropertyOps {
     frame.instructionPointer++;
   }
 
-  static void setProperty(Frame frame, VmState state, WorldTxn world) {
+  static void setProperty(
+      Frame frame, VmState state, WorldTxn world, BuiltinCatalog builtins) {
     MooValue value = frame.operandStack.pop();
     MooValue name = frame.operandStack.pop();
     MooValue receiver = frame.operandStack.pop();
@@ -186,7 +183,8 @@ final class PropertyOps {
     }
     if (receiver instanceof AnonymousObjectValue anonymous) {
       WorldResult<MooValue> result =
-          world.writeObjectProperty(anonymous, nameText, value, state.programmer());
+          world.writeObjectProperty(anonymous, nameText, value, state.programmer(),
+              builtins.protectsProperty(nameText));
       if (!propagateWriteFailure(result, receiver, nameText, state, world)) {
         return;
       }
@@ -198,13 +196,31 @@ final class PropertyOps {
       propertyTypeMismatch(state, name, receiver, world);
       return;
     }
+    boolean wizardBit = nameText.equalsIgnoreCase("wizard");
+    boolean wasWizard = wizardBit && world.isWizard(object.value());
     WorldResult<MooValue> result =
-        world.writeObjectProperty(object.value(), nameText, value, state.programmer());
+        world.writeObjectProperty(object.value(), nameText, value, state.programmer(),
+            builtins.protectsProperty(nameText));
     if (!propagateWriteFailure(result, receiver, nameText, state, world)) {
       return;
     }
+    if (wizardBit && wasWizard != value.isTruthy()) {
+      // Toast execute.cc OP_PUT_PROP logs each change of a wizard bit, with a traceback.
+      state.effects().stageLogLine((wasWizard ? "DE" : "") + "WIZARDED: #" + object.value()
+          + " by programmer #" + state.programmer());
+      ErrorOps.currentTraceback(state, world, wasWizard ? "Wizard bit unset." : "Wizard bit set.")
+          .forEach(state.effects()::stageLogLine);
+    }
     frame.operandStack.push(value);
     frame.instructionPointer++;
+  }
+
+  /** Raises E_PERM for a protected built-in property (Toast execute.cc bi_prop_protected). */
+  private static boolean refusesProtected(
+      String name, VmState state, WorldTxn world, BuiltinCatalog builtins) {
+    if (!builtins.protectsProperty(name) || world.isWizard(state.programmer())) return false;
+    ErrorOps.raise(state, ErrorValue.E_PERM, world);
+    return true;
   }
 
   /** A missing property on assignment raises Toast's PUSH_X_NOT_FOUND details (execute.cc OP_PUT_PROP). */

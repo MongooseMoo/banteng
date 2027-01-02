@@ -255,14 +255,6 @@ final class LambdaMooV4ReaderTest {
   }
 
   @Test
-  void rejectsAnUnsupportedValueTag(@TempDir Path temporaryDirectory) throws IOException {
-    assertMalformed(
-        temporaryDirectory,
-        fixture().replace("waif\n6\n1\n-1\n", "waif\n6\n42\n-1\n"),
-        "value tag 42");
-  }
-
-  @Test
   void rejectsAnInvalidProgramIndex(@TempDir Path temporaryDirectory) throws IOException {
     assertMalformed(
         temporaryDirectory,

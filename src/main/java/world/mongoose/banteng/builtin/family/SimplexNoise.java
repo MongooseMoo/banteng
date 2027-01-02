@@ -1,5 +1,7 @@
 package world.mongoose.banteng.builtin.family;
 
+import world.mongoose.banteng.value.CNumberScan;
+
 /** Direct Java port of ToastStunt's public-domain SimplexNoise1234 value functions. */
 final class SimplexNoise {
   private static final int[] BASE = {
@@ -45,7 +47,7 @@ final class SimplexNoise {
   }
 
   private static int floor(double value) {
-    int truncated = (int) value;
+    int truncated = CNumberScan.truncateToInt(value);
     return truncated <= value ? truncated : truncated - 1;
   }
 

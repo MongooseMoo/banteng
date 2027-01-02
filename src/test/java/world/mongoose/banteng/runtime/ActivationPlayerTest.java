@@ -200,7 +200,7 @@ final class ActivationPlayerTest {
       assertEquals(VmState.Outcome.ABORTED, state.outcome());
       var context = new MooRuntime.AttemptContext(world, 12, new java.util.LinkedHashMap<>(),
           new ConnectionRegistry(), 0, true);
-      var step = runtime.execute(context, MooRuntime.RuntimeContinuation.timeout(state.snapshot(), 1, List.of()),
+      var step = runtime.execute(context, MooRuntime.RuntimeContinuation.timeout(state.snapshot(), MooRuntime.FailureHook.TASK_TIMEOUT, 1, List.of()),
           Optional.empty());
       var args = (ListValue) java.util.Objects.requireNonNull(
           step.snapshot().orElseThrow().frames().getFirst().locals().get("args"));
@@ -256,7 +256,7 @@ final class ActivationPlayerTest {
   private static VmSnapshot withFrames(VmSnapshot s, List<VmSnapshot.Frame> frames) {
     return new VmSnapshot(s.initialLocals(), s.initialProgrammer(), s.initialVerbLocation(),
         s.initialCalledVerb(), s.initialFullVerbName(), frames, s.output(), s.connectionOptionRequests(),
-        s.bootPlayerTargets(), s.forcedInputRequests(), s.notificationRequests(), s.checkpointRequests(),
+        s.bootPlayerTargets(), s.forcedInputRequests(), s.notificationRequests(), s.checkpointRequests(), s.logLines(),
         s.anonymousCollectionDeferrals(), s.outcome(), s.returnValue(), s.pendingError(), s.uncaughtError(),
         s.forkRequest(), s.suspensionDelaySeconds(), s.awaitingHostResult(),
         s.pendingBuiltin(), s.taskLocal(), s.remainingTicks(), s.elapsedCpuNanos(), s.remainingCpuNanos(),

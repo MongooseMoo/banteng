@@ -151,14 +151,12 @@ public final class VmState {
   void abortTickExhaustion() {
     dropUncaughtReport();
     pendingError = Optional.empty();
-    effects.stageOutput("Task ran out of ticks");
     outcome = Outcome.ABORTED;
   }
 
   void abortSecondsExhaustion() {
     dropUncaughtReport();
     pendingError = Optional.empty();
-    effects.stageOutput("Task ran out of seconds");
     outcome = Outcome.SECONDS_EXHAUSTED;
   }
 
@@ -499,6 +497,7 @@ public final class VmState {
         List.copyOf(effects.forcedInputRequests),
         List.copyOf(effects.notificationRequests),
         List.copyOf(effects.checkpointRequests),
+        List.copyOf(effects.logLines),
         List.copyOf(effects.anonymousCollectionDeferrals),
         outcome,
         returnValue,
@@ -543,6 +542,7 @@ public final class VmState {
     state.effects.forcedInputRequests.addAll(snapshot.forcedInputRequests());
     state.effects.notificationRequests.addAll(snapshot.notificationRequests());
     state.effects.checkpointRequests.addAll(snapshot.checkpointRequests());
+    state.effects.logLines.addAll(snapshot.logLines());
     state.effects.anonymousCollectionDeferrals.addAll(snapshot.anonymousCollectionDeferrals());
     state.outcome = snapshot.outcome();
     state.returnValue = snapshot.returnValue();

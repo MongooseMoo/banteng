@@ -50,6 +50,7 @@ final class VmSnapshotTest {
         snapshot.initialVerbLocation(), snapshot.initialCalledVerb(), snapshot.initialFullVerbName(),
         List.of(upper), snapshot.output(), snapshot.connectionOptionRequests(), snapshot.bootPlayerTargets(),
         snapshot.forcedInputRequests(), snapshot.notificationRequests(), snapshot.checkpointRequests(),
+        snapshot.logLines(),
         snapshot.anonymousCollectionDeferrals(), snapshot.outcome(), snapshot.returnValue(), snapshot.pendingError(),
         snapshot.uncaughtError(), snapshot.forkRequest(), snapshot.suspensionDelaySeconds(),
         snapshot.awaitingHostResult(), snapshot.pendingBuiltin(), snapshot.taskLocal(), snapshot.remainingTicks(),

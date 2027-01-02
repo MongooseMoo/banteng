@@ -1,7 +1,10 @@
 package world.mongoose.banteng.syntax;
 
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
+import world.mongoose.banteng.syntax.MooParser.OldKeyword;
 
 /** The single lexer for stored and dynamically compiled MOO source. */
 final class MooLexer {
@@ -9,8 +12,17 @@ final class MooLexer {
       "E_NONE", "E_TYPE", "E_DIV", "E_PERM", "E_PROPNF", "E_VERBNF", "E_VARNF",
       "E_INVIND", "E_RECMOVE", "E_MAXREC", "E_RANGE", "E_ARGS", "E_NACC", "E_INVARG",
       "E_QUOTA", "E_FLOAT", "E_FILE", "E_EXEC", "E_INTRPT");
+  /**
+   * The error names added after database version 4, the oldest read here, with the language
+   * version that made each a keyword (Toast keywords.gperf, version.h).
+   */
+  private static final Map<String, Integer> NEW_ERROR_NAMES =
+      Map.of("E_FILE", 8, "E_EXEC", 9, "E_INTRPT", 10);
+
   enum TokenKind {
     EOF,
+    /** A token Toast reports and then ends the program at; its lexeme is the message. */
+    MALFORMED,
     IDENTIFIER,
     INTEGER,
     FLOAT,
@@ -89,16 +101,28 @@ final class MooLexer {
       int endOffset) {}
 
   private final String source;
+  private final int languageVersion;
+  private final OldKeyword oldKeyword;
   private int offset;
   private int line = 1;
   private int column = 1;
 
   MooLexer(String source) {
+    this(source, Integer.MAX_VALUE, (line, word) -> {});
+  }
+
+  /** Reads source of a language version, telling {@code oldKeyword} of names later made keywords. */
+  MooLexer(String source, int languageVersion, OldKeyword oldKeyword) {
     this.source = source;
+    this.languageVersion = languageVersion;
+    this.oldKeyword = oldKeyword;
   }
 
   Token next() {
-    skipIgnored();
+    Token unclosedComment = skipIgnored();
+    if (unclosedComment != null) {
+      return unclosedComment;
+    }
     int tokenLine = line;
     int tokenColumn = column;
     if (atEnd() || peek() > 0x7f) {
@@ -213,7 +237,7 @@ final class MooLexer {
         advance();
       }
       if (exponentDigit >= source.length() || !isDigit(source.charAt(exponentDigit))) {
-        throw error(tokenLine, tokenColumn, "invalid float literal");
+        return malformed(tokenLine, tokenColumn, "invalid float literal");
       }
       while (!atEnd() && isDigit(peek())) {
         advance();
@@ -231,7 +255,7 @@ final class MooLexer {
       advance();
     }
     if (digitStart == offset) {
-      throw error(tokenLine, tokenColumn, "object literal requires an object number");
+      return malformed(tokenLine, tokenColumn, "object literal requires an object number");
     }
     return token(TokenKind.OBJECT, tokenLine, tokenColumn);
   }
@@ -299,7 +323,8 @@ final class MooLexer {
           case "endtry" -> TokenKind.ENDTRY;
           case "return" -> TokenKind.RETURN;
           case "any" -> TokenKind.ANY;
-          default -> isErrorName(lexeme) ? TokenKind.ERROR : TokenKind.IDENTIFIER;
+          default -> isErrorName(lexeme) && !isOldName(lexeme)
+              ? TokenKind.ERROR : TokenKind.IDENTIFIER;
         };
     return new Token(
         kind,
@@ -310,11 +335,20 @@ final class MooLexer {
         offset);
   }
 
+  private boolean isOldName(String lexeme) {
+    if (NEW_ERROR_NAMES.getOrDefault(lexeme.toUpperCase(Locale.ROOT), 0) <= languageVersion) {
+      return false;
+    }
+    oldKeyword.found(line, lexeme);
+    return true;
+  }
+
   static boolean isErrorName(String value) {
     return ERROR_NAMES.contains(value.toUpperCase(Locale.ROOT));
   }
 
-  private void skipIgnored() {
+  /** Skips blanks and comments, and returns what to report when a comment never ends. */
+  private @Nullable Token skipIgnored() {
     boolean skipped;
     do {
       skipped = false;
@@ -327,17 +361,28 @@ final class MooLexer {
         int commentColumn = column;
         advanceInBlockComment();
         advanceInBlockComment();
-        while (!atEnd() && !(peek() == '*' && peekNext() == '/')) {
+        // Toast parser.y yylex reads the character after a '*' and, unless it is '/', goes on
+        // after it, so the second star of "**/" does not begin the end of the comment.
+        boolean closed = false;
+        while (!closed && !atEnd()) {
+          boolean star = peek() == '*';
           advanceInBlockComment();
+          if (star && !atEnd()) {
+            closed = peek() == '/';
+            advanceInBlockComment();
+          }
         }
-        if (atEnd()) {
-          throw error(commentLine, commentColumn, "unterminated block comment");
+        if (!closed) {
+          return malformed(commentLine, commentColumn, "unterminated block comment");
         }
-        advanceInBlockComment();
-        advanceInBlockComment();
         skipped = true;
       }
     } while (skipped);
+    return null;
+  }
+
+  private Token malformed(int tokenLine, int tokenColumn, String message) {
+    return new Token(TokenKind.MALFORMED, message, tokenLine, tokenColumn, offset, offset);
   }
 
   private Token token(TokenKind kind, int tokenLine, int tokenColumn) {
