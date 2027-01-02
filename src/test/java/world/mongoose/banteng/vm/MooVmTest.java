@@ -466,7 +466,7 @@ final class MooVmTest {
     assertEquals(2, state.instructionPointer());
     assertEquals(0, state.budget().remainingTicks());
     assertTrue(state.returnValue().isEmpty());
-    assertEquals(List.of("Task ran out of ticks"), state.effects().output());
+    assertEquals(List.of(), state.effects().output());
   }
 
   @Test
@@ -485,7 +485,7 @@ final class MooVmTest {
     assertEquals(VmState.Outcome.ABORTED, state.outcome());
     assertEquals(0, state.budget().remainingTicks());
     assertTrue(state.returnValue().isEmpty());
-    assertEquals(List.of("Task ran out of ticks"), state.effects().output());
+    assertEquals(List.of(), state.effects().output());
   }
 
   @Test
@@ -545,7 +545,7 @@ final class MooVmTest {
 
     assertEquals(VmState.Outcome.SECONDS_EXHAUSTED, state.outcome());
     assertTrue(state.returnValue().isEmpty());
-    assertEquals(List.of("Task ran out of seconds"), state.effects().output());
+    assertEquals(List.of(), state.effects().output());
   }
 
   @Test

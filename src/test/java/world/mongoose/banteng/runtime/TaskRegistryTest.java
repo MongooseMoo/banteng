@@ -244,9 +244,12 @@ final class TaskRegistryTest {
     registry.startExternal(stoppedWork(18, "all_members(1, {});"), Optional.empty());
     try (WorldTxn transaction = world().begin()) {
       assertEquals(new IntegerValue(0), value(killResult(registry, 18, transaction, 1)));
+      assertEquals(0, value(registry, List.of(), transaction, 1).size());
+      // The thread runs on, and counts, until its work ends.
+      assertEquals(new ListValue(List.of(new IntegerValue(1))), handles(registry, transaction));
+      assertEquals(false, registry.finishExternal(18, Optional.empty()));
       assertEquals(new ListValue(List.of()), handles(registry, transaction));
     }
-    assertEquals(false, registry.finishExternal(18, Optional.empty()));
     assertEquals(0, registry.size());
   }
 

@@ -749,8 +749,9 @@ public final class MooCompiler {
             childInstructions,
             firstImplicitInstruction,
             childInstructions.size(),
+            // An empty body is listed at the line after the fork statement (decompile.cc find_hot_node).
             childInstructions.size() == 2
-                ? expressionSourceLine(forkStatement.delay())
+                ? OptionalInt.of(expressionSourceLine(forkStatement.delay()).orElse(0) + 1)
                 : OptionalInt.of(childInstructions.get(firstImplicitInstruction - 1).sourceLine()));
       }
       forkVectors.add(

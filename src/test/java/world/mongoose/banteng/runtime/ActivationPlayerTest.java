@@ -200,7 +200,7 @@ final class ActivationPlayerTest {
       assertEquals(VmState.Outcome.ABORTED, state.outcome());
       var context = new MooRuntime.AttemptContext(world, 12, new java.util.LinkedHashMap<>(),
           new ConnectionRegistry(), 0, true);
-      var step = runtime.execute(context, MooRuntime.RuntimeContinuation.timeout(state.snapshot(), 1, List.of()),
+      var step = runtime.execute(context, MooRuntime.RuntimeContinuation.timeout(state.snapshot(), MooRuntime.FailureHook.TASK_TIMEOUT, 1, List.of()),
           Optional.empty());
       var args = (ListValue) java.util.Objects.requireNonNull(
           step.snapshot().orElseThrow().frames().getFirst().locals().get("args"));

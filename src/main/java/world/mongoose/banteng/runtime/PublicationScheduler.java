@@ -796,10 +796,12 @@ public final class PublicationScheduler implements AutoCloseable {
         }
 
         if (state.outcome() == VmState.Outcome.SUSPENDED
-            && countsAsQueued(state.hostWork())
-            && taskRegistry.atTaskLimit(transaction, state.programmer())) {
+            && overLimit(state.hostWork(), state.programmer(), transaction)) {
           if (!start.irrevocableAuthorized()) {
             return SegmentResult.irrevocable(finalizationControl);
+          }
+          if (usesThread(state.hostWork()) && taskRegistry.atThreadLimit(transaction)) {
+            runtime.get().logError("Can't create a new thread");
           }
           runtime.get().vm().resumeWithError(
               state, BuiltinResult.error(ErrorValue.E_QUOTA), transaction);
@@ -807,6 +809,8 @@ public final class PublicationScheduler implements AutoCloseable {
         }
 
         VmSnapshot completed = state.snapshot();
+        MooRuntime.FailureHook hook = MooRuntime.FailureHook.of(state.outcome());
+        SegmentResult detached = null;
         Optional<MooRuntime.RuntimeStep> lag = runtime.get().startLaggingTask(context,
             sliceInitial, completed, taskPlayer, Math.max(0L, sliceFinished - sliceStarted) / 1_000_000_000.0);
         if (lag.isPresent()) {
@@ -825,11 +829,25 @@ public final class PublicationScheduler implements AutoCloseable {
           }
           handled.output().or(handled::inputOutput)
               .ifPresent(lines -> lines.forEach(state.effects()::stageOutput));
-          if (handled.snapshot().isPresent()) {
+          // The hook's own outcome replaces the run's (execute.cc run_interpreter).
+          hook = hook == MooRuntime.FailureHook.NONE ? hook : context.failureHook;
+          if (handled.snapshot().isPresent() && continuation.isEmpty()
+              && state.outcome() != VmState.Outcome.SUSPENDED) {
+            detached = handled;
+          } else if (handled.snapshot().isPresent()) {
             context.spawnedSteps.add(new MooRuntime.RuntimeStep(handled.program(), handled.snapshot(),
-                handled.taskPlayer(), handled.continuation(), Optional.empty(), Optional.empty(),
+                handled.taskPlayer(), Optional.empty(), Optional.empty(), Optional.empty(),
                 handled.hostWork()));
           }
+        }
+        context.failureHook = hook;
+        if (detached != null) {
+          // The run is over, so the suspended hook goes on under its task number.
+          List<String> output = state.effects().output();
+          return SegmentResult.boundary(detached.program().orElseThrow(),
+              detached.snapshot().orElseThrow(), detached.taskPlayer(), Optional.empty(),
+              Optional.empty(), detached.hostWork(),
+              output.isEmpty() ? Optional.empty() : Optional.of(output));
         }
         if (state.outcome() == VmState.Outcome.KILLED) {
           aborted = true;
@@ -837,12 +855,18 @@ public final class PublicationScheduler implements AutoCloseable {
         if (state.outcome() == VmState.Outcome.ABORTED
             || state.outcome() == VmState.Outcome.SECONDS_EXHAUSTED) {
           aborted = true;
+          if (hook != MooRuntime.FailureHook.NONE) {
+            runtime.get().timeoutTraceback(context, completed, taskPlayer)
+                .forEach(state.effects()::stageOutput);
+            completed = state.snapshot();
+          }
           boolean timeoutHandlerAborted =
               continuation
                   .flatMap(MooRuntime.RuntimeContinuation::transition)
                   .filter(transition -> transition == MooRuntime.RuntimeTransition.TASK_TIMEOUT_RETURN)
                   .isPresent();
-          if (!timeoutHandlerAborted) {
+          if (!timeoutHandlerAborted && hook != MooRuntime.FailureHook.NONE) {
+            context.timeoutHook = hook;
             timeoutSnapshot = Optional.of(completed);
           }
         }
@@ -897,12 +921,9 @@ public final class PublicationScheduler implements AutoCloseable {
           }
           if (inputOutput.isPresent()) {
             continuation = continuation
-                .filter(value -> value.transition().orElseThrow() == MooRuntime.RuntimeTransition.UNCAUGHT_HANDLER_RETURN
-                    || value.transition().orElseThrow() == MooRuntime.RuntimeTransition.LAG_HANDLER_RETURN)
-                .map(value -> value.transition().orElseThrow() == MooRuntime.RuntimeTransition.UNCAUGHT_HANDLER_RETURN
-                    ? MooRuntime.RuntimeContinuation.after(
-                        MooRuntime.RuntimeTransition.UNCAUGHT_HANDLER_RETURN, value.connectionId(), "", List.of(), 0, 0, false)
-                    : value);
+                .filter(value -> value.transition().orElseThrow() == MooRuntime.RuntimeTransition.UNCAUGHT_HANDLER_RETURN)
+                .map(value -> MooRuntime.RuntimeContinuation.after(
+                    MooRuntime.RuntimeTransition.UNCAUGHT_HANDLER_RETURN, value.connectionId(), "", List.of(), 0, 0, false));
             completed = state.snapshot();
           }
           continuation = continuation.filter(
@@ -921,11 +942,22 @@ public final class PublicationScheduler implements AutoCloseable {
     }
   }
 
-  /** read() and exec() are not held to the queued-task limit; suspend() and threaded work are. */
-  private static boolean countsAsQueued(Optional<Callable<BuiltinResult>> hostWork) {
+  /**
+   * Whether a suspending task is refused. read() and exec() are held to neither limit, and only
+   * threaded work to the limit on threads.
+   */
+  private boolean overLimit(
+      Optional<Callable<BuiltinResult>> hostWork, long programmer, WorldTxn transaction) {
+    boolean threaded = usesThread(hostWork);
+    return (threaded && taskRegistry.atThreadLimit(transaction))
+        || ((threaded || hostWork.isEmpty()) && taskRegistry.atTaskLimit(transaction, programmer));
+  }
+
+  private static boolean usesThread(Optional<Callable<BuiltinResult>> hostWork) {
     return hostWork
-        .filter(work -> work instanceof ConnectionIo.ReadWait || work instanceof HostBuiltins.ExecWait)
-        .isEmpty();
+        .filter(work -> !(work instanceof ConnectionIo.ReadWait)
+            && !(work instanceof HostBuiltins.ExecWait))
+        .isPresent();
   }
 
   /** The anonymous objects and WAIFs the stopped tasks and {@code retained} refer to. */
@@ -1002,9 +1034,8 @@ public final class PublicationScheduler implements AutoCloseable {
   }
 
   private boolean suspendsOverLimit(SegmentResult segment, WorldTxn transaction) {
-    return segment.snapshot().isPresent() && countsAsQueued(segment.hostWork())
-        && taskRegistry.atTaskLimit(
-            transaction, segment.snapshot().orElseThrow().frames().getFirst().programmer());
+    return segment.snapshot().isPresent() && overLimit(segment.hostWork(),
+        segment.snapshot().orElseThrow().frames().getFirst().programmer(), transaction);
   }
 
   /** Whoever waits for a task's output, told once everything the task did has happened. */
@@ -1033,6 +1064,7 @@ public final class PublicationScheduler implements AutoCloseable {
                 start.taskId(),
                 MooRuntime.RuntimeContinuation.timeout(
                     result.timeoutSnapshot().orElseThrow(),
+                    context.timeoutHook,
                     result.taskPlayer(),
                     result.output().orElseThrow())));
       }
@@ -1120,7 +1152,9 @@ public final class PublicationScheduler implements AutoCloseable {
       return;
     }
     taskRegistry.startExternal(work, Optional.empty());
-    if (!hostPool.execute(host)) {
+    Runnable starting = hostWork instanceof BuiltinResult.CountedWork counted
+        ? counted::starting : () -> {};
+    if (!hostPool.execute(host, starting)) {
       taskRegistry.finishExternal(taskId, Optional.of(BuiltinResult.error(ErrorValue.E_QUOTA)));
     }
   }
