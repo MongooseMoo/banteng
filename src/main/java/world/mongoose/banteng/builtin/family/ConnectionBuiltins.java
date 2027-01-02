@@ -3,6 +3,7 @@ import java.io.IOException;
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -351,15 +352,14 @@ public final class ConnectionBuiltins {
                         .get(StringValue.of("ipv6"))
                         .map(MooValue::isTruthy)
                         .orElse(false);
-        String interfaceAddress =
+        Optional<String> interfaceAddress =
                 arguments.size() == 3
                         ? ((MapValue) arguments.get(2))
                         .get(StringValue.of("interface"))
                         .filter(StringValue.class::isInstance)
                         .map(StringValue.class::cast)
                         .map(StringValue::text)
-                        .orElse("")
-                        : "";
+                        : Optional.empty();
         if (listenerControl.isEmpty()) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
@@ -393,13 +393,12 @@ public final class ConnectionBuiltins {
                 continue;
             }
             if (filter instanceof IntegerValue integer
-                    && integer.value() != listener.description()
-                    && integer.value() != listener.port()) {
+                    && integer.value() != listener.description()) {
                 continue;
             }
             Map<MooValue, MooValue> fields = new LinkedHashMap<>();
             fields.put(StringValue.of("object"), new ObjectValue(listener.handler()));
-            fields.put(StringValue.of("port"), new IntegerValue(listener.port()));
+            fields.put(StringValue.of("port"), new IntegerValue(listener.description()));
             fields.put(StringValue.of("ipv6"), new IntegerValue(listener.ipv6() ? 1 : 0));
             fields.put(StringValue.of("print-messages"), new IntegerValue(listener.printMessages() ? 1 : 0));
             fields.put(StringValue.of("interface"), StringValue.of(listener.interfaceAddress()));
@@ -480,6 +479,9 @@ public final class ConnectionBuiltins {
                                             call.hosts().registerOutboundConnection())));
         } catch (IllegalArgumentException invalid) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
+        } catch (UnknownHostException unknown) {
+            return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("getaddrinfo error"),
+                    StringValue.of(Objects.toString(unknown.getMessage(), "getaddrinfo error")));
         } catch (SocketTimeoutException | ConnectException | NoRouteToHostException unavailable) {
             return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("Connection failure"),
                     StringValue.of(Objects.toString(unavailable.getMessage(), "Connection failure")));
@@ -539,9 +541,10 @@ public final class ConnectionBuiltins {
 
     /** Concrete host capability required by the MOO listener builtins. */
     public interface ListenerControl {
-        /** Binds and starts one listener, returning its integer descriptor. */
+        /** Binds and starts one listener, returning its description. */
         int listen(
-                long handler, int description, boolean ipv6, boolean printMessages, String interfaceAddress)
+                long handler, int description, boolean ipv6, boolean printMessages,
+                Optional<String> interfaceAddress)
                 throws IOException;
 
         /** Returns the stable inventory of active listeners. */

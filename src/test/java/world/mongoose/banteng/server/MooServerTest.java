@@ -2,7 +2,9 @@ package world.mongoose.banteng.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -10,6 +12,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.InetAddress;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -40,6 +43,39 @@ final class MooServerTest {
         ConnectionRegistryAccess.class,
         MooRuntime.class.getDeclaredField("publishedConnectionRegistry").getType());
     assertEquals(Map.class, MooServer.class.getDeclaredField("connections").getType());
+  }
+
+  @Test
+  void listeningOnAnyPortIsKnownByTheNumberAskedFor(@TempDir Path temporaryDirectory) throws Exception {
+    try (MooServer server = anyServer(temporaryDirectory)) {
+      assertEquals(0, server.listen(0, 0, false, false, Optional.empty()));
+      assertTrue(server.unlisten(0, false));
+      assertFalse(server.unlisten(0, false));
+    }
+  }
+
+  @Test
+  void hostsThatCannotBeLookedUpSayWhy(@TempDir Path temporaryDirectory) throws Exception {
+    try (MooServer server = anyServer(temporaryDirectory)) {
+      assertEquals("Name or service not known", assertThrows(UnknownHostException.class,
+          () -> server.listen(0, 0, false, false, Optional.of(""))).getMessage());
+      for (boolean ipv6 : List.of(false, true)) {
+        String host = ipv6 ? "127.0.0.1" : "::1";
+        assertEquals("Address family for hostname not supported",
+            assertThrows(UnknownHostException.class,
+                () -> server.openNetworkConnection(host, 80, ipv6, 0, 1, (id, handler, info) -> {}))
+                .getMessage());
+      }
+      assertEquals("Name or service not known", assertThrows(UnknownHostException.class,
+          () -> server.openNetworkConnection("", 80, false, 0, 1, (id, handler, info) -> {}))
+          .getMessage());
+    }
+  }
+
+  private static MooServer anyServer(Path temporaryDirectory) throws Exception {
+    return SchedulerTestHarness.server(
+        new LambdaMooV4Reader(new LambdaMooV17Codec()).read(TEST_DATABASE).world(),
+        Optional.empty(), temporaryDirectory.resolve("Test.db.new"), List.of(), List.of());
   }
 
   @Test

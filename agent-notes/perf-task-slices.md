@@ -94,6 +94,13 @@ Basic operations, in nanoseconds per pass:
   its reader could finish before the observer woke: 2759 of 4000 repeats failed on two processors on
   the first part too. It now waits for the observer, and 4000 of 4000 repeats pass.
 
+The conformance suite's `main` gained six tests while the second part was being checked, and Banteng
+failed them. The fix is in the second part's PR. As in ToastStunt's `server.cc` and `network.cc`,
+`listen()` returns the description it was given (0 stays 0), `listeners()` lists that and `unlisten()`
+takes it; an empty interface name is `E_QUOTA`; and a failed host lookup raises `E_INVARG` with
+"getaddrinfo error" and the resolver's words. Banteng still ignores `listen()`'s `tls` option and
+opens a plain listener, as it did before.
+
 ## Second part, on `perf/property-writes`
 
 - A stack frame keeps what `callers()` shows for it, an object indexes its verbs' names when it has
