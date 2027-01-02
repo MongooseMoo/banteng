@@ -160,7 +160,7 @@ final class MooVmTest {
                 new IntegerValue(0),
                 new IntegerValue(1),
                 new IntegerValue(6),
-                new IntegerValue(1))),
+                new IntegerValue(2))),
         state.returnValue().orElseThrow());
   }
 
@@ -351,7 +351,7 @@ final class MooVmTest {
                                 new ObjectValue(-1),
                                 new ObjectValue(-1),
                                 new ObjectValue(-1),
-                                new IntegerValue(1))))))),
+                                new IntegerValue(2))))))),
         state.returnValue().orElseThrow());
   }
 

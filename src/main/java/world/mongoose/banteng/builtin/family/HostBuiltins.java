@@ -138,7 +138,8 @@ public final class HostBuiltins {
         } catch (InvalidPathException invalid) {
             return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("Does not exist"), new IntegerValue(0));
         }
-        if (!Files.exists(file)) {
+        // Path drops a trailing slash, with which stat() finds only a directory.
+        if (!Files.exists(file) || (path.endsWith("/") && !Files.isDirectory(file))) {
             return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("Does not exist"), new IntegerValue(0));
         }
         if (!Files.isRegularFile(file)) {

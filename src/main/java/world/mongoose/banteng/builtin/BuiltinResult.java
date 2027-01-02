@@ -46,7 +46,19 @@ public sealed interface BuiltinResult {
   record Checkpoint() implements BuiltinResult {}
 
   /** Requests a checkpoint followed by orderly shutdown. */
-  record Shutdown() implements BuiltinResult {}
+  record Shutdown(String message) implements BuiltinResult {
+    public Shutdown {
+      Objects.requireNonNull(message, "message");
+    }
+  }
+
+  /** Completes a builtin with one value and writes a line to the server log if the task commits. */
+  record Logged(String line, MooValue value) implements BuiltinResult {
+    public Logged {
+      Objects.requireNonNull(line, "line");
+      Objects.requireNonNull(value, "value");
+    }
+  }
 
   /** Requests a panic checkpoint followed by process abort. */
   record Panic(String message) implements BuiltinResult {

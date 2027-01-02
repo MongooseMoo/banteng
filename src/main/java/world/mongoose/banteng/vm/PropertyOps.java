@@ -187,10 +187,19 @@ final class PropertyOps {
       propertyTypeMismatch(state, name, receiver, world);
       return;
     }
+    boolean wizardBit = nameText.equalsIgnoreCase("wizard");
+    boolean wasWizard = wizardBit && world.isWizard(object.value());
     WorldResult<MooValue> result =
         world.writeObjectProperty(object.value(), nameText, value, state.programmer());
     if (!propagateWriteFailure(result, receiver, nameText, state, world)) {
       return;
+    }
+    if (wizardBit && wasWizard != value.isTruthy()) {
+      // Toast execute.cc OP_PUT_PROP logs each change of a wizard bit, with a traceback.
+      state.effects().stageLogLine((wasWizard ? "DE" : "") + "WIZARDED: #" + object.value()
+          + " by programmer #" + state.programmer());
+      ErrorOps.currentTraceback(state, world, wasWizard ? "Wizard bit unset." : "Wizard bit set.")
+          .forEach(state.effects()::stageLogLine);
     }
     frame.operandStack.push(value);
     frame.instructionPointer++;

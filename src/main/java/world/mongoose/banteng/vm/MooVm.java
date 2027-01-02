@@ -510,12 +510,16 @@ public final class MooVm {
       case BuiltinResult.Initialize initialize ->
           applyInitialize(initialize, frame, state, world);
       case BuiltinResult.Checkpoint _ -> {
-        state.effects().stageCheckpointRequest(new CheckpointRequest(false));
+        state.effects().stageCheckpointRequest(new CheckpointRequest());
         frame.operandStack.push(new IntegerValue(0));
       }
-      case BuiltinResult.Shutdown _ -> {
-        state.effects().stageCheckpointRequest(new CheckpointRequest(true));
+      case BuiltinResult.Shutdown shutdown -> {
+        state.effects().stageCheckpointRequest(CheckpointRequest.shutdown(shutdown.message()));
         frame.operandStack.push(new IntegerValue(0));
+      }
+      case BuiltinResult.Logged logged -> {
+        state.effects().stageLogLine(logged.line());
+        frame.operandStack.push(logged.value());
       }
       case BuiltinResult.Panic panic -> {
         state.effects().stageCheckpointRequest(CheckpointRequest.panic(panic.message()));

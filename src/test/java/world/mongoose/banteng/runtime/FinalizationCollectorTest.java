@@ -353,7 +353,7 @@ final class FinalizationCollectorTest {
         "", "", Optional.empty(), OptionalLong.empty(), OptionalLong.empty(), OptionalLong.empty(),
         OptionalLong.empty(), 0, false, 0);
     var task = new VmSnapshot(Map.of(), 0, new ObjectValue(-1), "", "", List.of(frame),
-        List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+        List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
         VmState.Outcome.RUNNING, Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty(),
         OptionalDouble.empty(), false, Optional.empty(), new IntegerValue(0), 1000, 0, 1000, 50, -1);
     try (MooRuntime runtime = runtime(world); WorldTxn transaction = world.begin()) {

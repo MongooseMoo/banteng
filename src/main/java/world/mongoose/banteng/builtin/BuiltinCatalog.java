@@ -47,7 +47,7 @@ import world.mongoose.banteng.world.WorldTxn;
 /** The explicit builtin catalog required by the first managed runtime path. */
 public final class BuiltinCatalog {
   private static final SecureRandom SECURE_RANDOM = new SecureRandom();
-  private static final long DEFAULT_MAX_QUEUED_OUTPUT = 65_536;
+  public static final long DEFAULT_MAX_QUEUED_OUTPUT = 65_536;
   private static final long MIN_POSITIVE_MAX_QUEUED_OUTPUT = 2_048;
 
   private final List<BuiltinSpec> manifest;

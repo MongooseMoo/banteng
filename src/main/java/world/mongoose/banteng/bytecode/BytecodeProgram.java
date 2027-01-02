@@ -62,6 +62,12 @@ public record BytecodeProgram(
     this(instructions, List.of(), "");
   }
 
+  /** The source as databases keep it: one statement part to a line, not indented. */
+  public String storedSource() {
+    return source.lines().map(String::stripLeading)
+        .collect(java.util.stream.Collectors.joining("\n"));
+  }
+
   /** How many finally bodies {@code instruction} lies inside. */
   public int finallyBodiesAround(int instruction) {
     int bodies = 0;

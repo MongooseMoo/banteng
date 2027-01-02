@@ -670,6 +670,17 @@ public final class WorldTxn implements AutoCloseable {
     return readPropertyFor(objectId, propertyName);
   }
 
+  /**
+   * A server option as one listener's connections see it. A listener with its own server_options
+   * uses only those (Toast server.cc get_server_option).
+   */
+  public Optional<MooValue> serverOption(long listener, String name) {
+    MooValue options = readObjectProperty(listener, "server_options")
+        .or(() -> readObjectProperty(0, "server_options")).orElse(null);
+    return options instanceof ObjectValue object
+        ? readObjectProperty(object.value(), name) : Optional.empty();
+  }
+
   /** Reads an ordinary or built-in property on an anonymous object. */
   public Optional<MooValue> readObjectProperty(
       AnonymousObjectValue identity, String propertyName) {

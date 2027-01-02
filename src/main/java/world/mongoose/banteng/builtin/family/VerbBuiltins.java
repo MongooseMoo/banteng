@@ -668,12 +668,13 @@ public final class VerbBuiltins {
             return BuiltinResult.value(new ListValue(compiled.diagnostics().stream()
                     .map(diagnostic -> (MooValue) StringValue.of(diagnostic.display())).toList()));
         }
-        String canonicalSource =
-                Arrays.stream(compiled.program().orElseThrow().source().split("\n", -1))
-                        .map(String::stripLeading)
-                        .collect(java.util.stream.Collectors.joining("\n"));
-        return mutationResult(
-                world.setVerbCode(object.value(), verbIndex, canonicalSource), new ListValue(List.of()));
+        BuiltinResult result = mutationResult(
+                world.setVerbCode(object.value(), verbIndex, compiled.program().orElseThrow().storedSource()), new ListValue(List.of()));
+        return result instanceof BuiltinResult.Value changed
+                ? new BuiltinResult.Logged("CODE_CHANGE: %s (#%d) set verb #%d:%s".formatted(
+                        world.object(programmer).map(WorldObject::name).orElse(""), programmer,
+                        object.value(), verb.names()), changed.value())
+                : result;
     }
 
     private static BuiltinResult verbCode(

@@ -9,7 +9,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -25,6 +24,11 @@ import world.mongoose.banteng.value.MooValue.FloatValue;
 
 /** Lowers parsed MOO syntax directly into executable bytecode. */
 public final class MooCompiler {
+  /**
+   * The line being compiled, counted as verb_code() lists the program and not as it was written
+   * (Toast decompile.cc find_line_number).
+   */
+  private int line;
   private int catchSequence;
   /** Each variable's spelling in the program's name table, by its lower-case name. */
   private final Map<String, String> variableSpellings = new HashMap<>();
@@ -304,6 +308,7 @@ public final class MooCompiler {
       variableSpellings.put(variables.names().get(slot), variables.spellings().get(slot));
     }
     catchSequence = 0;
+    line = 1;
     floatLiterals.clear();
     stringLiterals.clear();
     activeLoopVariables.clear();
@@ -324,8 +329,7 @@ public final class MooCompiler {
           firstImplicitInstruction,
           instructions.size(),
           instructions.size() == 2
-              ? OptionalInt.of(1)
-              : OptionalInt.of(instructions.get(firstImplicitInstruction - 1).sourceLine()));
+              ? 1 : instructions.get(firstImplicitInstruction - 1).sourceLine());
     }
     List<String> names = new ArrayList<>(variables.names());
     List<String> spellings = new ArrayList<>(variables.spellings());
@@ -665,9 +669,10 @@ public final class MooCompiler {
   private void compileStatement(
       Ast.Statement statement, List<Instruction> instructions, List<BytecodeProgram> forkVectors) {
     int firstInstruction = instructions.size();
+    int firstLine = line;
     compileStatementBody(statement, instructions, forkVectors);
-    assignSourceLine(
-        instructions, firstInstruction, instructions.size(), statementSourceLine(statement));
+    assignSourceLine(instructions, firstInstruction, instructions.size(), firstLine);
+    line++;
   }
 
   private void compileStatementBody(
@@ -705,6 +710,7 @@ public final class MooCompiler {
           LoopNames.normalize(whileStatement.loopVariable().map(List::of).orElseGet(List::of)));
       activeLoopStarts.add(conditionTarget);
       activeLoopBreaks.add(breakJumps);
+      line++;
       compileStatements(whileStatement.body(), instructions, forkVectors);
       activeLoopVariables.removeLast();
       activeLoopStarts.removeLast();
@@ -741,6 +747,7 @@ public final class MooCompiler {
                   .orElseGet(() -> List.of(forStatement.variable()))));
       activeLoopStarts.add(iterate);
       activeLoopBreaks.add(breakJumps);
+      line++;
       compileStatements(forStatement.body(), instructions, forkVectors);
       activeLoopVariables.removeLast();
       activeLoopStarts.removeLast();
@@ -781,7 +788,9 @@ public final class MooCompiler {
     }
     if (statement instanceof Ast.Fork forkStatement) {
       int vectorIndex = forkVectors.size();
+      int forkLine = line;
       compileExpression(forkStatement.delay(), instructions);
+      line++;
       List<Instruction> childInstructions = new ArrayList<>();
       List<BytecodeProgram> childForkVectors = new ArrayList<>();
       compileStatements(forkStatement.body(), childInstructions, childForkVectors);
@@ -795,8 +804,8 @@ public final class MooCompiler {
             firstImplicitInstruction,
             childInstructions.size(),
             childInstructions.size() == 2
-                ? expressionSourceLine(forkStatement.delay())
-                : OptionalInt.of(childInstructions.get(firstImplicitInstruction - 1).sourceLine()));
+                ? forkLine
+                : childInstructions.get(firstImplicitInstruction - 1).sourceLine());
       }
       forkVectors.add(
           new BytecodeProgram(
@@ -824,6 +833,7 @@ public final class MooCompiler {
     List<Integer> endJumps = new ArrayList<>();
     compileExpression(statement.condition(), instructions);
     int nextBranch = addJump(Opcode.JUMP_IF_FALSE, instructions);
+    line++;
     compileStatements(statement.body(), instructions, forkVectors);
     endJumps.add(addJump(Opcode.JUMP, instructions));
     patchJump(nextBranch, instructions.size(), instructions);
@@ -831,9 +841,13 @@ public final class MooCompiler {
     for (Ast.ElseIf elseIf : statement.elseIfs()) {
       compileExpression(elseIf.condition(), instructions);
       nextBranch = addJump(Opcode.JUMP_IF_FALSE, instructions);
+      line++;
       compileStatements(elseIf.body(), instructions, forkVectors);
       endJumps.add(addJump(Opcode.JUMP, instructions));
       patchJump(nextBranch, instructions.size(), instructions);
+    }
+    if (!statement.elseBody().isEmpty()) {
+      line++;
     }
     compileStatements(statement.elseBody(), instructions, forkVectors);
     int endTarget = instructions.size();
@@ -844,10 +858,17 @@ public final class MooCompiler {
 
   private void compileTry(
       Ast.Try statement, List<Instruction> instructions, List<BytecodeProgram> forkVectors) {
-    for (Ast.ExceptClause clause : statement.exceptClauses()) {
-      compileDynamicErrors(clause.errors(), instructions);
+    int tryLine = line;
+    // The errors to catch are found before the body runs; their lines are known after it.
+    line = 0;
+    int[] selectorStarts = new int[statement.exceptClauses().size() + 1];
+    for (int index = 0; index < statement.exceptClauses().size(); index++) {
+      selectorStarts[index] = instructions.size();
+      compileDynamicErrors(statement.exceptClauses().get(index).errors(), instructions);
     }
     int ownerEnter = instructions.size();
+    selectorStarts[statement.exceptClauses().size()] = ownerEnter;
+    line = tryLine + 1;
     instructions.add(new Instruction(Opcode.JUMP, -1));
 
     int clauseCount = statement.exceptClauses().size();
@@ -871,6 +892,8 @@ public final class MooCompiler {
     for (int index = 0; index < clauseCount; index++) {
       Ast.ExceptClause clause = statement.exceptClauses().get(index);
       catchTargets[index] = instructions.size();
+      assignSourceLine(instructions, selectorStarts[index], selectorStarts[index + 1], line);
+      line++;
       compileStatements(clause.body(), instructions, forkVectors);
       instructions.add(new Instruction(Opcode.LEAVE_HANDLER));
     }
@@ -878,6 +901,7 @@ public final class MooCompiler {
     int finallyTarget = -1;
     if (statement.finallyClause().isPresent()) {
       finallyTarget = instructions.size();
+      line++;
       compileStatements(statement.finallyClause().orElseThrow().body(), instructions, forkVectors);
       instructions.add(new Instruction(Opcode.END_FINALLY));
     }
@@ -927,8 +951,7 @@ public final class MooCompiler {
   private void compileExpression(Ast.Expression expression, List<Instruction> instructions) {
     int firstInstruction = instructions.size();
     compileExpressionBody(expression, instructions);
-    assignSourceLine(
-        instructions, firstInstruction, instructions.size(), expressionSourceLine(expression));
+    assignSourceLine(instructions, firstInstruction, instructions.size(), line);
   }
 
   private void compileExpressionBody(Ast.Expression expression, List<Instruction> instructions) {
@@ -1226,97 +1249,8 @@ public final class MooCompiler {
     }
   }
 
-  private static OptionalInt statementSourceLine(Ast.Statement statement) {
-    if (statement instanceof Ast.Return returnStatement) {
-      return returnStatement
-          .span()
-          .map(span -> OptionalInt.of(span.line()))
-          .orElseGet(
-              () ->
-                  returnStatement
-                      .value()
-                      .map(MooCompiler::expressionSourceLine)
-                      .orElseGet(OptionalInt::empty));
-    }
-    if (statement instanceof Ast.ExpressionStatement expressionStatement) {
-      return expressionStatement
-          .span()
-          .map(span -> OptionalInt.of(span.line()))
-          .orElseGet(() -> expressionSourceLine(expressionStatement.expression()));
-    }
-    if (statement instanceof Ast.If ifStatement) {
-      return ifStatement
-          .span()
-          .map(span -> OptionalInt.of(span.line()))
-          .orElseGet(() -> expressionSourceLine(ifStatement.condition()));
-    }
-    if (statement instanceof Ast.While whileStatement) {
-      return expressionSourceLine(whileStatement.condition());
-    }
-    if (statement instanceof Ast.For forStatement) {
-      return expressionSourceLine(forStatement.iterable());
-    }
-    if (statement instanceof Ast.Fork forkStatement) {
-      return expressionSourceLine(forkStatement.delay());
-    }
-    if (statement instanceof Ast.Try tryStatement && !tryStatement.body().isEmpty()) {
-      return statementSourceLine(tryStatement.body().getFirst());
-    }
-    return OptionalInt.empty();
-  }
-
-  private static OptionalInt expressionSourceLine(Ast.Expression expression) {
-    Optional<Ast.SourceSpan> span =
-        switch (expression) {
-          case Ast.Identifier value -> value.span();
-          case Ast.IntegerLiteral value -> value.span();
-          case Ast.FloatLiteral value -> value.span();
-          case Ast.StringLiteral value -> value.span();
-          case Ast.ObjectLiteral value -> value.span();
-          case Ast.ErrorLiteral value -> value.span();
-          case Ast.ListLiteral value -> value.span();
-          case Ast.MapLiteral value -> value.span();
-          case Ast.Call value -> value.span();
-          case Ast.VerbCall value -> value.span();
-          case Ast.Assignment value -> value.span();
-          case Ast.IndexAccess value -> value.span();
-          case Ast.RangeAccess value -> value.span();
-          case Ast.FirstIndex value -> value.span();
-          case Ast.LastIndex value -> value.span();
-          case Ast.Unary value -> value.span();
-          case Ast.Binary value -> value.span();
-          case Ast.Ternary value -> value.span();
-          default -> Optional.empty();
-        };
-    if (span.isPresent()) {
-      return OptionalInt.of(span.orElseThrow().line());
-    }
-    if (expression instanceof Ast.Splice splice) {
-      return expressionSourceLine(splice.value());
-    }
-    if (expression instanceof Ast.ScatterElement scatter) {
-      return scatter.defaultValue().map(MooCompiler::expressionSourceLine).orElseGet(OptionalInt::empty);
-    }
-    if (expression instanceof Ast.VerbCall call) {
-      return expressionSourceLine(call.object());
-    }
-    if (expression instanceof Ast.PropertyAccess property) {
-      return expressionSourceLine(property.object());
-    }
-    if (expression instanceof Ast.Unary unary) {
-      return expressionSourceLine(unary.operand());
-    }
-    if (expression instanceof Ast.Catch catchExpression) {
-      return expressionSourceLine(catchExpression.guarded());
-    }
-    return OptionalInt.empty();
-  }
-
   private static void assignSourceLine(
-      List<Instruction> instructions, int start, int end, OptionalInt sourceLine) {
-    if (sourceLine.isEmpty()) {
-      return;
-    }
+      List<Instruction> instructions, int start, int end, int sourceLine) {
     for (int index = start; index < end; index++) {
       Instruction instruction = instructions.get(index);
       if (instruction.sourceLine() == 0) {
@@ -1327,7 +1261,7 @@ public final class MooCompiler {
                 instruction.operand(),
                 instruction.text(),
                 instruction.handler(),
-                sourceLine.orElseThrow(),
+                sourceLine,
                 instruction.astPath()));
       }
     }

@@ -27,6 +27,8 @@ final class GracefulShutdownTest {
   @Test
   void gracefulShutdownClosesListenersCompletesCheckpointAndTerminatesOwnedThreads(
       @TempDir Path directory) throws Exception {
+    // Other tests in this process may have left runtimes open.
+    java.util.Set<Thread> before = Thread.getAllStackTraces().keySet();
     Path checkpoint = directory.resolve("graceful.db");
     AtomicReference<Throwable> serverFailure = new AtomicReference<>();
     MooServer server =
@@ -62,7 +64,7 @@ final class GracefulShutdownTest {
     }
     List<String> ownedThreads =
         Thread.getAllStackTraces().keySet().stream()
-            .filter(Thread::isAlive)
+            .filter(thread -> thread.isAlive() && !before.contains(thread))
             .map(Thread::getName)
             .filter(
                 name ->

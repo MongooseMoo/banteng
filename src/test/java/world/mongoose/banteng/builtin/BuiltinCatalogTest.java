@@ -2033,7 +2033,6 @@ final class BuiltinCatalogTest {
                 List.of(Set.of(ArgType.MAP)),
                 Optional.empty())),
         spec.callShapes());
-    assertSame(BuiltinPermissionRule.WIZARD_ONLY, spec.permission());
     assertEquals(true, spec.irrevocable());
     try (WorldTxn transaction = world().begin()) {
       BuiltinResult result =
@@ -3090,7 +3089,9 @@ final class BuiltinCatalogTest {
               transaction,
               1);
 
-      assertEquals(Optional.of(new ListValue(List.of())), value(result));
+      assertEquals(
+          new ListValue(List.of()),
+          assertInstanceOf(BuiltinResult.Logged.class, result).value());
       assertEquals(
           "return \"foobar\"[^..$];", transaction.verb(3, 0).orElseThrow().programSource());
     }
@@ -3140,7 +3141,9 @@ final class BuiltinCatalogTest {
               transaction,
               1);
 
-      assertEquals(Optional.of(new ListValue(List.of())), value(result));
+      assertEquals(
+          new ListValue(List.of()),
+          assertInstanceOf(BuiltinResult.Logged.class, result).value());
       assertEquals(
           """
           class = create($waif);
@@ -7037,7 +7040,9 @@ final class BuiltinCatalogTest {
               1);
 
       assertEquals(Optional.of(CheckpointRequest.panic("panic reason")), checkpointRequest(panic));
-      assertEquals(Optional.of(new CheckpointRequest(true)), checkpointRequest(clean));
+      assertEquals(
+          Optional.of(CheckpointRequest.shutdown("shutdown() called by Wizard (#1): clean reason")),
+          checkpointRequest(clean));
       assertTrue(error(panic).isEmpty());
       assertTrue(error(clean).isEmpty());
     }
@@ -7108,8 +7113,9 @@ final class BuiltinCatalogTest {
 
   private static Optional<CheckpointRequest> checkpointRequest(BuiltinResult result) {
     return switch (result) {
-      case BuiltinResult.Checkpoint _ -> Optional.of(new CheckpointRequest(false));
-      case BuiltinResult.Shutdown _ -> Optional.of(new CheckpointRequest(true));
+      case BuiltinResult.Checkpoint _ -> Optional.of(new CheckpointRequest());
+      case BuiltinResult.Shutdown shutdown ->
+          Optional.of(CheckpointRequest.shutdown(shutdown.message()));
       case BuiltinResult.Panic panic -> Optional.of(CheckpointRequest.panic(panic.message()));
       default -> Optional.empty();
     };

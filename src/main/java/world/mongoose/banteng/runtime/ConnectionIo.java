@@ -112,23 +112,28 @@ final class ConnectionIo {
       return BuiltinResult.error(ErrorValue.E_INVARG);
     }
     long player = queuePlayer(context, connectionId);
-    if (option == ConnectionBuiltins.ConnectionOption.HOLD_INPUT) {
-      tasks.setHoldInput(player, value.isTruthy());
-    } else if (option == ConnectionBuiltins.ConnectionOption.DISABLE_OOB) {
-      tasks.setDisableOutOfBand(player, value.isTruthy());
-    } else if (option == ConnectionBuiltins.ConnectionOption.BINARY) {
-      connection.binary = value.isTruthy();
-      long binaryConnectionId = connectionId;
-      if (listenerControl.isPresent()) {
-        context.effects.add(RuntimeEffect.binary(binaryConnectionId, connection.binary));
+    switch (option) {
+      case HOLD_INPUT -> tasks.setHoldInput(player, value.isTruthy());
+      case DISABLE_OOB -> tasks.setDisableOutOfBand(player, value.isTruthy());
+      case BINARY -> {
+        connection.binary = value.isTruthy();
+        context.effects.add(RuntimeEffect.binary(connectionId, connection.binary));
       }
-    } else if (option == ConnectionBuiltins.ConnectionOption.KEEP_ALIVE) {
-      connection.keepAlive = connection.keepAlive.with(value);
-      context.effects.add(RuntimeEffect.keepAlive(connectionId, connection.keepAlive));
-    } else if (option == ConnectionBuiltins.ConnectionOption.INTRINSIC_COMMANDS) {
-      context.connections.setIntrinsicCommands(connectionId, (ListValue) value);
-    } else {
-      tasks.setFlushCommand(player, value instanceof StringValue command ? command.text() : "");
+      case CLIENT_ECHO -> {
+        // network.cc network_set_client_echo: IAC WONT ECHO, or IAC WILL ECHO to stop the echo.
+        connection.clientEcho = value.isTruthy();
+        context.effects.add(RuntimeEffect.notify(
+            connectionId, connection.clientEcho ? "\u00ff\u00fc\u0001" : "\u00ff\u00fb\u0001",
+            false, true));
+      }
+      case KEEP_ALIVE -> {
+        connection.keepAlive = connection.keepAlive.with(value);
+        context.effects.add(RuntimeEffect.keepAlive(connectionId, connection.keepAlive));
+      }
+      case INTRINSIC_COMMANDS ->
+          context.connections.setIntrinsicCommands(connectionId, (ListValue) value);
+      case FLUSH_COMMAND ->
+          tasks.setFlushCommand(player, value instanceof StringValue command ? command.text() : "");
     }
     return BuiltinResult.value(new IntegerValue(0));
   }
@@ -150,45 +155,30 @@ final class ConnectionIo {
       return BuiltinResult.error(ErrorValue.E_PERM);
     }
     long player = queuePlayer(context, connectionId.orElseThrow());
-    String flushCommand = tasks.flushCommand(player);
-    int holdInput = tasks.holdInput(player) ? 1 : 0;
-    int disableOob = tasks.disableOutOfBand(player) ? 1 : 0;
     if (arguments.size() == 2) {
-      String option =
-          ((StringValue) arguments.get(1)).text()
-              .toLowerCase(java.util.Locale.ROOT);
-      MooValue value =
-          switch (option) {
-            case "binary" -> new IntegerValue(connection.binary ? 1 : 0);
-            case "flush-command" -> StringValue.of(flushCommand);
-            case "hold-input" -> new IntegerValue(holdInput);
-            case "disable-oob" -> new IntegerValue(disableOob);
-            case "keep-alive" -> connection.keepAlive.toValue();
-            case "intrinsic-commands" ->
-                context.connections
-                    .intrinsicCommands(target)
-                    .orElseThrow();
-            default -> null;
-          };
-      return value == null
-          ? BuiltinResult.error(ErrorValue.E_INVARG)
-          : BuiltinResult.value(value);
+      return ConnectionOption.named(((StringValue) arguments.get(1)).text())
+          .map(option -> BuiltinResult.value(optionValue(context, connection, target, player, option)))
+          .orElseGet(() -> BuiltinResult.error(ErrorValue.E_INVARG));
     }
     List<MooValue> options = new ArrayList<>();
-    options.add(connectionOptionPair("binary", new IntegerValue(connection.binary ? 1 : 0)));
-    options.add(
-        connectionOptionPair(
-            "flush-command", StringValue.of(flushCommand)));
-    options.add(connectionOptionPair("hold-input", new IntegerValue(holdInput)));
-    options.add(connectionOptionPair("disable-oob", new IntegerValue(disableOob)));
-    options.add(connectionOptionPair("keep-alive", connection.keepAlive.toValue()));
-    options.add(
-        connectionOptionPair(
-            "intrinsic-commands",
-            context.connections
-                .intrinsicCommands(target)
-                .orElseThrow()));
+    for (ConnectionOption option : ConnectionOption.values()) {
+      options.add(new ListValue(List.of(StringValue.of(option.mooName()),
+          optionValue(context, connection, target, player, option))));
+    }
     return BuiltinResult.value(new ListValue(options));
+  }
+
+  private MooValue optionValue(AttemptContext context, ConnectionState connection, long target,
+      long player, ConnectionOption option) {
+    return switch (option) {
+      case BINARY -> new IntegerValue(connection.binary ? 1 : 0);
+      case FLUSH_COMMAND -> StringValue.of(tasks.flushCommand(player));
+      case HOLD_INPUT -> new IntegerValue(tasks.holdInput(player) ? 1 : 0);
+      case DISABLE_OOB -> new IntegerValue(tasks.disableOutOfBand(player) ? 1 : 0);
+      case INTRINSIC_COMMANDS -> context.connections.intrinsicCommands(target).orElseThrow();
+      case CLIENT_ECHO -> new IntegerValue(connection.clientEcho ? 1 : 0);
+      case KEEP_ALIVE -> connection.keepAlive.toValue();
+    };
   }
 
   BuiltinResult connectionSeconds(AttemptContext context, BuiltinCall call, boolean connected) {
@@ -313,10 +303,6 @@ final class ConnectionIo {
       context.effects.add(RuntimeEffect.write(connectionId.orElseThrow(), report));
     }
     return BuiltinResult.value(new IntegerValue(0));
-  }
-
-  static ListValue connectionOptionPair(String name, MooValue value) {
-    return new ListValue(List.of(StringValue.of(name), value));
   }
 
   void applyForcedInputRequests(AttemptContext context, VmState task) {

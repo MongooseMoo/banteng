@@ -42,7 +42,9 @@ import org.jspecify.annotations.Nullable;
 
 /** The concrete blocking socket server for the first managed vertical slice. */
 public final class MooServer implements AutoCloseable, ConnectionBuiltins.ListenerControl {
-  private static final int MAX_LINE_BYTES = 5_242_880;
+  private static final int MAX_LINE_BYTES = ConnectionBuiltins.MAX_LINE_BYTES;
+  /** getaddrinfo() keeps the low 16 bits of a port. */
+  private static final int MAX_PORT = 0xFFFF;
   private final java.util.function.Supplier<MooRuntime> runtime;
   private final ServerLog serverLog;
   private final InetAddress listenAddress;
@@ -57,6 +59,8 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
   private final AtomicBoolean closed = new AtomicBoolean();
   private final CountDownLatch closedLatch = new CountDownLatch(1);
   private final AtomicLong nextConnectionId = new AtomicLong(-2);
+  /** The listeners opened after the primary one; guarded by this. */
+  private long listenersOpened;
   private final AtomicReference<Optional<Socket>> pendingConnect =
       new AtomicReference<>(Optional.empty());
 
@@ -81,6 +85,7 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
     primaryPort = primaryListener.getLocalPort();
     primary =
         new Listener(
+            0,
             primaryListener,
             0,
             primaryPort,
@@ -302,10 +307,11 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
           interfaceAddress.isPresent()
               ? lookUp(interfaceAddress.orElseThrow(), ipv6)
               : ipv6 ? InetAddress.getAllByName("::1")[0] : listenAddress;
-      socket.bind(new InetSocketAddress(bindAddress, description));
+      socket.bind(new InetSocketAddress(bindAddress, description & MAX_PORT));
       int descriptor = socket.getLocalPort();
       Listener listener =
           new Listener(
+              ++listenersOpened,
               socket,
               handler,
               description,
@@ -327,11 +333,12 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
     }
   }
 
-  /** Returns a stable snapshot of the active listener inventory. */
+  /** Lists the active listeners, newest first (Toast server.cc new_slistener). */
   @Override
   public synchronized List<ConnectionBuiltins.ListenerDescription> listeners() {
     List<ConnectionBuiltins.ListenerDescription> result = new ArrayList<>();
-    for (Listener listener : listeners.values()) {
+    for (Listener listener : listeners.values().stream()
+        .sorted(Comparator.comparingLong(Listener::order).reversed()).toList()) {
       result.add(
           new ConnectionBuiltins.ListenerDescription(
               listener.handler,
@@ -341,7 +348,6 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
               listener.printMessages,
               listener.interfaceAddress));
     }
-    result.sort(Comparator.comparingInt(ConnectionBuiltins.ListenerDescription::port));
     return List.copyOf(result);
   }
 
@@ -409,14 +415,18 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
       String host, int port, boolean ipv6, long listenerHandler, int timeoutMillis,
       world.mongoose.banteng.builtin.BuiltinHosts.OutboundConnectionRegistrar registration)
       throws IOException {
-    if (closed.get() || port < 0 || port > 65_535) {
+    if (closed.get()) {
       throw new IllegalArgumentException("invalid outbound connection");
+    }
+    if (port < 0) {
+      // getaddrinfo() takes a negative number for a service's name.
+      throw new UnknownHostException("Servname not supported for ai_socktype");
     }
     InetAddress remote = lookUp(host, ipv6);
     Socket socket = new Socket();
     long connectionId = nextConnectionId.getAndDecrement();
     try {
-      connectWithAlarm(socket, new InetSocketAddress(remote, port), timeoutMillis);
+      connectWithAlarm(socket, new InetSocketAddress(remote, port & MAX_PORT), timeoutMillis);
       ConnectionOutput output = newOutput(socket);
       connections.put(connectionId, socket);
       outputs.put(connectionId, output);
@@ -681,6 +691,7 @@ public final class MooServer implements AutoCloseable, ConnectionBuiltins.Listen
   }
 
   private record Listener(
+      long order,
       ServerSocket socket,
       long handler,
       int description,

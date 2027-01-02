@@ -20,6 +20,7 @@ import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinCall;
 import world.mongoose.banteng.builtin.BuiltinResult;
+import world.mongoose.banteng.builtin.family.ConnectionBuiltins;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import world.mongoose.banteng.persistence.DurableTaskCodec;
 import world.mongoose.banteng.value.MooValue;
@@ -49,8 +50,8 @@ public final class TaskRegistry {
   private static final String OUT_OF_BAND_PREFIX = "#$#";
   private static final String QUOTE_PREFIX = "#$\"";
 
-  /** Toast's options.h MAX_QUEUED_INPUT and tasks.cc INPUT_LOWAT. */
-  private static final long INPUT_HIGH_WATER = 65_536;
+  /** Toast's tasks.cc INPUT_HIWAT and INPUT_LOWAT. */
+  private static final long INPUT_HIGH_WATER = ConnectionBuiltins.MAX_QUEUED_INPUT;
   private static final long INPUT_LOW_WATER = INPUT_HIGH_WATER / 2;
 
   /** Tasks waiting for their start time, earliest first and first come first served within one. */
