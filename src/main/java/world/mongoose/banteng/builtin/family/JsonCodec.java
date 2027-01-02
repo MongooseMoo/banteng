@@ -54,7 +54,10 @@ final class JsonCodec {
   static MooValue parseStrict(StringValue source, Mode mode, int maxDepth) {
     Parser parser = new Parser(source.bytes(), mode, maxDepth, false);
     MooValue value = parser.parseValue();
-    parser.skipWhitespace();
+    // Here json_parse_string itself skips space, and not the vertical tab and form feed yajl takes.
+    while (!parser.atEnd() && " \t\r\n".indexOf(parser.peek()) >= 0) {
+      parser.position++;
+    }
     if (!parser.atEnd()) {
       throw new IllegalArgumentException("text after the JSON value");
     }
@@ -178,40 +181,52 @@ final class JsonCodec {
     }
   }
 
+  /** yajl_encode.c yajl_string_encode2. */
   private static void quoted(
       ByteArrayOutputStream output, byte[] bytes, boolean disableBinaryEscapes) {
     output.write('"');
     for (int index = 0; index < bytes.length; index++) {
       int value = Byte.toUnsignedInt(bytes[index]);
-      boolean decodedBinary = false;
-      if (!disableBinaryEscapes && value == '~' && index + 2 < bytes.length) {
-        int high = Character.digit((char) Byte.toUnsignedInt(bytes[index + 1]), 16);
-        int low = Character.digit((char) Byte.toUnsignedInt(bytes[index + 2]), 16);
-        int decoded = (high << 4) | low;
-        if (high >= 0 && low >= 0 && decoded < 0x20) {
-          value = decoded;
-          decodedBinary = true;
-          index += 2;
-        }
+      if (value == '\\' && index + 1 < bytes.length && bytes[index + 1] == '~') {
+        // "\~" is a tilde that starts no binary escape.
+        output.write('~');
+        index++;
+        continue;
       }
-      switch (value) {
-        case '"' -> ascii(output, "\\\"");
-        case '\\' -> ascii(output, "\\\\");
-        case '\b' -> ascii(output, "\\b");
-        case '\f' -> ascii(output, "\\f");
-        case '\n' -> ascii(output, "\\n");
-        case '\r' -> ascii(output, "\\r");
-        case '\t' -> ascii(output, decodedBinary ? "\\u0009" : "\\t");
-        default -> {
-          if (value < 0x20 && !disableBinaryEscapes) {
-            ascii(output, String.format(Locale.ROOT, "\\u%04X", value));
-          } else {
-            output.write(value);
-          }
-        }
+      if (!disableBinaryEscapes && value == '~' && index + 2 < bytes.length
+          && (bytes[index + 1] == '0' || bytes[index + 1] == '1')
+          && Character.digit((char) Byte.toUnsignedInt(bytes[index + 2]), 16) >= 0) {
+        char low = (char) bytes[index + 2];
+        int decoded = ((bytes[index + 1] - '0') << 4) | Character.digit(low, 16);
+        String escape = decoded == '\t' ? "" : shortEscape(decoded);
+        ascii(output, escape.isEmpty() ? "\\u00" + (char) bytes[index + 1] + low : escape);
+        index += 2;
+        continue;
+      }
+      String escape = shortEscape(value);
+      if (!escape.isEmpty()) {
+        ascii(output, escape);
+      } else if (value < 0x20) {
+        ascii(output, String.format(Locale.ROOT, "\\u%04X", value));
+      } else {
+        output.write(value);
       }
     }
     output.write('"');
+  }
+
+  /** The two-character escape of a byte, or an empty string when it has none. */
+  private static String shortEscape(int value) {
+    return switch (value) {
+      case '"' -> "\\\"";
+      case '\\' -> "\\\\";
+      case '\b' -> "\\b";
+      case '\f' -> "\\f";
+      case '\n' -> "\\n";
+      case '\r' -> "\\r";
+      case '\t' -> "\\t";
+      default -> "";
+    };
   }
 
   private static boolean hasTypeSuffix(byte[] value) {
@@ -353,33 +368,41 @@ final class JsonCodec {
       }
       if (consumeIf('e') || consumeIf('E')) {
         floating = true;
-        consumeIf('+');
-        consumeIf('-');
+        if (!consumeIf('+')) {
+          consumeIf('-');
+        }
         int exponentStart = position;
         consumeDigits();
         if (position == exponentStart) {
           throw new IllegalArgumentException("invalid JSON exponent");
         }
       }
-      String number =
-          new String(input, start, position - start, StringValue.charset());
+      int end = position;
       if (!floating) {
+        // yajl gives json.cc handle_number the text without its end, so strtol reads on over digits
+        // that follow a complete "0". Inside a container they are an error afterwards.
+        while (end < input.length && input[end] >= '0' && input[end] <= '9') {
+          end++;
+        }
         try {
-          return new IntegerValue(Long.parseLong(number));
+          long integer = Long.parseLong(text(start, end));
+          if (integer != Long.MIN_VALUE) {
+            return new IntegerValue(integer);
+          }
         } catch (NumberFormatException ignored) {
-          // Toast falls back to a float when the integer conversion overflows.
+          // As below MININT, which is one above the least long, strtod reads the number instead.
         }
       }
-      double value;
-      try {
-        value = Double.parseDouble(number);
-      } catch (NumberFormatException error) {
-        throw new IllegalArgumentException("invalid JSON number", error);
-      }
-      if (!Double.isFinite(value)) {
+      String number = text(start, end == position ? end : input.length);
+      CNumberScan.DoubleScan scan = CNumberScan.strtod(number, 0);
+      if (CNumberScan.isRangeError(number.substring(0, scan.end()), scan.value())) {
         throw new IllegalArgumentException("JSON number is outside float range");
       }
-      return new FloatValue(value);
+      return new FloatValue(scan.value());
+    }
+
+    private String text(int start, int end) {
+      return new String(input, start, end - start, StringValue.charset());
     }
 
     /** yajl_lex.c yajl_lex_string: validates the token, then yajl_string_decode decodes it. */
@@ -529,16 +552,18 @@ final class JsonCodec {
       }
       byte[] value = string.bytes();
       if (endsWith(value, "|obj")) {
-        return new ObjectValue(parseLongPrefix(value, 4));
+        String number = prefix(value, 4);
+        return new ObjectValue(
+            CNumberScan.strtoimax(number, number.startsWith("#") ? 1 : 0).value());
       }
       if (endsWith(value, "|int")) {
-        return new IntegerValue(parseLongPrefix(value, 4));
+        return new IntegerValue(CNumberScan.strtoimax(prefix(value, 4), 0).value());
       }
       if (endsWith(value, "|float")) {
-        return new FloatValue(parseDoublePrefix(value, 6));
+        return new FloatValue(CNumberScan.strtod(prefix(value, 6), 0).value());
       }
       if (endsWith(value, "|err")) {
-        String name = prefix(value, 4);
+        String name = prefix(value, 4).toUpperCase(Locale.ROOT);
         try {
           return ErrorValue.valueOf(name);
         } catch (IllegalArgumentException unknown) {
@@ -552,93 +577,6 @@ final class JsonCodec {
         return BooleanValue.of(prefix(value, 5).equals("true"));
       }
       return string;
-    }
-
-    /** C strtol(text, NULL, 10): leading space, sign, digits; overflow clamps (json.cc:290). */
-    private static long parseLongPrefix(byte[] value, int suffixLength) {
-      String raw = prefix(value, suffixLength);
-      if (raw.startsWith("#")) {
-        raw = raw.substring(1);
-      }
-      int index = skipCSpace(raw, 0);
-      boolean negative = false;
-      if (index < raw.length() && (raw.charAt(index) == '-' || raw.charAt(index) == '+')) {
-        negative = raw.charAt(index) == '-';
-        index++;
-      }
-      long result = 0;
-      while (index < raw.length() && isAsciiDigit(raw.charAt(index))) {
-        int digit = raw.charAt(index++) - '0';
-        if (negative) {
-          result = result < (Long.MIN_VALUE + digit) / 10 ? Long.MIN_VALUE : result * 10 - digit;
-        } else {
-          result = result > (Long.MAX_VALUE - digit) / 10 ? Long.MAX_VALUE : result * 10 + digit;
-        }
-      }
-      return result;
-    }
-
-    /** C strtod(text, NULL) for decimal, inf and nan forms (json.cc:304). */
-    private static double parseDoublePrefix(byte[] value, int suffixLength) {
-      String raw = prefix(value, suffixLength);
-      int start = skipCSpace(raw, 0);
-      int index = start;
-      if (index < raw.length() && (raw.charAt(index) == '-' || raw.charAt(index) == '+')) {
-        index++;
-      }
-      String rest = raw.substring(index).toLowerCase(Locale.ROOT);
-      boolean negative = index > start && raw.charAt(start) == '-';
-      if (rest.startsWith("inf")) {
-        return negative ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
-      }
-      if (rest.startsWith("nan")) {
-        return Double.NaN;
-      }
-      int digitsStart = index;
-      while (index < raw.length() && isAsciiDigit(raw.charAt(index))) {
-        index++;
-      }
-      int digits = index - digitsStart;
-      if (index < raw.length() && raw.charAt(index) == '.') {
-        index++;
-        int fractionStart = index;
-        while (index < raw.length() && isAsciiDigit(raw.charAt(index))) {
-          index++;
-        }
-        digits += index - fractionStart;
-      }
-      if (digits == 0) {
-        return 0.0;
-      }
-      if (index < raw.length() && (raw.charAt(index) == 'e' || raw.charAt(index) == 'E')) {
-        int exponent = index + 1;
-        if (exponent < raw.length()
-            && (raw.charAt(exponent) == '-' || raw.charAt(exponent) == '+')) {
-          exponent++;
-        }
-        if (exponent < raw.length() && isAsciiDigit(raw.charAt(exponent))) {
-          index = exponent;
-          while (index < raw.length() && isAsciiDigit(raw.charAt(index))) {
-            index++;
-          }
-        }
-      }
-      String number = raw.substring(start, index);
-      if (number.endsWith(".")) {
-        number += "0";
-      }
-      return Double.parseDouble(number.replace("-.", "-0.").replace("+.", "+0."));
-    }
-
-    private static int skipCSpace(String value, int index) {
-      while (index < value.length() && " \t\n\u000b\f\r".indexOf(value.charAt(index)) >= 0) {
-        index++;
-      }
-      return index;
-    }
-
-    private static boolean isAsciiDigit(char value) {
-      return value >= '0' && value <= '9';
     }
 
     private static String prefix(byte[] value, int suffixLength) {
@@ -669,7 +607,7 @@ final class JsonCodec {
           skipComment();
           continue;
         }
-        if (current != ' ' && current != '\t' && current != '\r' && current != '\n') {
+        if (!CNumberScan.isSpace((char) current)) {
           return;
         }
         position++;

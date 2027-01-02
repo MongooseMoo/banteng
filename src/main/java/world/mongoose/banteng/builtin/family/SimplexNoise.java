@@ -45,7 +45,7 @@ final class SimplexNoise {
   }
 
   private static int floor(double value) {
-    int truncated = (int) value;
+    int truncated = CNumberScan.truncateToInt(value);
     return truncated <= value ? truncated : truncated - 1;
   }
 

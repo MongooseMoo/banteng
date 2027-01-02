@@ -41,6 +41,10 @@ final class PcreService {
     CacheEntry cachedPattern;
     try {
       cachedPattern = cached(source, caseMatters);
+    } catch (PcreLookbehind.VariableWidthException failure) {
+      return BuiltinResult.raised(ErrorValue.E_INVARG,
+          StringValue.of("PCRE2 compile error at offset " + failure.getIndex() + ": "
+              + failure.getDescription()), new IntegerValue(0));
     } catch (PatternSyntaxException failure) {
       return invalidArgument();
     }
@@ -110,19 +114,21 @@ final class PcreService {
     PcreSubstitution substitution =
         PcreSubstitution.parse(((StringValue) arguments.get(1)).text());
     if (substitution == null) {
-      return compileError("Syntax error while parsing command (-301)");
+      return compileError("(pcrs:) Syntax error while parsing command (-301)");
     }
     final Pattern pattern;
     final Translation translation;
     try {
       translation = translatePattern(substitution.pattern());
       pattern = PcreSearch.compile(translation.source(), substitution.flags());
+    } catch (PcreLookbehind.VariableWidthException failure) {
+      return compileError(failure.getDescription() + " (125)");
     } catch (PatternSyntaxException failure) {
       return invalidArgument();
     }
     List<Object> replacement = substitution.replacement(translation.captureCount());
     if (replacement == null) {
-      return compileError("Backreference out of range (-304)");
+      return compileError("(pcrs:) Backreference out of range (-304)");
     }
 
     // pcrs_execute: each search starts at the end of the last match, and only an empty match at
@@ -144,6 +150,14 @@ final class PcreService {
       result.append(subject, copied, matcher.start());
       for (Object part : replacement) {
         if (part instanceof Integer group) {
+          if (group == PcreSubstitution.BEFORE_MATCH) {
+            result.append(subject, 0, matcher.start());
+            continue;
+          }
+          if (group == PcreSubstitution.AFTER_MATCH) {
+            result.append(subject, matcher.end(), subject.length());
+            continue;
+          }
           int javaGroup = translation.participating(matcher, group);
           if (javaGroup >= 0) {
             result.append(matcher.group(javaGroup));
@@ -183,7 +197,7 @@ final class PcreService {
 
   private static BuiltinResult compileError(String problem) {
     return BuiltinResult.raised(ErrorValue.E_INVARG,
-        StringValue.of("Compile error:  (pcrs:) " + problem), new IntegerValue(0));
+        StringValue.of("Compile error:  " + problem), new IntegerValue(0));
   }
 
   private static boolean isDecimalDigit(char value) {

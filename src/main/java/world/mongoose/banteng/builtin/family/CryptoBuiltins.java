@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.Set;
 import org.bouncycastle.crypto.Digest;
 import org.bouncycastle.crypto.digests.MD5Digest;
@@ -81,46 +80,52 @@ public final class CryptoBuiltins {
         } else {
             salt = ((StringValue) arguments.get(1)).text();
         }
-        OptionalLong strength = cryptStrength(salt);
-        if (strength.isEmpty()) {
-            return BuiltinResult.error(ErrorValue.E_INVARG);
+        Optional<SaltPrefix> parsed = parsePrefix(salt);
+        if (parsed.isEmpty()) {
+            return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("Invalid salt"), StringValue.of(salt));
         }
-        long selectedStrength = strength.orElseThrow();
-        if (!world.isWizard(programmer)
-                && (isRecognizedBcrypt(salt) ? selectedStrength != 5 : selectedStrength != 0)) {
-            return BuiltinResult.error(ErrorValue.E_PERM);
+        SaltPrefix prefix = parsed.orElseThrow();
+        boolean bcrypt = prefix.method() == SaltMethod.BCRYPT;
+        if (!world.isWizard(programmer) && prefix.strength() != (bcrypt ? 5 : 0)) {
+            return BuiltinResult.raised(ErrorValue.E_PERM,
+                    StringValue.of("Cannot specify non-default strength"), new IntegerValue(prefix.strength()));
         }
-        String result = nativeCrypt(password, StringValue.of(salt).bytes(), crypt);
-        if (isRecognizedBcrypt(salt) && (result.equals("*0") || result.equals("*1"))) {
-            return BuiltinResult.error(ErrorValue.E_INVARG);
+        if (!bcrypt) {
+            return BuiltinResult.value(StringValue.of(nativeCrypt(password, StringValue.of(salt).bytes(), crypt)));
         }
-        return BuiltinResult.value(StringValue.of(result));
+        // Toast hashes these itself (crypt_blowfish.c), which reads no more than 72 password bytes and
+        // 29 salt characters. The system's crypt() checks the rest, so it is not shown the rest.
+        String result = nativeCrypt(
+                Arrays.copyOf(password, Math.min(password.length, 72)),
+                StringValue.of(salt.substring(0, Math.min(salt.length(), 29))).bytes(), crypt);
+        return result.startsWith("*")
+                ? BuiltinResult.error(ErrorValue.E_INVARG) : BuiltinResult.value(StringValue.of(result));
     }
 
     private static BuiltinResult salt(List<MooValue> arguments) {
         String prefix = ((StringValue) arguments.getFirst()).text();
         String alphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-        boolean md5 = prefix.startsWith("$1$");
-        boolean sha = prefix.startsWith("$5$") || prefix.startsWith("$6$");
-        boolean bcrypt = isRecognizedBcrypt(prefix);
-        OptionalLong strength = cryptStrength(prefix);
-        if (strength.isEmpty() || (!md5 && !sha && !bcrypt && !prefix.isEmpty()
+        Optional<SaltPrefix> parsed = parsePrefix(prefix);
+        if (parsed.isEmpty() || (parsed.orElseThrow().method() == SaltMethod.OTHER && !prefix.isEmpty()
                 && (prefix.length() < 2 || alphabet.indexOf(prefix.charAt(0)) < 0
                 || alphabet.indexOf(prefix.charAt(1)) < 0))) {
             return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("Invalid prefix"),
                     arguments.getFirst());
         }
+        SaltMethod method = parsed.orElseThrow().method();
+        long strength = parsed.orElseThrow().strength();
+        boolean bcrypt = method == SaltMethod.BCRYPT;
         Optional<byte[]> decoded = ((StringValue) arguments.get(1)).binaryBytes();
         if (decoded.isEmpty()) {
             return BuiltinResult.raised(ErrorValue.E_INVARG, StringValue.of("Invalid binary input"),
                     arguments.get(1));
         }
         byte[] bytes = decoded.orElseThrow();
-        if (bytes.length < (bcrypt ? 16 : md5 || sha ? 3 : 2) || prefix.startsWith("$2x$")) {
+        if (bytes.length < (bcrypt ? 16 : method == SaltMethod.OTHER ? 2 : 3) || prefix.startsWith("$2x$")) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         if (bcrypt) {
-            long cost = strength.orElseThrow() == 0 ? 5 : strength.orElseThrow();
+            long cost = strength == 0 ? 5 : strength;
             String encoded = Base64.getEncoder().withoutPadding().encodeToString(Arrays.copyOf(bytes, 16));
             String base64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
             String bcryptAlphabet = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -131,15 +136,15 @@ public final class CryptoBuiltins {
             }
             return BuiltinResult.value(StringValue.of(output.toString()));
         }
-        if (!md5 && !sha) {
+        if (method == SaltMethod.OTHER) {
             return BuiltinResult.value(StringValue.of("" + alphabet.charAt(bytes[0] & 63)
                     + alphabet.charAt(bytes[1] & 63)));
         }
         StringBuilder output = new StringBuilder(prefix.substring(0, 3));
-        if (sha && strength.orElseThrow() != 0) {
-            output.append("rounds=").append(strength.orElseThrow()).append('$');
+        if (strength != 0) {
+            output.append("rounds=").append(strength).append('$');
         }
-        int length = Math.min(bytes.length / 3 * 3, md5 ? 6 : 12);
+        int length = Math.min(bytes.length / 3 * 3, method == SaltMethod.MD5 ? 6 : 12);
         for (int index = 0; index < length; index += 3) {
             int word = Byte.toUnsignedInt(bytes[index])
                     | (Byte.toUnsignedInt(bytes[index + 1]) << 8)
@@ -151,46 +156,51 @@ public final class CryptoBuiltins {
         return BuiltinResult.value(StringValue.of(output.toString()));
     }
 
-    private static OptionalLong cryptStrength(String salt) {
-        if (isRecognizedBcrypt(salt)) {
-            int separator = salt.indexOf('$', 4);
-            if (separator < 0) {
-                return OptionalLong.of(0);
-            }
-            if (salt.length() < 7) {
-                return OptionalLong.empty();
-            }
-            String cost = salt.substring(4, separator);
-            try {
-                long parsed = Long.parseLong(cost);
-                return parsed >= 4 && parsed <= 31 ? OptionalLong.of(parsed) : OptionalLong.empty();
-            } catch (NumberFormatException error) {
-                return OptionalLong.empty();
-            }
-        }
-        if (salt.startsWith("$5$rounds=") || salt.startsWith("$6$rounds=")) {
-            int separator = salt.indexOf('$', 10);
-            if (separator < 0) {
-                return OptionalLong.empty();
-            }
-            try {
-                long rounds = Long.parseLong(salt.substring(10, separator));
-                return rounds >= 1000 && rounds <= 999_999_999
-                        ? OptionalLong.of(rounds)
-                        : OptionalLong.empty();
-            } catch (NumberFormatException error) {
-                return OptionalLong.empty();
-            }
-        }
-        if ((salt.startsWith("$5$") || salt.startsWith("$6$"))
-                && salt.indexOf('$', 3) >= 0) {
-            return OptionalLong.empty();
-        }
-        return OptionalLong.of(0);
+    /** The methods Toast's parse_prefix tells apart; every other prefix is left to the system. */
+    private enum SaltMethod {
+        OTHER,
+        MD5,
+        SHA2,
+        BCRYPT
     }
 
-    private static boolean isRecognizedBcrypt(String salt) {
-        return salt.startsWith("$2a$") || salt.startsWith("$2x$") || salt.startsWith("$2y$");
+    /** A salt's method and its rounds or cost, 0 when it names none. */
+    private record SaltPrefix(SaltMethod method, long strength) {
+    }
+
+    /** Toast crypto.cc parse_prefix. Only the second character selects the first three methods. */
+    private static Optional<SaltPrefix> parsePrefix(String prefix) {
+        if (prefix.length() >= 3 && "156".indexOf(prefix.charAt(1)) >= 0) {
+            if (prefix.startsWith("$1$")) {
+                return Optional.of(new SaltPrefix(SaltMethod.MD5, 0));
+            }
+            return prefix.startsWith("$5$") || prefix.startsWith("$6$")
+                    ? parseStrength(prefix, SaltMethod.SHA2, 3, "rounds=", 11, 1_000, 999_999_999)
+                    : Optional.empty();
+        }
+        return prefix.startsWith("$2a$") || prefix.startsWith("$2x$") || prefix.startsWith("$2y$")
+                ? parseStrength(prefix, SaltMethod.BCRYPT, 4, "", 7, 4, 31)
+                : Optional.of(new SaltPrefix(SaltMethod.OTHER, 0));
+    }
+
+    /**
+     * Reads the strength, which the last "$" after the method must end. Without such a "$" the
+     * strength is 0, whatever the text.
+     */
+    private static Optional<SaltPrefix> parseStrength(
+            String prefix, SaltMethod method, int start, String label, int shortest, long minimum, long maximum) {
+        int end = prefix.lastIndexOf('$');
+        if (end < start) {
+            return Optional.of(new SaltPrefix(method, 0));
+        }
+        int number = start + label.length();
+        if (prefix.length() < shortest || end <= number || !prefix.startsWith(label, start)) {
+            return Optional.empty();
+        }
+        CNumberScan.IntegerScan scan = CNumberScan.strtoimax(prefix, number);
+        return scan.end() == end && scan.value() >= minimum && scan.value() <= maximum
+                ? Optional.of(new SaltPrefix(method, scan.value()))
+                : Optional.empty();
     }
 
     private static String nativeCrypt(byte[] password, byte[] salt, Crypt crypt) {
@@ -369,14 +379,35 @@ public final class CryptoBuiltins {
     }
 
     /**
-     * Toast crypto.cc bf_value_hash/bf_value_hmac unparse the value into a TRY_STREAM stream before
-     * checking the algorithm or key, so a literal past max_string_concat is refused first.
+     * Toast crypto.cc writes the unparsed value or the decoded binary string into a TRY_STREAM stream
+     * before it checks the algorithm, so input past max_string_concat is refused first.
      */
-    private static Optional<BuiltinResult> valueLiteralLimit(
-            String input, Optional<byte[]> message, WorldTxn world) {
-        return input.equals("value")
-                ? ValueLimits.stringLengthError(message.orElseThrow().length, world)
-                : Optional.empty();
+    private static Optional<BuiltinResult> inputLimit(
+            String input, MooValue value, Optional<byte[]> message, WorldTxn world) {
+        return switch (input) {
+            case "binary" -> binaryLimit((StringValue) value, message, world);
+            case "value" -> ValueLimits.stringLengthError(message.orElseThrow().length, world);
+            default -> Optional.empty();
+        };
+    }
+
+    /** The limit counts the decoded bytes, also those before a malformed escape. */
+    private static Optional<BuiltinResult> binaryLimit(
+            StringValue text, Optional<byte[]> decoded, WorldTxn world) {
+        if (decoded.isPresent()) {
+            return ValueLimits.stringLengthError(decoded.orElseThrow().length, world);
+        }
+        int length = 0;
+        for (int index = 0; index < text.length(); index++, length++) {
+            if (text.byteAt(index) == '~') {
+                if (index + 2 >= text.length() || Character.digit(text.byteAt(index + 1), 16) < 0
+                        || Character.digit(text.byteAt(index + 2), 16) < 0) {
+                    break;
+                }
+                index += 2;
+            }
+        }
+        return ValueLimits.stringLengthError(length, world);
     }
 
     private static BuiltinResult hash(String input, List<MooValue> arguments, WorldTxn world) {
@@ -393,7 +424,7 @@ public final class CryptoBuiltins {
             default -> null;
         };
         Optional<byte[]> message = hashInput(input, arguments.getFirst());
-        Optional<BuiltinResult> limit = valueLiteralLimit(input, message, world);
+        Optional<BuiltinResult> limit = inputLimit(input, arguments.getFirst(), message, world);
         if (limit.isPresent()) {
             return limit.orElseThrow();
         }
@@ -416,12 +447,20 @@ public final class CryptoBuiltins {
             default -> null;
         };
         Optional<byte[]> message = hashInput(input, arguments.getFirst());
-        Optional<BuiltinResult> limit = valueLiteralLimit(input, message, world);
+        Optional<BuiltinResult> limit = inputLimit(input, arguments.getFirst(), message, world);
         if (limit.isPresent()) {
             return limit.orElseThrow();
         }
-        Optional<byte[]> key = ((StringValue) arguments.get(1)).binaryBytes();
-        if (mac == null || key.isEmpty() || message.isEmpty()) {
+        if (message.isEmpty()) {
+            return BuiltinResult.error(ErrorValue.E_INVARG);
+        }
+        StringValue keyText = (StringValue) arguments.get(1);
+        Optional<byte[]> key = keyText.binaryBytes();
+        Optional<BuiltinResult> keyLimit = binaryLimit(keyText, key, world);
+        if (keyLimit.isPresent()) {
+            return keyLimit.orElseThrow();
+        }
+        if (mac == null || key.isEmpty()) {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         mac.init(new KeyParameter(key.orElseThrow()));

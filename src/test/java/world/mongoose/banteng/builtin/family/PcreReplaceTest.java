@@ -25,6 +25,7 @@ final class PcreReplaceTest {
         "ab~s/(a)(b)/$2$1/~ba",
         "a/b~s|/|:|~a:b",
         "aXb~s/x/-/~aXb",
+        "abcd~s/b/<$`$&$'>/~a<abcd>cd",
       })
   void substitutesLikePcrs(String subject, String command, String expected) {
     assertEquals(BuiltinResult.value(StringValue.of(expected)), replace(subject, command));
@@ -43,6 +44,17 @@ final class PcreReplaceTest {
         BuiltinResult.raised(ErrorValue.E_INVARG,
             StringValue.of("Compile error:  (pcrs:) " + problem), new IntegerValue(0)),
         replace("a", command));
+  }
+
+  @Test
+  void groups33And34AreTheSubjectAroundTheMatch() {
+    String groups = "(x)?".repeat(34);
+    assertEquals(BuiltinResult.value(StringValue.of("a[a|cd|cd]cd")),
+        replace("abcd", "s/b" + groups + "/[$33|$34|$+]/"));
+    assertEquals(
+        BuiltinResult.raised(ErrorValue.E_INVARG,
+            StringValue.of("Compile error:  (pcrs:) Backreference out of range (-304)"), new IntegerValue(0)),
+        replace("abcd", "s/b" + groups + "(x)?/$35/"));
   }
 
   @Test

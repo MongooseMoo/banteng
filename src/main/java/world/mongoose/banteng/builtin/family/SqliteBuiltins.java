@@ -459,7 +459,7 @@ public final class SqliteBuiltins {
       return new FloatValue(Double.NEGATIVE_INFINITY);
     }
     if (NOT_A_NUMBER.matcher(number).matches()) {
-      return new FloatValue(Double.NaN);
+      return new FloatValue(CNumberScan.strtod(number, 0).value());
     }
     if (DECIMAL_REAL.matcher(number).matches()) {
       return new FloatValue(Double.parseDouble(number));

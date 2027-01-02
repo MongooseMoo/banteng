@@ -14,6 +14,9 @@ import java.util.Optional;
 /** Lazy libcrypt ownership, including its process-global result buffer. */
 @SuppressWarnings("restricted")
 public final class Crypt {
+  /** libxcrypt's CRYPT_OUTPUT_SIZE. */
+  private static final int OUTPUT_SIZE = 384;
+
   private final String library;
   private boolean loaded;
   private Optional<MethodHandle> handle = Optional.empty();
@@ -57,7 +60,7 @@ public final class Crypt {
         MemorySegment result =
             (MemorySegment) crypt.invokeExact(terminated(arena, password), terminated(arena, salt));
         return result.equals(MemorySegment.NULL)
-            ? "*0" : result.reinterpret(128).getString(0, StandardCharsets.ISO_8859_1);
+            ? "*0" : result.reinterpret(OUTPUT_SIZE).getString(0, StandardCharsets.ISO_8859_1);
       } catch (Error error) {
         throw error;
       } catch (Throwable failure) {
