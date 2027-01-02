@@ -328,9 +328,6 @@ public final class ConnectionBuiltins {
         ObjectValue handler = (ObjectValue) arguments.getFirst();
         MapValue options = arguments.size() == 3 ? (MapValue) arguments.get(2) : new MapValue(Map.of());
         String wrongOption = null;
-        if (isTrue(options, "TLS")) {
-            wrongOption = "TLS is not enabled";
-        }
         if (options.get(StringValue.of("certificate"))
                 .filter(path -> !(path instanceof StringValue)).isPresent()) {
             wrongOption = "Certificate path should be a string";
