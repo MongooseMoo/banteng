@@ -11,6 +11,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import org.jspecify.annotations.Nullable;
+import world.mongoose.banteng.bytecode.BytecodeProgram;
 import java.util.Random;
 import java.util.Set;
 import world.mongoose.banteng.builtin.family.ConversionBuiltins;
@@ -167,6 +169,22 @@ public final class BuiltinCatalog {
   public Optional<BuiltinSpec> spec(String name) {
     BuiltinSpec spec = specs.get(name);
     return Optional.ofNullable(spec != null ? spec : specs.get(name.toLowerCase(Locale.ROOT)));
+  }
+
+  /** A builtin as one catalog knows it. */
+  private record Link(BuiltinCatalog catalog, BuiltinSpec spec) {}
+
+  /** The builtin a CALL instruction names, or null. */
+  @SuppressWarnings("ReferenceEquality") // a link is good only for the catalog that made it
+  public @Nullable BuiltinSpec spec(BytecodeProgram.Instruction call) {
+    if (call.link() instanceof Link(BuiltinCatalog catalog, BuiltinSpec linked) && catalog == this) {
+      return linked;
+    }
+    BuiltinSpec found = spec(call.text().orElseThrow()).orElse(null);
+    if (found != null) {
+      call.setLink(new Link(this, found));
+    }
+    return found;
   }
 
   /** Validates and invokes one exact manifest entry. */

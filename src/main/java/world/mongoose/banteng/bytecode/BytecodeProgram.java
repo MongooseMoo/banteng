@@ -257,6 +257,17 @@ public record BytecodeProgram(
     // Both made at first use; threads that race here make equal immutable values.
     private @Nullable List<ScatterBinding> scatterBindings;
     private @Nullable MooValue constant;
+    private @Nullable Object link;
+
+    /** What a catalog last left here with {@link #setLink}, or null. */
+    public @Nullable Object link() {
+      return link;
+    }
+
+    /** Remembers an immutable value that saves finding this call's builtin by name again. */
+    public void setLink(Object link) {
+      this.link = link;
+    }
 
     public Opcode opcode() {
       return opcode;

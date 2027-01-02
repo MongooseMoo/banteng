@@ -424,8 +424,7 @@ public final class MooVm {
       ErrorOps.raise(state, ErrorValue.E_TYPE, world);
       return;
     }
-    String name = instruction.text().orElseThrow();
-    BuiltinSpec spec = builtins.spec(name).orElse(null);
+    BuiltinSpec spec = builtins.spec(instruction);
     if (spec == null) {
       ErrorOps.raise(state, ErrorValue.E_VERBNF, world);
       return;

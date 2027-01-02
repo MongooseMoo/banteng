@@ -217,7 +217,7 @@ public final class WorldTxn implements AutoCloseable {
 
   /** Objects lately read from {@link #recentlyReadIn}, by their number's low bits. */
   @SuppressWarnings({"unchecked", "rawtypes"})
-  private final @Nullable Optional<WorldObject>[] recentlyRead = new Optional[64];
+  private final @Nullable Optional<WorldObject>[] recentlyRead = new Optional[256];
   private @Nullable Map<Long, WorldObject> recentlyReadIn;
 
   /** Returns one anonymous object body by reference identity. */
