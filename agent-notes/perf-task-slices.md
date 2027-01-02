@@ -6,6 +6,9 @@ Plan: "once it is merged, then work strictly on performance -- this is unuseably
 - [x] Make verb calls, builtin calls and list and map writes cheaper: `opbench.py`. Done when a verb call is near ToastStunt and a map write no longer copies the map. | Evidence: a verb call takes 0.4 microseconds against ToastStunt's 0.3, and a write to a map of 1000 takes 0.7 against 8.8.
 - [x] Check that first part whole: `try.sh banteng-perf 12`. Done when nothing fails. | Evidence: 16392 conformance tests passed, 0 failed, 21 skipped, the same skips as on master; `gradlew check` succeeded.
 - [x] Merge that first part: `gh pr create`. Done when CI is green and it has merged. | Evidence: PR #145 is merged, with all six checks green.
+- [x] Make property, list and builtin work cheaper: `opbench.py`. Done when a property write costs half of what it did after the first part and every unit test passes. | Evidence: a property write takes 392 ns against 1097 after the first part, and the whole unit test task succeeded.
+- [ ] Check that second part whole: `try.sh banteng-perf2 12`. Done when nothing fails.
+- [ ] Merge that second part: `gh pr create`. Done when CI is green and it has merged.
 - [ ] Speed up the interpreter's basic operations: `opbench.py`. Done when each is near ToastStunt or Barn.
 - [ ] Run every unit test and the whole conformance suite: `try.sh banteng-perf 12`. Done when nothing fails.
 - [ ] Open the PR with before and after numbers: `gh pr create`. Done when CI is green and it has merged.
@@ -19,31 +22,31 @@ machine and the same file.
 ## State
 
 Measured in WSL with no outside network, during the first minute or so after start. "Before" and
-ToastStunt are one run; "this branch" gives both of its two runs.
+ToastStunt are one run; each part gives both of its two runs.
 
-| | ToastStunt | Banteng before | This branch |
-| --- | --- | --- | --- |
-| look, median | 0.07 s | 0.29 s | 0.09 s, 0.09 s |
-| look, worst | 1.9 s | 12.9 s | 2.8 s, 2.9 s |
-| unknown command, median | 0.05 s | 0.09 s | 0.13 s, 0.07 s |
-| unknown command, worst | 1.5 s | 12.6 s | 3.0 s, 4.5 s |
-| greeting after start | 10.2 s | 23.5 s | 18.6 s, 17.9 s |
+| | ToastStunt | Banteng before | First part | Second part |
+| --- | --- | --- | --- | --- |
+| look, median | 0.07 s | 0.29 s | 0.09 s, 0.09 s | 0.06 s, 0.09 s |
+| look, worst | 1.9 s | 12.9 s | 2.8 s, 2.9 s | 2.3 s, 3.5 s |
+| unknown command, median | 0.05 s | 0.09 s | 0.13 s, 0.07 s | 0.07 s, 0.05 s |
+| unknown command, worst | 1.5 s | 12.6 s | 3.0 s, 4.5 s | 3.0 s, 2.9 s |
+| greeting after start | 10.2 s | 23.5 s | 18.6 s, 17.9 s | 17.4 s, 17.0 s |
 
 Basic operations, in nanoseconds per pass:
 
-| | ToastStunt | Barn | Banteng before | This branch |
-| --- | --- | --- | --- | --- |
-| empty loop | 10 | 12 | 119 | 54 |
-| add | 33 | 39 | 300 | 198 |
-| property read | 134 | 252 | 533 | 297 |
-| property write | 90 | 415 | 1347 | 1097 |
-| verb call | 324 | 446 | 2436 | 425 |
-| verb call with arguments | 581 | 1133 | 4027 | 889 |
-| `length()` | 83 | 111 | 3146 | 308 |
-| `respond_to()` | 338 | 329 | 4575 | 615 |
-| append to a list of up to 100 | 300 | 187 | 1095 | 738 |
-| set an element of a list of 100 | 482 | 649 | 2822 | 1080 |
-| write to a map of 1000 | 8794 | 554 | 62044 | 737 |
+| | ToastStunt | Barn | Banteng before | First part | Second part |
+| --- | --- | --- | --- | --- | --- |
+| empty loop | 10 | 12 | 119 | 54 | 38 |
+| add | 33 | 39 | 300 | 198 | 141 |
+| property read | 134 | 252 | 533 | 297 | 281 |
+| property write | 90 | 415 | 1347 | 1097 | 392 |
+| verb call | 324 | 446 | 2436 | 425 | 418 |
+| verb call with arguments | 581 | 1133 | 4027 | 889 | 844 |
+| `length()` | 83 | 111 | 3146 | 308 | 268 |
+| `respond_to()` | 338 | 329 | 4575 | 615 | 575 |
+| append to a list of up to 100 | 300 | 187 | 1095 | 738 | 380 |
+| set an element of a list of 100 | 482 | 649 | 2822 | 1080 | 446 |
+| write to a map of 1000 | 8794 | 554 | 62044 | 737 | 657 |
 
 ## Decisions and why
 
@@ -93,10 +96,21 @@ Basic operations, in nanoseconds per pass:
   six or more, and `properties()` keeps its list. These took a third of some long turns.
 - Changed records are kept in `SharingMap`, which copies one path per change, instead of a hash
   table copied whole. The world's whole table is copied every 4096 changed objects, not every 128.
-- Property write 764 ns (was 1131). Load 13.1 s and 13.5 s (was 15.1 s and 14.9 s), greeting 15.8 s
-  and 16.1 s, look median 0.06 s and 0.08 s, worst 2.9 s both times.
+- `FastOps` runs the commonest instructions in one small loop, as Barn's dispatch does. It looks at
+  the operands first and leaves anything unusual, every error included, untouched for `MooVm`.
+- A list grown by appending shares its array with the list it grew from. Only one list can take the
+  free place after its end; any other copies.
+- Changing a property's value keeps the index of names, the list of defined names and the owners.
+  The index mixes its hashes, because names that are numbers collided in Java's own table.
+- A write keeps what the transaction remembers of the other objects it read. It forgets the WAIF
+  property definitions only when names, parents or a colon-named value changed: a clear WAIF slot
+  keeps a copy of the class's value.
+- Each task segment in a recording says how many ticks it used. A long turn of
+  `#0:server_started` uses 8 to 10 million, at 225 to 370 ns each.
+- The parallel collector, compact object headers and a fixed heap were each tried for one run. None
+  shortened the waits.
 
 ## Next step
 
-Property writes, at twelve times ToastStunt. Then the tasks that still run for 3 seconds, startup,
-and the memory Banteng uses (9 to 10 GB here, ToastStunt 1.2 GB).
+The costs of one tick: property reads, builtin calls and verb calls are each two or three times
+ToastStunt's. Then startup, and the memory Banteng uses (8 to 10 GB here, ToastStunt 1.2 GB).
