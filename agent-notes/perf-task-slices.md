@@ -7,7 +7,7 @@ Plan: "once it is merged, then work strictly on performance -- this is unuseably
 - [x] Check that first part whole: `try.sh banteng-perf 12`. Done when nothing fails. | Evidence: 16392 conformance tests passed, 0 failed, 21 skipped, the same skips as on master; `gradlew check` succeeded.
 - [x] Merge that first part: `gh pr create`. Done when CI is green and it has merged. | Evidence: PR #145 is merged, with all six checks green.
 - [x] Make property, list and builtin work cheaper: `opbench.py`. Done when a property write costs half of what it did after the first part and every unit test passes. | Evidence: a property write takes 392 ns against 1097 after the first part, and the whole unit test task succeeded.
-- [ ] Check that second part whole: `try.sh banteng-perf2 12`. Done when nothing fails.
+- [x] Check that second part whole: `try.sh banteng-perf2 12`. Done when nothing fails. | Evidence: 16392 conformance tests passed, 0 failed, 21 skipped, the same skips as on master; `gradlew check` from a clean build folder succeeded.
 - [ ] Merge that second part: `gh pr create`. Done when CI is green and it has merged.
 - [ ] Speed up the interpreter's basic operations: `opbench.py`. Done when each is near ToastStunt or Barn.
 - [ ] Run every unit test and the whole conformance suite: `try.sh banteng-perf 12`. Done when nothing fails.
