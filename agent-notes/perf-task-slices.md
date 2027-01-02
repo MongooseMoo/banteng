@@ -116,6 +116,7 @@ tests run after one that had left a server option changed. What was fixed, in th
 - Any stored text with a carriage return stopped every checkpoint, because the writer refused it, and
   the reader ended lines at one. Only a newline ends a line now, as in `db_io.cc`. Infinities and NaN
   read back too.
+- A booted player's input queue stays connected until `user_disconnected` first stops.
 - Login messages, intrinsic commands, connection options, change logging, damaged databases, exec's
   process table, crypt salts, JSON numbers, NaN signs, lookbehind errors, numbers cut to 32 bits,
   handle and sort order, and what `pass()` goes by all follow ToastStunt's source.

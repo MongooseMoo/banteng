@@ -1626,6 +1626,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         }
       }
       nameRewrites.clear();
+      context.disconnectingQueues.forEach(closed -> taskRegistry.startDisconnect(
+          closed.connectionId, Objects.requireNonNull(closed.state)));
       context.closed.forEach(
           closed -> taskRegistry.disconnect(closed.connectionId, closed.state));
       if (context.leftInput != null) {
@@ -2290,6 +2292,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     final Set<Long> disconnecting = new LinkedHashSet<>();
     /** The connections this attempt closed. */
     final List<ClosedConnection> closed = new ArrayList<>();
+    /** The connections this attempt closed whose queues wait for user_disconnected. */
+    final List<ClosedConnection> disconnectingQueues = new ArrayList<>();
     /** What happens only after the task's output is written and its suspension is queued. */
     final List<RuntimeEffect> deferredEffects = new ArrayList<>();
     @Nullable LeftInput leftInput;
@@ -2325,7 +2329,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     }
   }
 
-  record ClosedConnection(long connectionId, long player, ConnectionState state) {}
+  /** A closed connection, with its state unless its queue has been told that already. */
+  record ClosedConnection(long connectionId, long player, @Nullable ConnectionState state) {}
 
   /** A line left by a closed connection, and what the connection was like. */
   record LeftInput(TaskRegistry.TaskQueue queue, ConnectionState connection) {}
