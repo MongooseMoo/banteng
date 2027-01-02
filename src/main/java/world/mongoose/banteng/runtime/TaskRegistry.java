@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,6 +22,7 @@ import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinCall;
 import world.mongoose.banteng.builtin.BuiltinResult;
 import world.mongoose.banteng.builtin.family.ConnectionBuiltins;
+import world.mongoose.banteng.builtin.family.HostBuiltins;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import world.mongoose.banteng.persistence.DurableTaskCodec;
 import world.mongoose.banteng.value.MooValue;
@@ -45,6 +47,9 @@ import world.mongoose.banteng.world.WorldTxn;
  */
 public final class TaskRegistry {
   private static final long BACKGROUND_TICKS = 30_000;
+  private static final long MAX_BACKGROUND_THREADS = 20;
+  /** Toast options.h EXEC_MAX_PROCESSES: the size of exec.cc's process table. */
+  private static final int MAX_PROCESSES = 256;
   private static final long NO_USAGE = -1;
   private static final long NOTHING = -1;
   private static final String OUT_OF_BAND_PREFIX = "#$#";
@@ -69,6 +74,15 @@ public final class TaskRegistry {
   @GuardedBy("this") private @Nullable TaskQueue running;
   @GuardedBy("this") private long runningSince;
   @GuardedBy("this") private long nextHostHandle = 1;
+
+  /**
+   * The background thread each task's work runs on. Killing the task does not end the thread, which
+   * keeps its number and counts against the limit until it does (background.cc).
+   */
+  @GuardedBy("this") private final LinkedHashMap<Long, Long> threads = new LinkedHashMap<>();
+
+  /** The tasks with a place in exec.cc's process table, killed ones included. */
+  @GuardedBy("this") private final Set<Long> processes = new HashSet<>();
   @GuardedBy("this") private long nextSequence;
   @GuardedBy("this") private boolean held;
 
@@ -151,7 +165,6 @@ public final class TaskRegistry {
     private @Nullable TaskQueue queue;
     private @Nullable HttpRead http;
     private String status = "";
-    private long handle;
 
     private Task(Work work, boolean forked, Optional<BuiltinResult> wake, Optional<DurableTask> saved) {
       this.work = work;
@@ -870,8 +883,14 @@ public final class TaskRegistry {
     }
     collectibles = null;
     task.place = Place.EXTERNAL;
-    task.handle = status.isPresent() ? 0 : nextHostHandle++;
-    task.status = status.orElseGet(() -> "waiting on thread " + task.handle);
+    if (status.isPresent()) {
+      processes.add(work.taskId());
+    }
+    task.status = status.orElseGet(() -> {
+      long handle = nextHostHandle++;
+      threads.put(work.taskId(), handle);
+      return "waiting on thread " + handle;
+    });
     external.put(work.taskId(), task);
   }
 
@@ -880,13 +899,29 @@ public final class TaskRegistry {
     external.remove(task.work.taskId());
     tasks.remove(task.work.taskId());
     collectibles = null;
-    if (external.isEmpty()) {
-      nextHostHandle = 1;
-    }
+  }
+
+  /** Whether no more threads may start (background.cc can_create_thread). */
+  synchronized boolean atThreadLimit(WorldTxn world) {
+    long limit = HostBuiltins.serverIntegerOption(
+        world, "max_background_threads", MAX_BACKGROUND_THREADS);
+    return limit >= 0 && threads.size() >= limit;
+  }
+
+  /** Whether no more programs may start (exec.cc exec_waiter_suspender). */
+  synchronized boolean atProcessLimit() {
+    return processes.size() >= MAX_PROCESSES;
   }
 
   /** Ends a task's host work, unless the task was killed (tasks.cc resume_task). */
   synchronized boolean finishExternal(long taskId, Optional<BuiltinResult> value) {
+    if (processes.remove(taskId)) {
+      // Any program's end also frees the places of killed tasks (exec.cc deal_with_child_exit).
+      processes.retainAll(external.keySet());
+    }
+    if (threads.remove(taskId) != null && threads.isEmpty()) {
+      nextHostHandle = 1;
+    }
     Task task = external.get(taskId);
     if (task == null) {
       return false;
@@ -907,8 +942,16 @@ public final class TaskRegistry {
         ? Objects.requireNonNull(task.queue).player : task.programmer;
   }
 
+  /**
+   * The task kill_task(), resume() and task_stack() are given. Toast keeps its number in an int
+   * (tasks.cc bf_kill_task, do_resume and bf_task_stack), so only the low 32 bits count.
+   */
+  static long taskNumber(BuiltinCall call) {
+    return (int) ((IntegerValue) call.arguments().getFirst()).value();
+  }
+
   BuiltinResult killTask(BuiltinCall call) {
-    long taskId = ((IntegerValue) call.arguments().getFirst()).value();
+    long taskId = taskNumber(call);
     if (taskId == call.taskId()) {
       return new BuiltinResult.KillAbort();
     }
@@ -943,7 +986,7 @@ public final class TaskRegistry {
 
   /** resume() (tasks.cc do_resume): a waiting task is ready at once; a ready one gets the value. */
   synchronized BuiltinResult resumeTask(BuiltinCall call) {
-    Task task = tasks.get(((IntegerValue) call.arguments().getFirst()).value());
+    Task task = tasks.get(taskNumber(call));
     if (task == null || task.forked
         || (task.place != Place.WAITING && task.place != Place.READY)) {
       return BuiltinResult.error(ErrorValue.E_INVARG);
@@ -980,7 +1023,25 @@ public final class TaskRegistry {
       listed.addAll(queue.ready.values());
     }
     listed.addAll(waiting.values());
-    listed.addAll(external.values());
+    listed.addAll(externalTasks());
+    return listed;
+  }
+
+  /** Tasks on background threads, the newest first, and then those in exec(). */
+  @GuardedBy("this")
+  private List<Task> externalTasks() {
+    List<Task> listed = new ArrayList<>();
+    for (long taskId : threads.sequencedKeySet().reversed()) {
+      Task task = external.get(taskId);
+      if (task != null) {
+        listed.add(task);
+      }
+    }
+    external.forEach((taskId, task) -> {
+      if (!threads.containsKey(taskId)) {
+        listed.add(task);
+      }
+    });
     return listed;
   }
 
@@ -1054,7 +1115,7 @@ public final class TaskRegistry {
     Task task;
     boolean allowed;
     synchronized (this) {
-      task = tasks.get(((IntegerValue) call.arguments().getFirst()).value());
+      task = tasks.get(taskNumber(call));
       allowed = task != null && owner(task) == call.programmer();
     }
     if (task == null || task.forked) {
@@ -1070,10 +1131,8 @@ public final class TaskRegistry {
   }
 
   synchronized BuiltinResult threads(BuiltinCall call) {
-    return BuiltinResult.value(new ListValue(external.values().stream()
-        .filter(task -> task.handle > 0)
-        .map(task -> new IntegerValue(task.handle))
-        .toList()));
+    return BuiltinResult.value(new ListValue(
+        threads.sequencedValues().reversed().stream().map(IntegerValue::new).toList()));
   }
 
   /** queue_info() (tasks.cc bf_queue_info). */
@@ -1138,7 +1197,7 @@ public final class TaskRegistry {
     for (Task task : queued) {
       durable.add(task.saved.orElseGet(() -> save(task)));
     }
-    for (Task task : external.values()) {
+    for (Task task : externalTasks()) {
       durable.add(DurableTaskCodec.interrupted(
           task.work.taskId(), task.work.snapshot(), task.status));
     }

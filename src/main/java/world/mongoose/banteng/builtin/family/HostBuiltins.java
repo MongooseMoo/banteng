@@ -15,7 +15,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
-import java.util.concurrent.Semaphore;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.ArgType;
 import world.mongoose.banteng.builtin.BuiltinCall;
@@ -56,7 +55,7 @@ public final class HostBuiltins {
 
     public static void registerTransferAndText(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("curl", List.of(new CallShape(List.of(STRING), List.of(ANY, INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(CurlBuiltin::call);
+        registrar.builtin("curl", List.of(new CallShape(List.of(STRING), List.of(ANY, INTEGER), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(CurlBuiltin::call);
         registrar.builtin("spellcheck", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).implementation(call -> spellcheck((StringValue) call.arguments().getFirst()));
         registrar.builtin("url_encode", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).implementation(call -> urlEncode((StringValue) call.arguments().getFirst()));
         registrar.builtin("url_decode", List.of(new CallShape(List.of(STRING), List.of(), Optional.empty()))).implementation(call -> urlDecode((StringValue) call.arguments().getFirst()));
@@ -64,8 +63,6 @@ public final class HostBuiltins {
 
     /** Toast options.h EXEC_SUBDIR, relative to the server's working directory. */
     private static final String EXEC_SUBDIR = "executables/";
-    /** Toast options.h EXEC_MAX_PROCESSES: the size of exec.cc's process table. */
-    private static final Semaphore PROCESS_TABLE = new Semaphore(256);
     private static final boolean WINDOWS =
             System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
     private static final boolean LINUX = System.getProperty("os.name", "").equals("Linux");
@@ -184,21 +181,14 @@ public final class HostBuiltins {
      */
     private static BuiltinResult runPosix(String path, List<byte[]> argv, List<byte[]> envp,
             List<String> environment, byte @Nullable [] input, ServerLog log) {
-        if (!PROCESS_TABLE.tryAcquire()) {
-            return BuiltinResult.error(ErrorValue.E_QUOTA);
-        }
-        PosixExec.Outcome outcome;
-        try {
-            outcome = PosixExec.run(path.getBytes(StringValue.charset()), argv, envp, input, pid -> {
-                StringBuilder logLine = new StringBuilder("EXEC: ").append(path).append(" (").append(pid).append(')');
-                for (String entry : environment) {
-                    logLine.append(" [").append(entry).append(']');
-                }
-                log.info(logLine.toString());
-            });
-        } finally {
-            PROCESS_TABLE.release();
-        }
+        PosixExec.Outcome outcome =
+                PosixExec.run(path.getBytes(StringValue.charset()), argv, envp, input, pid -> {
+            StringBuilder logLine = new StringBuilder("EXEC: ").append(path).append(" (").append(pid).append(')');
+            for (String entry : environment) {
+                logLine.append(" [").append(entry).append(']');
+            }
+            log.info(logLine.toString());
+        });
         return switch (outcome) {
             case PosixExec.Exited exited -> BuiltinResult.value(new ListValue(List.of(
                     new IntegerValue(exited.code()),
@@ -253,9 +243,6 @@ public final class HostBuiltins {
      */
     private static BuiltinResult runProcess(String path, Path launch, List<String> args,
             List<String> environment, byte @Nullable [] input, ServerLog log) throws InterruptedException {
-        if (!PROCESS_TABLE.tryAcquire()) {
-            return BuiltinResult.error(ErrorValue.E_QUOTA);
-        }
         List<String> commandLine = new ArrayList<>();
         commandLine.add(launch.toAbsolutePath().toString());
         commandLine.addAll(args);
@@ -273,7 +260,6 @@ public final class HostBuiltins {
         try {
             process = builder.start();
         } catch (IOException failed) {
-            PROCESS_TABLE.release();
             // Toast's child prints perror("execve") and exits with status -1 (255).
             String message = Objects.requireNonNullElse(failed.getMessage(), "");
             int reason = message.indexOf(", ", message.indexOf("error="));
@@ -281,7 +267,6 @@ public final class HostBuiltins {
             return BuiltinResult.value(new ListValue(List.of(new IntegerValue(255), StringValue.of(""),
                     StringValue.of(("execve: " + text + "\n").getBytes(StringValue.charset())).encodeBinary())));
         }
-        var _ = process.onExit().whenComplete((_, _) -> PROCESS_TABLE.release());
         StringBuilder logLine = new StringBuilder("EXEC: ").append(path).append(" (").append(process.pid()).append(')');
         for (String entry : environment) {
             logLine.append(" [").append(entry).append(']');
@@ -328,7 +313,7 @@ public final class HostBuiltins {
     }
 
     /** Toast server_int_option: $server_options.name when it is an integer. */
-    static long serverIntegerOption(WorldTxn world, String name, long fallback) {
+    public static long serverIntegerOption(WorldTxn world, String name, long fallback) {
         if (world.readObjectProperty(0, "server_options").orElse(null) instanceof ObjectValue options
                 && world.readObjectProperty(options.value(), name).orElse(null) instanceof IntegerValue integer) {
             return integer.value();

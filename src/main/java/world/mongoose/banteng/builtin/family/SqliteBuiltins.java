@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -54,11 +55,11 @@ public final class SqliteBuiltins {
     registrar.builtin("sqlite_close", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> close(call.arguments()));
     registrar.builtin("sqlite_handles", List.of(new CallShape(List.of(), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> handles());
     registrar.builtin("sqlite_info", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> info(call.arguments()));
-    registrar.builtin("sqlite_query", List.of(new CallShape(List.of(INTEGER, STRING), List.of(ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> query(call.arguments(), call.threadMode()));
+    registrar.builtin("sqlite_query", List.of(new CallShape(List.of(INTEGER, STRING), List.of(ANY), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> query(call.arguments(), call.threadMode()));
     registrar.builtin("sqlite_execute", List.of(new CallShape(
     List.of(INTEGER, STRING, Set.of(ArgType.LIST)),
     List.of(),
-    Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).implementation(call -> execute(call.arguments(), call.threadMode()));
+    Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> execute(call.arguments(), call.threadMode()));
     registrar.builtin("sqlite_last_insert_row_id", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> lastInsertRowId(call.arguments()));
     registrar.builtin("sqlite_limit", List.of(new CallShape(List.of(INTEGER, ANY, INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> limit(call.arguments()));
     registrar.builtin("sqlite_interrupt", List.of(new CallShape(List.of(INTEGER), List.of(), Optional.empty()))).permission(BuiltinPermissionRule.WIZARD_ONLY).irrevocable().implementation(call -> interrupt(call.arguments()));
@@ -77,58 +78,50 @@ public final class SqliteBuiltins {
   private static final Pattern HEX_REAL = Pattern.compile(
       "[+-]?0x(?:[0-9a-f]+(?:\\.[0-9a-f]*)?|\\.[0-9a-f]+)(?:p[+-]?[0-9]+)?");
 
-  private final LinkedHashMap<Long, Database> databases = new LinkedHashMap<>();
+  private final UnorderedMap<Database> databases = new UnorderedMap<>();
   private final ConfinedFileRoot files;
-  private long nextHandle = 1;
+  private int nextHandle = 1;
 
   public SqliteBuiltins(ConfinedFileRoot files) {
     this.files = files;
   }
 
   private synchronized BuiltinResult open(List<MooValue> arguments, WorldTxn world) {
-    if (databases.size() >= HostBuiltins.serverIntegerOption(world, "sqlite_max_handles", MAX_HANDLES)) {
+    // Toast compares the unsigned number of handles with the option, so a negative one is no limit.
+    if (databases.size() >= Integer.toUnsignedLong(
+        (int) HostBuiltins.serverIntegerOption(world, "sqlite_max_handles", MAX_HANDLES))) {
       return BuiltinResult.raised(ErrorValue.E_QUOTA,
           StringValue.of("Too many database connections open."), new IntegerValue(0));
     }
     String unresolved = ((StringValue) arguments.get(0)).text();
     int options =
-        arguments.size() == 2 ? Math.toIntExact(integer(arguments.get(1))) : PARSE_TYPES | PARSE_OBJECTS;
-    Path path = null;
-    String key = unresolved;
-    String url;
-    if (unresolved.equals(":memory:") || unresolved.isEmpty()) {
-      url = "jdbc:sqlite:" + unresolved;
-    } else {
-      path = files.resolve(unresolved);
-      if (path == null) {
+        arguments.size() == 2 ? (int) integer(arguments.get(1)) : PARSE_TYPES | PARSE_OBJECTS;
+    String path = unresolved;
+    String url = "jdbc:sqlite:" + unresolved;
+    if (!unresolved.equals(":memory:") && !unresolved.isEmpty()) {
+      Path file = files.resolve(unresolved);
+      if (file == null) {
         return BuiltinResult.error(ErrorValue.E_INVARG);
       }
-      key = path.toString();
-      for (Map.Entry<Long, Database> entry : databases.entrySet()) {
-        if (entry.getValue().key.equals(key)) {
+      path = "files/" + (unresolved.startsWith("/") ? unresolved.substring(1) : unresolved);
+      for (long open : databases.keys()) {
+        if (Objects.requireNonNull(databases.get(open)).path.equals(path)) {
           return BuiltinResult.raised(ErrorValue.E_INVARG,
-              StringValue.of("Database already open with handle: " + entry.getKey()),
-              new IntegerValue(entry.getKey()));
+              StringValue.of("Database already open with handle: " + open), new IntegerValue(open));
         }
       }
-      url = "jdbc:sqlite:" + path;
+      // The driver reads parameters from a plain name and trims it; a file: URI with every special
+      // character escaped reaches SQLite as the name itself.
+      url = "jdbc:sqlite:file:" + file.toUri().getRawPath();
     }
 
+    int handle = nextHandle++;
     try {
-      SQLiteConnection connection = openConnection(url);
-      long handle = nextHandle++;
-      String displayPath =
-          path == null
-              ? unresolved
-              : Path.of("files")
-                  .resolve(unresolved.startsWith("/") ? unresolved.substring(1) : unresolved)
-                  .normalize()
-                  .toString()
-                  .replace('\\', '/');
-      databases.put(handle, new Database(key, displayPath, options, connection));
+      databases.put(handle, new Database(path, options, openConnection(url)));
       return BuiltinResult.value(new IntegerValue(handle));
     } catch (SQLException failure) {
-      return BuiltinResult.error(ErrorValue.E_NONE);
+      restartHandlesWhenNoneOpen();
+      return BuiltinResult.raised(ErrorValue.E_NONE, errorText(failure), new IntegerValue(0));
     }
   }
 
@@ -167,21 +160,32 @@ public final class SqliteBuiltins {
     }
   }
 
+  private void restartHandlesWhenNoneOpen() {
+    if (databases.size() == 0) {
+      nextHandle = 1;
+    }
+  }
+
+  private static BuiltinResult invalidHandle(int handle) {
+    return BuiltinResult.raised(ErrorValue.E_INVARG,
+        StringValue.of("Invalid database handle"), new IntegerValue(handle));
+  }
+
   private synchronized BuiltinResult close(List<MooValue> arguments) {
-    long handle = integer(arguments.get(0));
+    int handle = handle(arguments);
     Database database = databases.get(handle);
     if (database == null) {
-      return BuiltinResult.error(ErrorValue.E_INVARG);
+      return invalidHandle(handle);
     }
     if (database.locks.get() > 0) {
-      return BuiltinResult.error(ErrorValue.E_PERM);
+      return BuiltinResult.raised(ErrorValue.E_PERM,
+          StringValue.of("Handle can't be closed until all worker threads are finished"),
+          new IntegerValue(0));
     }
     try {
       database.connection.close();
       databases.remove(handle);
-      if (databases.isEmpty()) {
-        nextHandle = 1;
-      }
+      restartHandlesWhenNoneOpen();
       return BuiltinResult.value(new IntegerValue(0));
     } catch (SQLException failure) {
       return BuiltinResult.error(ErrorValue.E_NONE);
@@ -191,19 +195,19 @@ public final class SqliteBuiltins {
   private synchronized BuiltinResult handles() {
     return BuiltinResult.value(
         new ListValue(
-            databases.sequencedKeySet().reversed().stream()
+            databases.keys().stream()
                 .map(IntegerValue::new)
                 .map(MooValue.class::cast)
                 .toList()));
   }
 
   private synchronized BuiltinResult info(List<MooValue> arguments) {
-    Database database = databases.get(integer(arguments.get(0)));
+    Database database = databases.get(handle(arguments));
     if (database == null) {
       return BuiltinResult.error(ErrorValue.E_INVARG);
     }
     Map<MooValue, MooValue> values = new LinkedHashMap<>();
-    values.put(StringValue.of("path"), StringValue.of(database.displayPath));
+    values.put(StringValue.of("path"), StringValue.of(database.path));
     values.put(StringValue.of("parse_types"), truth((database.options & PARSE_TYPES) != 0));
     values.put(StringValue.of("parse_objects"), truth((database.options & PARSE_OBJECTS) != 0));
     values.put(StringValue.of("sanitize_strings"), truth((database.options & SANITIZE_STRINGS) != 0));
@@ -212,33 +216,27 @@ public final class SqliteBuiltins {
   }
 
   private synchronized BuiltinResult query(List<MooValue> arguments, boolean threaded) {
-    Database database = databases.get(integer(arguments.get(0)));
+    Database database = databases.get(handle(arguments));
     if (database == null) {
       return BuiltinResult.value(ErrorValue.E_INVARG);
     }
     String sql = ((StringValue) arguments.get(1)).text();
     boolean headers = arguments.size() == 3 && arguments.get(2).isTruthy();
-    database.locks.incrementAndGet();
-    return threaded
-        ? BuiltinResult.hostWork(() -> run(database, () -> executeQuery(database, sql, headers)))
-        : run(database, () -> executeQuery(database, sql, headers));
+    return run(database, threaded, () -> executeQuery(database, sql, headers));
   }
 
   private synchronized BuiltinResult execute(List<MooValue> arguments, boolean threaded) {
-    Database database = databases.get(integer(arguments.get(0)));
+    Database database = databases.get(handle(arguments));
     if (database == null) {
       return BuiltinResult.value(ErrorValue.E_INVARG);
     }
     String sql = ((StringValue) arguments.get(1)).text();
     ListValue parameters = (ListValue) arguments.get(2);
-    database.locks.incrementAndGet();
-    return threaded
-        ? BuiltinResult.hostWork(() -> run(database, () -> executePrepared(database, sql, parameters)))
-        : run(database, () -> executePrepared(database, sql, parameters));
+    return run(database, threaded, () -> executePrepared(database, sql, parameters));
   }
 
   private BuiltinResult lastInsertRowId(List<MooValue> arguments) {
-    Database database = database(integer(arguments.get(0)));
+    Database database = database(handle(arguments));
     if (database == null) {
       return BuiltinResult.error(ErrorValue.E_INVARG);
     }
@@ -253,7 +251,7 @@ public final class SqliteBuiltins {
   }
 
   private BuiltinResult limit(List<MooValue> arguments) {
-    Database database = database(integer(arguments.get(0)));
+    Database database = database(handle(arguments));
     if (database == null) {
       return BuiltinResult.error(ErrorValue.E_INVARG);
     }
@@ -261,12 +259,9 @@ public final class SqliteBuiltins {
     if (category < 0 || category >= 12) {
       return BuiltinResult.error(ErrorValue.E_INVARG);
     }
-    long requested = integer(arguments.get(2));
-    if (requested > Integer.MAX_VALUE || requested < Integer.MIN_VALUE) {
-      return BuiltinResult.error(ErrorValue.E_INVARG);
-    }
     try {
-      int previous = database.connection.getDatabase().limit(category, (int) requested);
+      int previous =
+          database.connection.getDatabase().limit(category, (int) integer(arguments.get(2)));
       return BuiltinResult.value(new IntegerValue(previous));
     } catch (SQLException failure) {
       return errorResult(failure);
@@ -274,9 +269,10 @@ public final class SqliteBuiltins {
   }
 
   private BuiltinResult interrupt(List<MooValue> arguments) {
-    Database database = database(integer(arguments.get(0)));
+    int handle = handle(arguments);
+    Database database = database(handle);
     if (database == null) {
-      return BuiltinResult.error(ErrorValue.E_INVARG);
+      return invalidHandle(handle);
     }
     @Nullable Statement active = database.activeStatement;
     if (active != null) {
@@ -372,7 +368,26 @@ public final class SqliteBuiltins {
         .limit(SQLiteLimits.SQLITE_LIMIT_SQL_LENGTH.getId(), -1);
   }
 
-  private static BuiltinResult run(Database database, SqlWork work) {
+  /** Runs a statement, which the database counts as a lock until it ends. */
+  private static BuiltinResult run(Database database, boolean threaded, SqlWork work) {
+    if (threaded) {
+      return BuiltinResult.hostWork(new BuiltinResult.CountedWork() {
+        @Override
+        public void starting() {
+          database.locks.incrementAndGet();
+        }
+
+        @Override
+        public BuiltinResult call() {
+          return runCounted(database, work);
+        }
+      });
+    }
+    database.locks.incrementAndGet();
+    return runCounted(database, work);
+  }
+
+  private static BuiltinResult runCounted(Database database, SqlWork work) {
     try {
       return work.run();
     } finally {
@@ -459,7 +474,7 @@ public final class SqliteBuiltins {
       return new FloatValue(Double.NEGATIVE_INFINITY);
     }
     if (NOT_A_NUMBER.matcher(number).matches()) {
-      return new FloatValue(Double.NaN);
+      return new FloatValue(CNumberScan.strtod(number, 0).value());
     }
     if (DECIMAL_REAL.matcher(number).matches()) {
       return new FloatValue(Double.parseDouble(number));
@@ -495,14 +510,13 @@ public final class SqliteBuiltins {
     return (options & SANITIZE_STRINGS) == 0 ? value : value.replace('\n', '\t');
   }
 
-  private synchronized @Nullable Database database(long handle) {
+  private synchronized @Nullable Database database(int handle) {
     return databases.get(handle);
   }
 
   private static int category(MooValue value) {
     if (value instanceof IntegerValue integer) {
-      long category = integer.value();
-      return category < Integer.MIN_VALUE || category > Integer.MAX_VALUE ? -1 : (int) category;
+      return (int) integer.value();
     }
     if (value instanceof StringValue string) {
       return LIMIT_CATEGORIES.getOrDefault(string.text(), -1);
@@ -523,7 +537,17 @@ public final class SqliteBuiltins {
     return ((IntegerValue) value).value();
   }
 
+  /** Toast sqlite.cc keeps a handle in an int, so only its low 32 bits count. */
+  private static int handle(List<MooValue> arguments) {
+    return (int) integer(arguments.get(0));
+  }
+
   private static BuiltinResult errorResult(SQLException failure) {
+    return BuiltinResult.value(errorText(failure));
+  }
+
+  /** What sqlite3_errmsg says, without the driver's own words around it. */
+  private static StringValue errorText(SQLException failure) {
     String value = failure.getMessage();
     if (failure instanceof SQLiteException sqlite && value != null) {
       String prefix = sqlite.getResultCode() + " (";
@@ -531,7 +555,7 @@ public final class SqliteBuiltins {
         value = value.substring(prefix.length(), value.length() - 1);
       }
     }
-    return BuiltinResult.value(StringValue.of(value == null ? "SQLite error" : value));
+    return StringValue.of(value == null ? "SQLite error" : value);
   }
 
   private static IntegerValue truth(boolean value) {
@@ -546,16 +570,13 @@ public final class SqliteBuiltins {
   private static final class Database {
     private volatile @Nullable Statement activeStatement;
     private final SQLiteConnection connection;
-    private final String displayPath;
     private final Object executionLock = new Object();
-    private final String key;
     private final AtomicInteger locks = new AtomicInteger();
     private final int options;
+    private final String path;
 
-    private Database(
-        String key, String displayPath, int options, SQLiteConnection connection) {
-      this.key = key;
-      this.displayPath = displayPath;
+    private Database(String path, int options, SQLiteConnection connection) {
+      this.path = path;
       this.options = options;
       this.connection = connection;
     }

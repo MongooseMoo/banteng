@@ -55,6 +55,33 @@ final class TaskRegistryTest {
   }
 
   @Test
+  void aKilledTasksProgramKeepsItsPlaceUntilAnyProgramEnds() {
+    TaskRegistry registry = new TaskRegistry();
+    for (long taskId = 1; taskId <= 256; taskId++) {
+      assertEquals(false, registry.atProcessLimit());
+      registry.startExternal(suspendedWork(taskId), Optional.of("sleep"));
+    }
+    assertEquals(true, registry.atProcessLimit());
+
+    try (WorldTxn world = world().begin()) {
+      killResult(registry, 1, world, 1);
+      killResult(registry, 2, world, 1);
+    }
+    assertEquals(true, registry.atProcessLimit());
+
+    registry.finishExternal(3, Optional.of(BuiltinResult.value(new IntegerValue(0))));
+    for (long taskId = 301; taskId <= 303; taskId++) {
+      assertEquals(false, registry.atProcessLimit());
+      registry.startExternal(suspendedWork(taskId), Optional.of("sleep"));
+    }
+    assertEquals(true, registry.atProcessLimit());
+
+    // The killed tasks' own programs end: their places are already someone else's.
+    registry.finishExternal(1, Optional.empty());
+    assertEquals(true, registry.atProcessLimit());
+  }
+
+  @Test
   void ordersWaitingTasksByScheduledStartThenInsertionRatherThanTaskId() {
     TaskRegistry registry = new TaskRegistry();
     registry.fork(forkWork(30, 2, 7, LOCALS), at(2345));
@@ -244,9 +271,12 @@ final class TaskRegistryTest {
     registry.startExternal(stoppedWork(18, "all_members(1, {});"), Optional.empty());
     try (WorldTxn transaction = world().begin()) {
       assertEquals(new IntegerValue(0), value(killResult(registry, 18, transaction, 1)));
+      assertEquals(0, value(registry, List.of(), transaction, 1).size());
+      // The thread runs on, and counts, until its work ends.
+      assertEquals(new ListValue(List.of(new IntegerValue(1))), handles(registry, transaction));
+      assertEquals(false, registry.finishExternal(18, Optional.empty()));
       assertEquals(new ListValue(List.of()), handles(registry, transaction));
     }
-    assertEquals(false, registry.finishExternal(18, Optional.empty()));
     assertEquals(0, registry.size());
   }
 

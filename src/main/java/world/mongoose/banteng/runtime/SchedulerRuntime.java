@@ -31,6 +31,10 @@ public interface SchedulerRuntime {
   long nanoTime();
   Optional<MooRuntime.RuntimeStep> startLaggingTask(MooRuntime.AttemptContext context,
       VmSnapshot initial, VmSnapshot completed, long player, double elapsedSeconds);
+  /** The traceback of a task that ran out of ticks or seconds, as its player is told of it. */
+  List<String> timeoutTraceback(
+      MooRuntime.AttemptContext context, VmSnapshot timedOut, long player);
+  void logError(String line);
   void publishVmState(MooRuntime.AttemptContext context,
       VmState task, long taskPlayer, boolean collectAfterCompletion,
       List<MooValue> otherTaskRoots);

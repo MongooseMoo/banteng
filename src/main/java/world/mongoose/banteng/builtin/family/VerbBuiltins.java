@@ -145,20 +145,11 @@ public final class VerbBuiltins {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
 
-        WorldVerb verb;
-        if (descriptor instanceof IntegerValue integer) {
-            long index = integer.value() - 1;
-            if (index >= target.verbs().size()) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = target.verbs().get((int) index);
-        } else {
-            int index = WorldTxn.definedVerbIndex(target.verbs(), (StringValue) descriptor);
-            if (index < 0) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = target.verbs().get(index);
+        int verbIndex = describedVerbIndex(target.verbs(), descriptor);
+        if (verbIndex < 0) {
+            return BuiltinResult.error(ErrorValue.E_VERBNF);
         }
+        WorldVerb verb = target.verbs().get(verbIndex);
 
         if (!Access.canRead(world, programmer, verb.owner(), verb.perms())) {
             return BuiltinResult.error(ErrorValue.E_PERM);
@@ -311,22 +302,11 @@ public final class VerbBuiltins {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
 
-        WorldVerb verb;
-        int verbIndex;
-        if (descriptor instanceof IntegerValue integer) {
-            long index = integer.value() - 1;
-            if (index >= targetVerbs.size()) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verbIndex = (int) index;
-            verb = targetVerbs.get(verbIndex);
-        } else {
-            verbIndex = WorldTxn.definedVerbIndex(targetVerbs, (StringValue) descriptor);
-            if (verbIndex < 0) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = targetVerbs.get(verbIndex);
+        int verbIndex = describedVerbIndex(targetVerbs, descriptor);
+        if (verbIndex < 0) {
+            return BuiltinResult.error(ErrorValue.E_VERBNF);
         }
+        WorldVerb verb = targetVerbs.get(verbIndex);
 
         boolean wizard = world.isWizard(programmer);
         if (!Access.canWrite(world, programmer, verb.owner(), verb.perms())
@@ -404,20 +384,11 @@ public final class VerbBuiltins {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
 
-        WorldVerb verb;
-        if (descriptor instanceof IntegerValue integer) {
-            long index = integer.value() - 1;
-            if (index >= targetVerbs.size()) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = targetVerbs.get((int) index);
-        } else {
-            int index = WorldTxn.definedVerbIndex(targetVerbs, (StringValue) descriptor);
-            if (index < 0) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = targetVerbs.get(index);
+        int verbIndex = describedVerbIndex(targetVerbs, descriptor);
+        if (verbIndex < 0) {
+            return BuiltinResult.error(ErrorValue.E_VERBNF);
         }
+        WorldVerb verb = targetVerbs.get(verbIndex);
 
         if (!Access.canRead(world, programmer, verb.owner(), verb.perms())) {
             return BuiltinResult.error(ErrorValue.E_PERM);
@@ -458,20 +429,11 @@ public final class VerbBuiltins {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
 
-        WorldVerb verb;
-        if (descriptor instanceof IntegerValue integer) {
-            long index = integer.value() - 1;
-            if (index >= target.verbs().size()) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = target.verbs().get((int) index);
-        } else {
-            int index = WorldTxn.definedVerbIndex(target.verbs(), (StringValue) descriptor);
-            if (index < 0) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = target.verbs().get(index);
+        int verbIndex = describedVerbIndex(target.verbs(), descriptor);
+        if (verbIndex < 0) {
+            return BuiltinResult.error(ErrorValue.E_VERBNF);
         }
+        WorldVerb verb = target.verbs().get(verbIndex);
 
         if (!Access.canRead(world, programmer, verb.owner(), verb.perms())) {
             return BuiltinResult.error(ErrorValue.E_PERM);
@@ -518,18 +480,9 @@ public final class VerbBuiltins {
             return BuiltinResult.error(ErrorValue.E_PERM);
         }
 
-        int verbIndex;
-        if (descriptor instanceof IntegerValue integer) {
-            long index = integer.value() - 1;
-            if (index >= target.verbs().size()) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verbIndex = (int) index;
-        } else {
-            verbIndex = WorldTxn.definedVerbIndex(target.verbs(), (StringValue) descriptor);
-            if (verbIndex < 0) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
+        int verbIndex = describedVerbIndex(target.verbs(), descriptor);
+        if (verbIndex < 0) {
+            return BuiltinResult.error(ErrorValue.E_VERBNF);
         }
         return mutationResult(world.deleteVerb(object.value(), verbIndex), new IntegerValue(0));
     }
@@ -581,22 +534,11 @@ public final class VerbBuiltins {
         }
 
         List<WorldVerb> targetVerbs = target.verbs();
-        WorldVerb verb;
-        int verbIndex;
-        if (descriptor instanceof IntegerValue integer) {
-            long index = integer.value() - 1;
-            if (index >= targetVerbs.size()) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verbIndex = (int) index;
-            verb = targetVerbs.get(verbIndex);
-        } else {
-            verbIndex = WorldTxn.definedVerbIndex(targetVerbs, (StringValue) descriptor);
-            if (verbIndex < 0) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = targetVerbs.get(verbIndex);
+        int verbIndex = describedVerbIndex(targetVerbs, descriptor);
+        if (verbIndex < 0) {
+            return BuiltinResult.error(ErrorValue.E_VERBNF);
         }
+        WorldVerb verb = targetVerbs.get(verbIndex);
 
         if (!Access.canWrite(world, programmer, verb.owner(), verb.perms())) {
             return BuiltinResult.error(ErrorValue.E_PERM);
@@ -604,6 +546,19 @@ public final class VerbBuiltins {
         WorldResult<Boolean> updated =
                 world.setVerbArgs(object.value(), verbIndex, direct, preposition, indirect);
         return mutationResult(updated, new IntegerValue(0));
+    }
+
+    /**
+     * The zero-based position of the verb a descriptor names, or -1. Toast verbs.cc
+     * find_described_verb hands a number to db_find_indexed_verb's unsigned int, so only its low 32
+     * bits count.
+     */
+    private static int describedVerbIndex(List<WorldVerb> verbs, MooValue descriptor) {
+        if (descriptor instanceof IntegerValue number) {
+            long index = Integer.toUnsignedLong((int) number.value());
+            return index <= verbs.size() ? (int) index - 1 : -1;
+        }
+        return WorldTxn.definedVerbIndex(verbs, (StringValue) descriptor);
     }
 
     private static int parsePreposition(String prepositionText) {
@@ -632,22 +587,11 @@ public final class VerbBuiltins {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
         List<WorldVerb> targetVerbs = target.verbs();
-        WorldVerb verb;
-        int verbIndex;
-        if (descriptor instanceof IntegerValue integer) {
-            long index = integer.value() - 1;
-            if (index >= targetVerbs.size()) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verbIndex = (int) index;
-            verb = targetVerbs.get(verbIndex);
-        } else {
-            verbIndex = WorldTxn.definedVerbIndex(targetVerbs, (StringValue) descriptor);
-            if (verbIndex < 0) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = targetVerbs.get(verbIndex);
+        int verbIndex = describedVerbIndex(targetVerbs, descriptor);
+        if (verbIndex < 0) {
+            return BuiltinResult.error(ErrorValue.E_VERBNF);
         }
+        WorldVerb verb = targetVerbs.get(verbIndex);
 
         boolean wizard = world.isWizard(programmer);
         WorldObject actor = world.object(programmer).orElse(null);
@@ -726,20 +670,11 @@ public final class VerbBuiltins {
             return BuiltinResult.error(ErrorValue.E_INVARG);
         }
 
-        WorldVerb verb;
-        if (descriptor instanceof IntegerValue integer) {
-            long index = integer.value() - 1;
-            if (index >= targetVerbs.size()) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = targetVerbs.get((int) index);
-        } else {
-            int index = WorldTxn.definedVerbIndex(targetVerbs, (StringValue) descriptor);
-            if (index < 0) {
-                return BuiltinResult.error(ErrorValue.E_VERBNF);
-            }
-            verb = targetVerbs.get(index);
+        int verbIndex = describedVerbIndex(targetVerbs, descriptor);
+        if (verbIndex < 0) {
+            return BuiltinResult.error(ErrorValue.E_VERBNF);
         }
+        WorldVerb verb = targetVerbs.get(verbIndex);
 
         if (!Access.canRead(world, programmer, verb.owner(), verb.perms())) {
             return BuiltinResult.error(ErrorValue.E_PERM);

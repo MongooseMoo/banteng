@@ -6192,6 +6192,18 @@ final class BuiltinCatalogTest {
               List.of(StringValue.of(new byte[] {(byte) 128}), string(salt)),
               transaction,
               1));
+      // Toast's own bcrypt reads 29 salt characters; the system's crypt() would refuse the rest.
+      assertString(
+          "$2a$05$KRGxLBS0Lxe3KBCwKxOzLecZiicb0I73ULt6CxAcKMZThkdBrUFFK",
+          invoke(catalog, spec,
+              List.of(string("password"), string("$2a$05$KRGxLBS0Lxe3KBCwKxOzLe:x y")), transaction, 1));
+      // The longest yescrypt salt gives a hash of more than 128 characters.
+      String yescrypt = "$y$j9T$" + ".".repeat(86);
+      StringValue longest = assertInstanceOf(StringValue.class,
+          value(invoke(catalog, spec, List.of(string("password"), string(yescrypt)), transaction, 1))
+              .orElseThrow());
+      assertEquals(yescrypt + "$", longest.text().substring(0, 94));
+      assertEquals(137, longest.length());
       assertEquals(
           Optional.of(ErrorValue.E_PERM),
           error(invoke(

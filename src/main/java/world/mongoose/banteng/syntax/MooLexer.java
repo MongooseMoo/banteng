@@ -3,6 +3,7 @@ package world.mongoose.banteng.syntax;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.syntax.MooParser.OldKeyword;
 
 /** The single lexer for stored and dynamically compiled MOO source. */
@@ -20,6 +21,8 @@ final class MooLexer {
 
   enum TokenKind {
     EOF,
+    /** A token Toast reports and then ends the program at; its lexeme is the message. */
+    MALFORMED,
     IDENTIFIER,
     INTEGER,
     FLOAT,
@@ -116,7 +119,10 @@ final class MooLexer {
   }
 
   Token next() {
-    skipIgnored();
+    Token unclosedComment = skipIgnored();
+    if (unclosedComment != null) {
+      return unclosedComment;
+    }
     int tokenLine = line;
     int tokenColumn = column;
     if (atEnd() || peek() > 0x7f) {
@@ -231,7 +237,7 @@ final class MooLexer {
         advance();
       }
       if (exponentDigit >= source.length() || !isDigit(source.charAt(exponentDigit))) {
-        throw error(tokenLine, tokenColumn, "invalid float literal");
+        return malformed(tokenLine, tokenColumn, "invalid float literal");
       }
       while (!atEnd() && isDigit(peek())) {
         advance();
@@ -249,7 +255,7 @@ final class MooLexer {
       advance();
     }
     if (digitStart == offset) {
-      throw error(tokenLine, tokenColumn, "object literal requires an object number");
+      return malformed(tokenLine, tokenColumn, "object literal requires an object number");
     }
     return token(TokenKind.OBJECT, tokenLine, tokenColumn);
   }
@@ -341,7 +347,8 @@ final class MooLexer {
     return ERROR_NAMES.contains(value.toUpperCase(Locale.ROOT));
   }
 
-  private void skipIgnored() {
+  /** Skips blanks and comments, and returns what to report when a comment never ends. */
+  private @Nullable Token skipIgnored() {
     boolean skipped;
     do {
       skipped = false;
@@ -354,17 +361,28 @@ final class MooLexer {
         int commentColumn = column;
         advanceInBlockComment();
         advanceInBlockComment();
-        while (!atEnd() && !(peek() == '*' && peekNext() == '/')) {
+        // Toast parser.y yylex reads the character after a '*' and, unless it is '/', goes on
+        // after it, so the second star of "**/" does not begin the end of the comment.
+        boolean closed = false;
+        while (!closed && !atEnd()) {
+          boolean star = peek() == '*';
           advanceInBlockComment();
+          if (star && !atEnd()) {
+            closed = peek() == '/';
+            advanceInBlockComment();
+          }
         }
-        if (atEnd()) {
-          throw error(commentLine, commentColumn, "unterminated block comment");
+        if (!closed) {
+          return malformed(commentLine, commentColumn, "unterminated block comment");
         }
-        advanceInBlockComment();
-        advanceInBlockComment();
         skipped = true;
       }
     } while (skipped);
+    return null;
+  }
+
+  private Token malformed(int tokenLine, int tokenColumn, String message) {
+    return new Token(TokenKind.MALFORMED, message, tokenLine, tokenColumn, offset, offset);
   }
 
   private Token token(TokenKind kind, int tokenLine, int tokenColumn) {

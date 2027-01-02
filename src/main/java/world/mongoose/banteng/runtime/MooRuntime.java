@@ -938,14 +938,63 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     }
   }
 
+  /** The #0 verb told of a run's failure (execute.cc save_handler_info). */
+  enum FailureHook {
+    NONE(""),
+    UNCAUGHT_ERROR("handle_uncaught_error"),
+    TASK_TIMEOUT("handle_task_timeout");
+
+    final String verb;
+
+    FailureHook(String verb) {
+      this.verb = verb;
+    }
+
+    static FailureHook of(VmState.Outcome outcome) {
+      return switch (outcome) {
+        case ERRORED -> UNCAUGHT_ERROR;
+        case ABORTED, SECONDS_EXHAUSTED -> TASK_TIMEOUT;
+        default -> NONE;
+      };
+    }
+  }
+
   private RuntimeStep startTaskTimeout(AttemptContext context, RuntimeContinuation continuation) {
     VmSnapshot timedOut = continuation.timeoutSnapshot().orElseThrow();
-    String resource = timedOut.outcome() == VmState.Outcome.SECONDS_EXHAUSTED ? "seconds" : "ticks";
-    Optional<ResolvedVerb> handler = context.world.resolveVerb(0, "handle_task_timeout", true);
+    String hook = continuation.text();
+    Optional<ResolvedVerb> handler = context.world.resolveVerb(0, hook, true);
     if (handler.isEmpty()) {
       return RuntimeStep.returned(continuation.output());
     }
+    ListValue frames = timeoutStack(context, timedOut, continuation.first());
+    ListValue traceback = new ListValue(
+        timeoutTraceback(context, timedOut, continuation.first()).stream()
+            .map(StringValue::of).toList());
+    ListValue arguments = new ListValue(
+        List.of(StringValue.of(exhausted(timedOut)), frames, traceback));
+    return startStored(context,
+        handler.orElseThrow(),
+        new RootVerbCall(0, continuation.first(), -1, hook, arguments, ""),
+        RuntimeContinuation.timeoutReturn(continuation.output()),
+        Optional.of(timedOut.taskLocal()));
+  }
 
+  private static String exhausted(VmSnapshot timedOut) {
+    return timedOut.outcome() == VmState.Outcome.SECONDS_EXHAUSTED ? "seconds" : "ticks";
+  }
+
+  @Override
+  public List<String> timeoutTraceback(AttemptContext context, VmSnapshot timedOut, long player) {
+    return ErrorOps.formatTraceback(context.world, timeoutStack(context, timedOut, player),
+        "Task ran out of " + exhausted(timedOut));
+  }
+
+  @Override
+  public void logError(String line) {
+    serverLog.error(line);
+  }
+
+  private static ListValue timeoutStack(AttemptContext context, VmSnapshot timedOut, long player) {
     MooValue serverOptions = context.world.readObjectProperty(0, "server_options").orElse(null);
     boolean includeVariables = serverOptions instanceof ObjectValue options
         && context.world.readObjectProperty(options.value(), "include_rt_vars")
@@ -962,19 +1011,10 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
                   timedOut.initialVerbLocation(),
                   timedOut
                       .initialLocals()
-                      .getOrDefault("player", new ObjectValue(continuation.first())),
+                      .getOrDefault("player", new ObjectValue(player)),
                   new IntegerValue(0))));
     }
-    ListValue frames = new ListValue(stack);
-    ListValue traceback = new ListValue(
-        ErrorOps.formatTraceback(context.world, frames, "Task ran out of " + resource).stream()
-            .map(StringValue::of).toList());
-    ListValue arguments =
-        new ListValue(List.of(StringValue.of(resource), frames, traceback));
-    return startStored(context,
-        handler.orElseThrow(),
-        new RootVerbCall(0, continuation.first(), -1, "handle_task_timeout", arguments, ""),
-        RuntimeContinuation.timeoutReturn(continuation.output()));
+    return new ListValue(stack);
   }
 
   @Override
@@ -1011,7 +1051,8 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     ListValue arguments = new ListValue(List.of(stack, new FloatValue(elapsedSeconds)));
     return Optional.of(startStored(context, handler,
         new RootVerbCall(0, player, -1, "handle_lagging_task", arguments, ""),
-        RuntimeContinuation.after(RuntimeTransition.LAG_HANDLER_RETURN, 0, "", List.of(), 0, 0, false)));
+        RuntimeContinuation.after(RuntimeTransition.LAG_HANDLER_RETURN, 0, "", List.of(), 0, 0, false),
+        Optional.of(completed.taskLocal())));
   }
 
   RuntimeStep startStored(AttemptContext context,
@@ -1243,7 +1284,9 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       return RuntimeStep.returned(uncaughtHandlerOutput(context, continuation, state, fallback));
     }
     if (continuation.transition().orElseThrow() == RuntimeTransition.LAG_HANDLER_RETURN) {
-      return RuntimeStep.returned(state.effects().output());
+      List<String> output = new ArrayList<>(state.effects().output());
+      output.addAll(errorTraceback(context, state));
+      return RuntimeStep.returned(output);
     }
     if (state.outcome() == VmState.Outcome.ERRORED) {
       if (continuation.transition().orElseThrow() == RuntimeTransition.LINE_SELECTED_COMMAND_APPEND_OUTPUT) {
@@ -1263,7 +1306,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       finishErroredFinalization(context, continuation);
       List<String> output = new ArrayList<>(continuation.output());
       output.addAll(state.effects().output());
-      output.addAll(formatUncaughtException(context, state));
+      output.addAll(errorTraceback(context, state));
       if (continuation.transition().orElseThrow()
           == RuntimeTransition.LINE_SELECTED_COMMAND_APPEND_OUTPUT) {
         ConnectionState connection = context.sessions.get(continuation.connectionId());
@@ -1362,6 +1405,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
         });
   }
 
+  /** What an uncaught error's player is told, unless handle_lagging_task took its place. */
+  private List<String> errorTraceback(AttemptContext context, VmState state) {
+    return state.outcome() == VmState.Outcome.ERRORED && context.failureHook != FailureHook.NONE
+        ? formatUncaughtException(context, state) : List.of();
+  }
+
   private List<String> formatUncaughtException(AttemptContext context, VmState state) {
     if (state.returnValue().isEmpty()
         || !(state.returnValue().orElseThrow() instanceof ListValue exception)
@@ -1383,10 +1432,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
 
   private RuntimeStep startUncaughtError(AttemptContext context, VmState state,
       List<String> leading, Optional<String> suffix, long connectionId) {
-    List<String> formatted = formatUncaughtException(context, state);
+    List<String> formatted = errorTraceback(context, state);
     List<String> fallback = new ArrayList<>(leading);
     fallback.addAll(formatted);
-    ResolvedVerb handler = context.world.resolveVerb(0, "handle_uncaught_error", true).orElse(null);
+    String hook = context.failureHook.verb;
+    ResolvedVerb handler = formatted.isEmpty()
+        ? null : context.world.resolveVerb(0, hook, true).orElse(null);
     if (handler == null
         || state.returnValue().isEmpty()
         || !(state.returnValue().orElseThrow() instanceof ListValue exception)
@@ -1413,10 +1464,11 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
             : -1;
     return startStored(context,
         handler,
-        new RootVerbCall(0, player, -1, "handle_uncaught_error", arguments, ""),
+        new RootVerbCall(0, player, -1, hook, arguments, ""),
         RuntimeContinuation.after(
             RuntimeTransition.UNCAUGHT_HANDLER_RETURN, connectionId, suffix.orElse(""),
-            fallback, leading.size(), 0, suffix.isPresent()));
+            fallback, leading.size(), 0, suffix.isPresent()),
+        Optional.of(state.taskLocal()));
   }
 
   private List<String> uncaughtHandlerOutput(AttemptContext context,
@@ -1424,7 +1476,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     int originalStart = Math.toIntExact(continuation.first());
     List<String> output = new ArrayList<>(continuation.output().subList(0, originalStart));
     output.addAll(state.effects().output());
-    if (state.outcome() == VmState.Outcome.ERRORED) output.addAll(formatUncaughtException(context, state));
+    output.addAll(errorTraceback(context, state));
     if (fallback) output.addAll(continuation.output().subList(originalStart, continuation.output().size()));
     if (continuation.flag()) output.add(continuation.text());
     return output;
@@ -1946,12 +1998,12 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
     }
 
     static RuntimeContinuation timeout(
-        VmSnapshot snapshot, long player, List<String> fallbackOutput) {
+        VmSnapshot snapshot, FailureHook hook, long player, List<String> fallbackOutput) {
       return new RuntimeContinuation(
           Optional.empty(),
           Optional.of(RuntimeTransition.TASK_TIMEOUT_START),
           0,
-          "",
+          hook.verb,
           fallbackOutput,
           player,
           0,
@@ -2032,7 +2084,7 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
       Objects.requireNonNull(loginTimeout, "loginTimeout");
       Objects.requireNonNull(suspendedHostWork, "suspendedHostWork");
       output = output.map(List::copyOf);
-      boolean vm = program.isPresent() && snapshot.isPresent() && continuation.isPresent();
+      boolean vm = program.isPresent() && snapshot.isPresent();
       boolean returned = output.isPresent();
       if (vm == returned || program.isPresent() != snapshot.isPresent()) {
         throw new IllegalArgumentException("runtime step requires VM work or returned output");
@@ -2251,6 +2303,11 @@ public final class MooRuntime implements AutoCloseable, SchedulerRuntime {
 
     /** A scan found something no task holds, which only a task's own turn can say for certain. */
     boolean foundUnreachable;
+
+    /** Which hook hears how the last run ended. */
+    FailureHook failureHook = FailureHook.NONE;
+    /** Which hook hears that a run of this attempt ran out of ticks or seconds. */
+    FailureHook timeoutHook = FailureHook.NONE;
 
     AttemptContext(
         WorldTxn world,

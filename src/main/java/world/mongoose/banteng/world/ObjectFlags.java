@@ -17,6 +17,19 @@ public final class ObjectFlags {
 
   private ObjectFlags() {}
 
+  /** The flag a built-in property shows, or 0 for any other lower-case name. */
+  static int named(String property) {
+    return switch (property) {
+      case "programmer" -> FLAG_PROGRAMMER;
+      case "wizard" -> FLAG_WIZARD;
+      case "r" -> FLAG_READ;
+      case "w" -> FLAG_WRITE;
+      case "f" -> FLAG_FERTILE;
+      case "a" -> FLAG_ANONYMOUS;
+      default -> 0;
+    };
+  }
+
   /** Returns whether the programmer bit is present. */
   public static boolean isProgrammer(int flags) {
     return (flags & FLAG_PROGRAMMER) != 0;

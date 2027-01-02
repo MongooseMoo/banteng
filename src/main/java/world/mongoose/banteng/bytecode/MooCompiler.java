@@ -102,7 +102,7 @@ public final class MooCompiler {
       if (knownBuiltin.test(call.name())) {
         return call;
       }
-      warning.accept(unknownBuiltinDiagnostic(source, call).value());
+      warning.accept(unknownBuiltinDiagnostic(source, call));
       List<Ast.Expression> arguments = new ArrayList<>(call.arguments().size() + 1);
       arguments.add(new Ast.StringLiteral(call.name()));
       arguments.addAll(call.arguments());
@@ -118,7 +118,8 @@ public final class MooCompiler {
   /** Compiles against the target's available builtin names as well as language syntax. */
   public CompilationResult compileResult(String source, Predicate<String> knownBuiltin) {
     Objects.requireNonNull(source, "source");
-    MooParser.ParseResult parsed = MooParser.parseResult(source);
+    MooParser.ParseResult parsed = MooParser.parseResult(
+        source, name -> name.equalsIgnoreCase("pass") || knownBuiltin.test(name));
     Ast.Program program = parsed.program().orElseThrow();
     List<PositionedDiagnostic> positionedDiagnostics = new ArrayList<>();
     parsed.diagnostics().stream()
@@ -130,15 +131,6 @@ public final class MooCompiler {
                     diagnostic.column()))
         .forEach(positionedDiagnostics::add);
     positionedDiagnostics.addAll(controlFlowDiagnostics(program));
-    callPaths.clear();
-    controlPaths.clear();
-    indexCallPaths(program);
-    for (Ast.Expression expression : callPaths.keySet()) {
-      if (expression instanceof Ast.Call call
-          && !call.name().equalsIgnoreCase("pass") && !knownBuiltin.test(call.name())) {
-        positionedDiagnostics.add(unknownBuiltinDiagnostic(source, call));
-      }
-    }
     positionedDiagnostics.sort(
         Comparator.comparingInt((PositionedDiagnostic diagnostic) -> diagnostic.value().line())
             .thenComparingInt(PositionedDiagnostic::column));
@@ -156,12 +148,10 @@ public final class MooCompiler {
     return new CompilationResult(Optional.of(compile(program)), List.of());
   }
 
-  private static PositionedDiagnostic unknownBuiltinDiagnostic(String source, Ast.Call call) {
+  private static Diagnostic unknownBuiltinDiagnostic(String source, Ast.Call call) {
     int end = call.span().orElseThrow().endOffset() - 1;
     int line = 1 + (int) source.substring(0, end).chars().filter(value -> value == '\n').count();
-    int column = end - source.lastIndexOf('\n', end);
-    return new PositionedDiagnostic(
-        new Diagnostic(line, "Unknown built-in function: " + call.name()), column);
+    return new Diagnostic(line, MooParser.UNKNOWN_BUILTIN + call.name());
   }
 
   private static String programmingDiagnostic(String parserMessage) {
@@ -187,7 +177,7 @@ public final class MooCompiler {
       case "invalid assignment target" -> "Illegal expression on left side of assignment.";
       case "unreachable except clause" -> "Unreachable EXCEPT clause";
       case "too many except clauses" -> "Too many EXCEPT clauses (max. 255)";
-      default -> "syntax error";
+      default -> parserMessage.startsWith(MooParser.UNKNOWN_BUILTIN) ? parserMessage : "syntax error";
     };
   }
 
@@ -328,8 +318,7 @@ public final class MooCompiler {
           instructions,
           firstImplicitInstruction,
           instructions.size(),
-          instructions.size() == 2
-              ? 1 : instructions.get(firstImplicitInstruction - 1).sourceLine());
+          line);
     }
     List<String> names = new ArrayList<>(variables.names());
     List<String> spellings = new ArrayList<>(variables.spellings());
@@ -788,7 +777,6 @@ public final class MooCompiler {
     }
     if (statement instanceof Ast.Fork forkStatement) {
       int vectorIndex = forkVectors.size();
-      int forkLine = line;
       compileExpression(forkStatement.delay(), instructions);
       line++;
       List<Instruction> childInstructions = new ArrayList<>();
@@ -803,9 +791,8 @@ public final class MooCompiler {
             childInstructions,
             firstImplicitInstruction,
             childInstructions.size(),
-            childInstructions.size() == 2
-                ? forkLine
-                : childInstructions.get(firstImplicitInstruction - 1).sourceLine());
+            // The end of the body is listed at the endfork line (decompile.cc find_hot_node).
+            line);
       }
       forkVectors.add(
           new BytecodeProgram(

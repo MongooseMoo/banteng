@@ -151,14 +151,12 @@ public final class VmState {
   void abortTickExhaustion() {
     dropUncaughtReport();
     pendingError = Optional.empty();
-    effects.stageOutput("Task ran out of ticks");
     outcome = Outcome.ABORTED;
   }
 
   void abortSecondsExhaustion() {
     dropUncaughtReport();
     pendingError = Optional.empty();
-    effects.stageOutput("Task ran out of seconds");
     outcome = Outcome.SECONDS_EXHAUSTED;
   }
 

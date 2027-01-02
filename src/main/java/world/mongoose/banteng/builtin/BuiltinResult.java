@@ -80,6 +80,11 @@ public sealed interface BuiltinResult {
     }
   }
 
+  /** Host work that something counts from when a thread is given it until it ends. */
+  interface CountedWork extends Callable<BuiltinResult> {
+    void starting();
+  }
+
   /** Suspends until bounded host work completes. */
   record HostWork(Callable<BuiltinResult> work) implements BuiltinResult {
     public HostWork {

@@ -1,5 +1,6 @@
 package world.mongoose.banteng.builtin.family;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
 
 /**
@@ -8,6 +9,10 @@ import java.math.BigInteger;
  * the index just past the text it consumed; an end equal to the start means nothing was read.
  */
 final class CNumberScan {
+  /** The least decimal that rounds to a normal double: 2^-1022 less half the spacing below it. */
+  private static final BigDecimal LEAST_NORMAL =
+      new BigDecimal(Double.MIN_NORMAL).subtract(new BigDecimal(Double.MIN_VALUE).divide(new BigDecimal(4)));
+
   private CNumberScan() {}
 
   /** A scanned integer and the index after it. */
@@ -77,6 +82,36 @@ final class CNumberScan {
       return Long.MIN_VALUE;
     }
     return (long) value;
+  }
+
+  /** The same for an {@code (int) double} cast (cvttsd2si with a 32-bit result). */
+  static int truncateToInt(double value) {
+    return value > -0x1p31 - 1 && value < 0x1p31 ? (int) value : Integer.MIN_VALUE;
+  }
+
+  /**
+   * Whether glibc's strtod sets ERANGE for a whole decimal number it read as {@code value}: when it
+   * overflows, or when it is inexact and, rounded to 53 bits, still below the normal range.
+   */
+  static boolean isRangeError(String decimal, double value) {
+    double magnitude = Math.abs(value);
+    if (magnitude > Double.MIN_NORMAL) {
+      return Double.isInfinite(magnitude);
+    }
+    if (magnitude == 0.0) {
+      for (int index = 0; index < decimal.length(); index++) {
+        char character = decimal.charAt(index);
+        if (character == 'e' || character == 'E') {
+          return false;
+        }
+        if (character >= '1' && character <= '9') {
+          return true;
+        }
+      }
+      return false;
+    }
+    BigDecimal exact = new BigDecimal(decimal).abs();
+    return exact.compareTo(new BigDecimal(magnitude)) != 0 && exact.compareTo(LEAST_NORMAL) < 0;
   }
 
   private static DoubleScan unsignedDouble(String text, int start) {

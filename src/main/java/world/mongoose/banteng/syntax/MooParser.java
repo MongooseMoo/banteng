@@ -4,6 +4,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import world.mongoose.banteng.syntax.MooLexer.Token;
 import world.mongoose.banteng.syntax.MooLexer.TokenKind;
@@ -24,10 +25,15 @@ public final class MooParser {
   private static final int UNARY_PRECEDENCE = 11;
   private static final int POSTFIX_PRECEDENCE = 12;
   private static final int MAX_EXPRESSION_DEPTH = 256;
+  /** Begins the diagnostic for a call to a function that does not exist. */
+  public static final String UNKNOWN_BUILTIN = "Unknown built-in function: ";
+  /** Stands in for a target already reported; a program with a diagnostic is never compiled. */
+  private static final Ast.AssignmentTarget INVALID_TARGET = new Ast.VariableTarget("invalid");
 
   private final MooLexer lexer;
   private final UnaryOperator<Ast.Call> builtinCall;
   private final UnaryOperator<String> variableName;
+  private final Predicate<String> knownBuiltin;
   private Token current;
   private int previousEndOffset;
   private int indexDepth;
@@ -37,16 +43,17 @@ public final class MooParser {
 
   private MooParser(String source) {
     this(source, Integer.MAX_VALUE, UnaryOperator.identity(), UnaryOperator.identity(),
-        (line, word) -> {});
+        (line, word) -> {}, name -> true);
   }
 
   private MooParser(String source, int languageVersion, UnaryOperator<Ast.Call> builtinCall,
-      UnaryOperator<String> variableName, OldKeyword oldKeyword) {
+      UnaryOperator<String> variableName, OldKeyword oldKeyword, Predicate<String> knownBuiltin) {
     // Toast's parser reads programs a line at a time and its getch yields '\n' after every line,
     // the last included, so end of input comes after one more newline (code.cc, parser.y).
     lexer = new MooLexer(source + "\n", languageVersion, oldKeyword);
     this.builtinCall = builtinCall;
     this.variableName = variableName;
+    this.knownBuiltin = knownBuiltin;
     current = lexer.next();
   }
 
@@ -68,7 +75,8 @@ public final class MooParser {
   public static Ast.Program parseStored(String source, int languageVersion,
       UnaryOperator<Ast.Call> builtinCall, UnaryOperator<String> variableName,
       OldKeyword oldKeyword) {
-    return new MooParser(source, languageVersion, builtinCall, variableName, oldKeyword)
+    return new MooParser(source, languageVersion, builtinCall, variableName, oldKeyword,
+            name -> true)
         .parseProgram();
   }
 
@@ -77,10 +85,14 @@ public final class MooParser {
     return MooLexer.isErrorName(value);
   }
 
-  /** Parses one verb body while collecting every recoverable source diagnostic. */
-  public static ParseResult parseResult(String source) {
+  /**
+   * Parses one verb body while collecting every recoverable source diagnostic, calls to functions
+   * {@code knownBuiltin} rejects included.
+   */
+  public static ParseResult parseResult(String source, Predicate<String> knownBuiltin) {
     try {
-      return new MooParser(source).parseProgramResult();
+      return new MooParser(source, Integer.MAX_VALUE, UnaryOperator.identity(),
+          UnaryOperator.identity(), (line, word) -> {}, knownBuiltin).parseProgramResult();
     } catch (ParseException error) {
       return new ParseResult(
           Optional.of(new Ast.Program(List.of())),
@@ -105,7 +117,7 @@ public final class MooParser {
   }
 
   private Ast.Program parseProgram() {
-    reportUnclosedString();
+    reportLexicalError();
     List<Ast.Statement> statements = parseStatementsUntil(TokenKind.EOF);
     expect(TokenKind.EOF, "end of source");
     return new Ast.Program(statements);
@@ -115,7 +127,7 @@ public final class MooParser {
     List<Ast.Statement> statements = new ArrayList<>();
     List<ParseDiagnostic> diagnostics = new ArrayList<>();
     recoveringDiagnostics = diagnostics;
-    reportUnclosedString();
+    reportLexicalError();
     while (current.kind() != TokenKind.EOF) {
       if (current.kind() == TokenKind.SEMICOLON) {
         advance();
@@ -164,15 +176,11 @@ public final class MooParser {
 
   private List<Ast.Statement> parseStatementsUntil(TokenKind... terminators) {
     List<Ast.Statement> statements = new ArrayList<>();
-    int diagnosticCountAtStart =
-        recoveringDiagnostics == null ? 0 : recoveringDiagnostics.size();
     while (!isTerminator(terminators)) {
       if (current.kind() == TokenKind.EOF) {
         if (recoveringDiagnostics != null) {
-          if (recoveringDiagnostics.size() == diagnosticCountAtStart) {
-            recoveringDiagnostics.add(
-                new ParseDiagnostic(current.line(), current.column(), "unexpected end of source"));
-          }
+          recoveringDiagnostics.add(
+              new ParseDiagnostic(current.line(), current.column(), "unexpected end of source"));
           return List.copyOf(statements);
         }
         throw error("unexpected end of source");
@@ -537,8 +545,8 @@ public final class MooParser {
         try {
           double value = Double.parseDouble(token.lexeme());
           if (!Double.isFinite(value)) {
-            throw error(
-                token, "non-finite float literal", new NumberFormatException(token.lexeme()));
+            reportRecoverable(token, "non-finite float literal");
+            value = 0.0;
           }
           yield new Ast.FloatLiteral(
               value,
@@ -595,7 +603,7 @@ public final class MooParser {
       case LEFT_BRACKET -> parseMapLiteral();
       case CARET -> {
         if (indexDepth == 0) {
-          throw error("'^' is only valid inside an index expression");
+          reportRecoverable(token, "'^' is only valid inside an index expression");
         }
         advance();
         yield new Ast.FirstIndex(
@@ -653,11 +661,11 @@ public final class MooParser {
     Token dollar = current;
     advance();
     if (current.kind() != TokenKind.IDENTIFIER) {
-      if (indexDepth > 0) {
-        return new Ast.LastIndex(Optional.of(new Ast.SourceSpan(
-            dollar.startOffset(), dollar.endOffset(), dollar.line(), dollar.column())));
+      if (indexDepth == 0) {
+        reportRecoverable(dollar, "'$' is only valid inside an index expression");
       }
-      throw error(dollar, "'$' is only valid inside an index expression");
+      return new Ast.LastIndex(Optional.of(new Ast.SourceSpan(
+          dollar.startOffset(), dollar.endOffset(), dollar.line(), dollar.column())));
     }
     String property = expect(TokenKind.IDENTIFIER, "system property name").lexeme();
     advance();
@@ -831,6 +839,9 @@ public final class MooParser {
     }
     Token rightParen = current;
     expectAndAdvance(TokenKind.RIGHT_PAREN, "')' after call arguments");
+    if (recoveringDiagnostics != null && !knownBuiltin.test(identifier.name())) {
+      reportRecoverable(rightParen, UNKNOWN_BUILTIN + identifier.name());
+    }
     return builtinCall.apply(new Ast.Call(
         identifier.name(),
         arguments,
@@ -920,11 +931,13 @@ public final class MooParser {
             && splice.value() instanceof Ast.Identifier identifier) {
           elements.add(new Ast.ScatterElement(identifier.name(), true, false, Optional.empty()));
         } else {
-          throw error("scatter assignment requires variable targets");
+          reportRecoverable(current, "scatter assignment requires variable targets");
+          return INVALID_TARGET;
         }
       }
       if (elements.isEmpty()) {
-        throw error("scatter assignment requires at least one target");
+        reportRecoverable(current, "scatter assignment requires at least one target");
+        return INVALID_TARGET;
       }
       boolean seenRest = false;
       for (Ast.ScatterElement element : elements) {
@@ -936,11 +949,12 @@ public final class MooParser {
         }
       }
       if (elements.size() > 255) {
-        throw error("scatter assignment has too many targets");
+        reportRecoverable(current, "scatter assignment has too many targets");
       }
       return new Ast.ScatterTarget(elements);
     }
-    throw error("invalid assignment target");
+    reportRecoverable(current, "invalid assignment target");
+    return INVALID_TARGET;
   }
 
   private void validateIndexedTarget(Ast.Expression expression) {
@@ -948,7 +962,7 @@ public final class MooParser {
       expression = index.collection();
     }
     if (!(expression instanceof Ast.Identifier || expression instanceof Ast.PropertyAccess)) {
-      throw error("invalid assignment target");
+      reportRecoverable(current, "invalid assignment target");
     }
   }
 
@@ -1054,16 +1068,22 @@ public final class MooParser {
   private void advance() {
     previousEndOffset = current.endOffset();
     current = lexer.next();
-    reportUnclosedString();
+    reportLexicalError();
   }
 
   /**
-   * Toast's lexer reports "Missing quote" when it reads the token, before the grammar sees it,
-   * so an unclosed string the parser then rejects still has its diagnostic (parser.y yylex).
+   * Toast's lexer reports its errors when it reads the token, before the grammar sees it, so an
+   * unclosed string the parser then rejects still has its diagnostic. An unclosed comment and a
+   * malformed number also end the program there: yylex returns the end-of-input token, which is a
+   * syntax error of its own inside a statement (parser.y yylex).
    */
-  private void reportUnclosedString() {
+  private void reportLexicalError() {
     if (current.kind() == TokenKind.UNCLOSED_STRING) {
       reportRecoverable(current, "unterminated string literal");
+    } else if (current.kind() == TokenKind.MALFORMED) {
+      reportRecoverable(current, current.lexeme());
+      current = new Token(TokenKind.EOF, "", current.line(), current.column(),
+          current.startOffset(), current.endOffset());
     }
   }
 
