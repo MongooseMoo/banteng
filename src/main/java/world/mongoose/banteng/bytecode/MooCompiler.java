@@ -4,13 +4,16 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import world.mongoose.banteng.bytecode.BytecodeProgram.AstPath;
 import world.mongoose.banteng.bytecode.BytecodeProgram.HandlerSpec;
 import world.mongoose.banteng.bytecode.BytecodeProgram.Instruction;
@@ -45,11 +48,53 @@ public final class MooCompiler {
     return compile(MooParser.parse(source));
   }
 
-  /** Loads a stored program, warning and rewriting calls to absent builtins. */
-  public BytecodeProgram compileStored(
-      String source, Predicate<String> knownBuiltin, Consumer<Diagnostic> warning) {
+  /**
+   * Loads a program stored by a server of {@code languageVersion}, warning and rewriting calls to
+   * absent builtins. A word that became a keyword since then is still a name in it (Toast
+   * parser.y parse_program): the first such use is warned of, and variables of such a name get
+   * underscores added until no other variable has the name.
+   */
+  public BytecodeProgram compileStored(String source, int languageVersion,
+      Predicate<String> knownBuiltin, Consumer<Diagnostic> warning) {
     internLiterals = true;
-    return compile(MooParser.parse(source, call -> {
+    List<Diagnostic> oldNames = new ArrayList<>();
+    Ast.Program program = MooParser.parseStored(source, languageVersion,
+        knownBuiltins(source, knownBuiltin, warning), name -> name, (line, word) -> {
+          if (oldNames.isEmpty()) {
+            oldNames.add(new Diagnostic(line, "Renaming old use of new keyword: " + word));
+            warning.accept(oldNames.getFirst());
+          }
+        });
+    if (!oldNames.isEmpty()) {
+      Map<String, String> renamed = renamedVariables(LayoutCompiler.variables(program));
+      program = MooParser.parseStored(source, languageVersion,
+          knownBuiltins(source, knownBuiltin, repeated -> {}),
+          name -> renamed.getOrDefault(name.toLowerCase(java.util.Locale.ROOT), name),
+          (line, word) -> {});
+    }
+    return compile(program);
+  }
+
+  private static Map<String, String> renamedVariables(LayoutCompiler.Variables variables) {
+    Map<String, String> renamed = new HashMap<>();
+    Set<String> used = new HashSet<>(variables.names());
+    for (int slot = 0; slot < variables.names().size(); slot++) {
+      String name = variables.names().get(slot);
+      if (!MooParser.isErrorName(name)) continue;
+      StringBuilder replacement = new StringBuilder(variables.spellings().get(slot));
+      String folded;
+      do {
+        folded = replacement.append('_').toString().toLowerCase(java.util.Locale.ROOT);
+      } while (used.contains(folded));
+      used.add(folded);
+      renamed.put(name, replacement.toString());
+    }
+    return renamed;
+  }
+
+  private static UnaryOperator<Ast.Call> knownBuiltins(
+      String source, Predicate<String> knownBuiltin, Consumer<Diagnostic> warning) {
+    return call -> {
       if (knownBuiltin.test(call.name())) {
         return call;
       }
@@ -58,7 +103,7 @@ public final class MooCompiler {
       arguments.add(new Ast.StringLiteral(call.name()));
       arguments.addAll(call.arguments());
       return new Ast.Call("call_function", arguments, call.span());
-    }));
+    };
   }
 
   /** Parses and compiles one MOO verb body while retaining user-facing diagnostics. */

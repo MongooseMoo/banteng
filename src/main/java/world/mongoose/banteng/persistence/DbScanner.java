@@ -3,19 +3,45 @@ package world.mongoose.banteng.persistence;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.value.MooValue.StringValue;
 
 /** Shared line-oriented primitives for LambdaMOO database readers. */
 final class DbScanner implements Closeable {
+  /** What C strtod and strtoll take from the front of a line. */
+  private static final Pattern FLOAT_PREFIX =
+      Pattern.compile("\\s*([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?)");
+  private static final Pattern INTEGER_PREFIX = Pattern.compile("\\s*([+-]?\\d+)");
+
   private final InputStream input;
+  /** Hears of numbers and values that cannot be read whole; without it they end the reading. */
+  private final @Nullable Consumer<String> log;
   private final byte[] buffer = new byte[64 * 1024];
   private int position;
   private int limit;
   private boolean skipLineFeed;
+  /** Where in the file the buffer's first byte is. */
+  private long bufferStart;
 
+  /** Reads strictly: a damaged number or an unknown type is an error. */
   DbScanner(InputStream input) {
+    this(input, null);
+  }
+
+  /** Reads damaged values as Toast db_io.cc does, telling {@code log} of each. */
+  DbScanner(InputStream input, @Nullable Consumer<String> log) {
     this.input = input;
+    this.log = log;
+  }
+
+  /** Reports a value whose type is not known; Toast dbio_read_var then reads it as 0. */
+  void unknownType(int tag) throws IOException {
+    if (log == null) throw malformed("unsupported value tag " + tag);
+    log.accept("DBIO_READ_VAR: Unknown type (" + tag + ") at DB file pos. "
+        + (bufferStart + position));
   }
 
   @Override
@@ -67,8 +93,9 @@ final class DbScanner implements Closeable {
   }
 
   private boolean fill() throws IOException {
+    bufferStart += limit;
     position = 0;
-    limit = input.read(buffer);
+    limit = Math.max(0, input.read(buffer));
     return limit > 0;
   }
 
@@ -97,7 +124,29 @@ final class DbScanner implements Closeable {
       return value;
     }
     String line = requiredLine(this, field);
-    return integer ? parseInt(line, field) : parseLong(line, field);
+    if (log == null) return integer ? parseInt(line, field) : parseLong(line, field);
+    return leadingInteger(line, log);
+  }
+
+  /** The number C strtoll finds at the front of a line, as Toast db_io.cc dbio_read_num. */
+  private long leadingInteger(String line, Consumer<String> warnings) {
+    Matcher number = INTEGER_PREFIX.matcher(line);
+    boolean found = number.lookingAt();
+    if (!found || number.start(1) > 0 || number.end() < line.length()) {
+      badNumber("DBIO_READ_NUM", line, warnings);
+    }
+    if (!found) return 0;
+    String digits = number.group(1);
+    try {
+      return Long.parseLong(digits);
+    } catch (NumberFormatException tooLong) {
+      return digits.startsWith("-") ? Long.MIN_VALUE : Long.MAX_VALUE;
+    }
+  }
+
+  private void badNumber(String reader, String line, Consumer<String> warnings) {
+    warnings.accept(reader + ": Bad number: \"" + line + "\n\" at file pos. "
+        + (bufferStart + position));
   }
 
   StringValue readStringValue() throws IOException {
@@ -150,11 +199,13 @@ final class DbScanner implements Closeable {
 
   static double readDouble(DbScanner input, String field) throws IOException {
     String text = requiredLine(input, field);
-    try {
-      return Double.parseDouble(text);
-    } catch (NumberFormatException error) {
-      throw malformed("invalid " + field + ": " + text, error);
+    Matcher number = FLOAT_PREFIX.matcher(text);
+    boolean found = number.lookingAt();
+    if (!found || number.start(1) > 0 || number.end() < text.length()) {
+      if (input.log == null) throw malformed("invalid " + field + ": " + text);
+      input.badNumber("DBIO_READ_FLOAT", text, input.log);
     }
+    return found ? Double.parseDouble(number.group(1)) : 0.0;
   }
 
   static void requireExact(DbScanner input, String expected, String field) throws IOException {

@@ -234,7 +234,7 @@ public final class LambdaMooV17Codec implements DbCodec {
   public Checkpoint read(Path database) throws IOException {
     Objects.requireNonNull(database, "database");
     try (DbScanner input =
-        new DbScanner(Files.newInputStream(database))) {
+        new DbScanner(Files.newInputStream(database), verbCompiler.log())) {
       requireExact(input, HEADER, "v17 header");
       int playerCount = readCount(input, "player count");
       List<Long> players = new ArrayList<>(playerCount);
@@ -247,11 +247,11 @@ public final class LambdaMooV17Codec implements DbCodec {
       List<MooValue> pendingFinalization = new ArrayList<>(pendingCount);
       for (int index = 0; index < pendingCount; index++) {
         pendingFinalization.add(
-            readValue(input, context, "pending finalization value " + (index + 1)));
+            readValue(input, context));
       }
       TaskSectionReader.Tail taskTail = new TaskSectionReader(17,
-          (reader, tag, location) -> readValue(reader, tag, context, location),
-          value -> encodedObjectNumber(value, context)).read(input);
+          (reader, tag, location) -> readValue(reader, tag, context),
+          value -> encodedObjectNumber(value, context), verbCompiler).read(input);
       List<DurableTask> tasks = taskTail.tasks();
       List<ActiveConnection> activeConnections = taskTail.connections();
 
@@ -836,8 +836,8 @@ public final class LambdaMooV17Codec implements DbCodec {
     int locationTag = readInt(input, locationField + " tag");
     long location = locationTag == V17Format.ValueTag.OBJECT.code()
         ? readLong(input, "object value")
-        : requireObject(readValue(input, locationTag, context, locationField), locationField);
-    MooValue lastMove = readValue(input, context, field + " last move");
+        : requireObject(readValue(input, locationTag, context), locationField);
+    MooValue lastMove = readValue(input, context);
     List<Long> contents = readObjectLinks(input, context, field + " contents", false);
     List<Long> parents = readObjectLinks(input, context, field + " parents", true);
     List<Long> children = readObjectLinks(input, context, field + " children", false);
@@ -868,11 +868,7 @@ public final class LambdaMooV17Codec implements DbCodec {
             new RawPropertySlot(
                 tag == V17Format.ValueTag.CLEAR.code()
                     ? null
-                    : readValue(
-                        input,
-                        tag,
-                        context,
-                        field + " property slot " + index + " value"),
+                    : readValue(input, tag, context),
                 tag == V17Format.ValueTag.CLEAR.code(),
                 readLong(input, "property owner"),
                 readInt(input, "property permissions")));
@@ -1240,60 +1236,27 @@ public final class LambdaMooV17Codec implements DbCodec {
 
 
 
-  private static MooValue readValue(
-      DbScanner input, ReadContext context, String location) throws IOException {
-    int tag = readInt(input, location + " tag");
-    return readValue(input, tag, context, location);
+  private static MooValue readValue(DbScanner input, ReadContext context) throws IOException {
+    return readValue(input, readInt(input, "value tag"), context);
   }
 
-  private static MooValue readValue(
-      DbScanner input, int tag, ReadContext context, String location) throws IOException {
-    Optional<MooValue> common =
-        ValueTagDecoder.readCommon(
-            input,
-            tag,
-            (nestedInput, index) ->
-                readValue(
-                    nestedInput,
-                    context,
-                    location + " list element " + (index + 1)));
-    if (common.isPresent()) {
-      return common.orElseThrow();
-    }
-    return switch (V17Format.ValueTag.fromCode(tag)) {
-      case MAP -> {
-        int count = readCount(input, "map count");
-        MapValue.Builder values = new MapValue.Builder();
-        for (int index = 0; index < count; index++) {
-          MooValue key =
-              readValue(input, context, location + " map entry " + (index + 1) + " key");
-          MooValue value =
-              readValue(input, context, location + " map entry " + (index + 1) + " value");
-          if (!values.add(key, value)) {
-            throw malformed("duplicate map key in v17 value");
-          }
-        }
-        yield values.build();
+  private static MooValue readValue(DbScanner input, int tag, ReadContext context)
+      throws IOException {
+    return ValueTagDecoder.read(input, tag, (reader, reference) -> {
+      if (reference == V17Format.ValueTag.WAIF) return readWaif(reader, context);
+      long objectId = readLong(reader, "anonymous object reference");
+      if (objectId == -1) {
+        return context.invalidAnonymous;
       }
-      case ANONYMOUS -> {
-        long objectId = readLong(input, "anonymous object reference");
-        if (objectId == -1) {
-          yield context.invalidAnonymous;
-        }
-        if (objectId < 0) {
-          throw malformed("invalid anonymous object reference #" + objectId);
-        }
-        yield context.anonymousById.computeIfAbsent(
-            objectId, ignored -> new AnonymousObjectValue());
+      if (objectId < 0) {
+        throw malformed("invalid anonymous object reference #" + objectId);
       }
-      case WAIF -> readWaif(input, context, location);
-      case BOOLEAN -> BooleanValue.of(readLong(input, "boolean value") != 0);
-      case null, default -> throw malformed("unsupported v17 value tag " + tag + " at " + location);
-    };
+      return context.anonymousById.computeIfAbsent(
+          objectId, ignored -> new AnonymousObjectValue());
+    });
   }
 
-  private static WaifValue readWaif(
-      DbScanner input, ReadContext context, String location) throws IOException {
+  private static WaifValue readWaif(DbScanner input, ReadContext context) throws IOException {
     String header = requiredLine(input, "WAIF identity header");
     if (header.length() < 3 || header.charAt(1) != ' ') {
       throw malformed("invalid WAIF identity header: " + header);
@@ -1326,8 +1289,7 @@ public final class LambdaMooV17Codec implements DbCodec {
       if (propertyIndex < 0 || propertyIndex >= propertyCount) {
         throw malformed("WAIF property index is out of range: " + propertyIndex);
       }
-      MooValue value =
-          readValue(input, context, location + " WAIF property " + propertyIndex);
+      MooValue value = readValue(input, context);
       if (overrides.putIfAbsent(propertyIndex, value) != null) {
         throw malformed("duplicate WAIF property index " + propertyIndex);
       }
@@ -1352,7 +1314,7 @@ public final class LambdaMooV17Codec implements DbCodec {
       return parent == -1 ? List.of() : List.of(parent);
     }
     if (tag != V17Format.ValueTag.LIST.code()) {
-      readValue(input, tag, context, field);
+      readValue(input, tag, context);
       throw malformed(field + " must be a list");
     }
     int count = readCount(input, "list count");
@@ -1369,7 +1331,7 @@ public final class LambdaMooV17Codec implements DbCodec {
       if (elementTag == V17Format.ValueTag.OBJECT.code()) {
         result.add(readLong(input, "object value"));
       } else {
-        readValue(input, elementTag, context, field + " list element " + (index + 1));
+        readValue(input, elementTag, context);
         invalidElement = true;
       }
     }

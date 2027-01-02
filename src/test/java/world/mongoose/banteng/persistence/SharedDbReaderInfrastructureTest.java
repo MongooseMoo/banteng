@@ -6,13 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
-import world.mongoose.banteng.value.MooValue.BooleanValue;
+import world.mongoose.banteng.value.MooValue.FloatValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
 import world.mongoose.banteng.value.MooValue.ListValue;
 import world.mongoose.banteng.value.MooValue.MapValue;
@@ -52,29 +52,61 @@ final class SharedDbReaderInfrastructureTest {
   }
 
   @Test
-  void v5ValueModeOwnsTheSharedSubsetAndDiagnostics() throws IOException {
+  void v5ValuesAreEverythingButReferencesIntoTheDatabase() throws IOException {
     MooValue decoded = ValueTagDecoder.readV5(input("4\n2\n0\n7\n1\n8\n"));
 
     assertEquals(new ListValue(List.of(new IntegerValue(7), new ObjectValue(8))), decoded);
     IOException unsupported =
-        assertThrows(IOException.class, () -> ValueTagDecoder.readV5(input("10\n0\n")));
-    assertEquals("unsupported v5 value tag 10", unsupported.getMessage());
+        assertThrows(IOException.class, () -> ValueTagDecoder.readV5(input("12\n0\n")));
+    assertEquals("unsupported v5 value tag 12", unsupported.getMessage());
   }
 
   @Test
-  void sharedContainerRecursionReentersTheV17ExtensionDecoder() throws IOException {
+  void nestedCollectionsReachTheReaderOfDatabaseReferences() throws IOException {
     AnonymousObjectValue anonymous = new AnonymousObjectValue();
     AtomicLong decodedObjectId = new AtomicLong(-1);
-    ValueTagDecoder.NestedValueDecoder nested =
-        input -> readTestV17Value(input, anonymous, decodedObjectId);
 
-    MooValue decoded =
-        ValueTagDecoder.readCommon(input("1\n10\n1\n2\nanon\n12\n17\n"), 4, nested)
-            .orElseThrow();
+    MooValue decoded = ValueTagDecoder.read(
+        input("2\n10\n1\n2\nanon\n12\n17\n4\n0\n"), 4, (input, tag) -> {
+          assertEquals(V17Format.ValueTag.ANONYMOUS, tag);
+          decodedObjectId.set(DbScanner.readLong(input, "anonymous object reference"));
+          return anonymous;
+        });
 
     MapValue map = new MapValue(Map.of(string("anon"), anonymous));
-    assertEquals(new ListValue(List.of(map)), decoded);
+    assertEquals(new ListValue(List.of(map, new ListValue(List.of()))), decoded);
     assertEquals(17, decodedObjectId.get());
+  }
+
+  @Test
+  void damagedValuesKeepWhatCanBeRead() throws IOException {
+    List<String> log = new ArrayList<>();
+    DbScanner damaged = new DbScanner(new ByteArrayInputStream(
+        "4\n9\n0\nabc\n0\n12x\n1\n 3\n9\n1.5x\n9\nabc\n55\n11\n2\nkey\n0\n99999999999999999999\n0\n7\n"
+            .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)), log::add);
+
+    assertEquals(new ListValue(List.of(new IntegerValue(0), new IntegerValue(12),
+            new ObjectValue(3), new FloatValue(1.5), new FloatValue(0.0), new IntegerValue(0),
+            string("key"), new IntegerValue(Long.MAX_VALUE), new IntegerValue(7))),
+        ValueTagDecoder.readV5(damaged));
+    assertEquals(List.of(
+        "DBIO_READ_NUM: Bad number: \"abc\n\" at file pos. 10",
+        "DBIO_READ_NUM: Bad number: \"12x\n\" at file pos. 16",
+        "DBIO_READ_NUM: Bad number: \" 3\n\" at file pos. 21",
+        "DBIO_READ_FLOAT: Bad number: \"1.5x\n\" at file pos. 28",
+        "DBIO_READ_FLOAT: Bad number: \"abc\n\" at file pos. 34",
+        "DBIO_READ_VAR: Unknown type (55) at DB file pos. 37"), log);
+  }
+
+  @Test
+  void valuesMayBeNestedToAnyDepth() throws IOException {
+    int depth = 200_000;
+    MooValue value = ValueTagDecoder.readV5(input("4\n1\n".repeat(depth) + "0\n7\n"));
+
+    for (int level = 0; level < depth; level++) {
+      value = ((ListValue) value).elements().getFirst();
+    }
+    assertEquals(new IntegerValue(7), value);
   }
 
   @Test
@@ -88,34 +120,6 @@ final class SharedDbReaderInfrastructureTest {
     assertEquals(4, verb.owner());
     assertEquals(5, verb.permissions());
     assertEquals(6, verb.preposition());
-  }
-
-  private static MooValue readTestV17Value(
-      DbScanner input, AnonymousObjectValue anonymous, AtomicLong decodedObjectId)
-      throws IOException {
-    int tag = DbScanner.readInt(input, "value tag");
-    ValueTagDecoder.NestedValueDecoder nested =
-        nestedInput -> readTestV17Value(nestedInput, anonymous, decodedObjectId);
-    Optional<MooValue> common = ValueTagDecoder.readCommon(input, tag, nested);
-    if (common.isPresent()) {
-      return common.orElseThrow();
-    }
-    return switch (tag) {
-      case 10 -> {
-        int count = DbScanner.readCount(input, "map count");
-        MapValue map = new MapValue(Map.of());
-        for (int index = 0; index < count; index++) {
-          map = map.with(nested.read(input), nested.read(input));
-        }
-        yield map;
-      }
-      case 12 -> {
-        decodedObjectId.set(DbScanner.readLong(input, "anonymous object reference"));
-        yield anonymous;
-      }
-      case 14 -> BooleanValue.of(DbScanner.readLong(input, "boolean value") != 0);
-      default -> throw DbScanner.malformed("unsupported test v17 value tag " + tag);
-    };
   }
 
   @Test

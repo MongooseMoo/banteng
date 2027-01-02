@@ -27,6 +27,7 @@ public final class MooParser {
 
   private final MooLexer lexer;
   private final UnaryOperator<Ast.Call> builtinCall;
+  private final UnaryOperator<String> variableName;
   private Token current;
   private int previousEndOffset;
   private int indexDepth;
@@ -35,14 +36,17 @@ public final class MooParser {
   private @Nullable List<ParseDiagnostic> recoveringDiagnostics = null;
 
   private MooParser(String source) {
-    this(source, UnaryOperator.identity());
+    this(source, Integer.MAX_VALUE, UnaryOperator.identity(), UnaryOperator.identity(),
+        (line, word) -> {});
   }
 
-  private MooParser(String source, UnaryOperator<Ast.Call> builtinCall) {
+  private MooParser(String source, int languageVersion, UnaryOperator<Ast.Call> builtinCall,
+      UnaryOperator<String> variableName, OldKeyword oldKeyword) {
     // Toast's parser reads programs a line at a time and its getch yields '\n' after every line,
     // the last included, so end of input comes after one more newline (code.cc, parser.y).
-    lexer = new MooLexer(source + "\n");
+    lexer = new MooLexer(source + "\n", languageVersion, oldKeyword);
     this.builtinCall = builtinCall;
+    this.variableName = variableName;
     current = lexer.next();
   }
 
@@ -51,9 +55,26 @@ public final class MooParser {
     return new MooParser(source).parseProgram();
   }
 
-  /** Parses stored source with the database loader's builtin resolution rules. */
-  public static Ast.Program parse(String source, UnaryOperator<Ast.Call> builtinCall) {
-    return new MooParser(source, builtinCall).parseProgram();
+  /** Hears of a name that a later language version made a keyword. */
+  @FunctionalInterface
+  public interface OldKeyword {
+    void found(int line, String word);
+  }
+
+  /**
+   * Parses source stored by a server of {@code languageVersion} with the database loader's builtin
+   * resolution rules, giving each variable the name that {@code variableName} makes of it.
+   */
+  public static Ast.Program parseStored(String source, int languageVersion,
+      UnaryOperator<Ast.Call> builtinCall, UnaryOperator<String> variableName,
+      OldKeyword oldKeyword) {
+    return new MooParser(source, languageVersion, builtinCall, variableName, oldKeyword)
+        .parseProgram();
+  }
+
+  /** Whether {@code value} is an error's name in any letter case. */
+  public static boolean isErrorName(String value) {
+    return MooLexer.isErrorName(value);
   }
 
   /** Parses one verb body while collecting every recoverable source diagnostic. */
@@ -235,7 +256,7 @@ public final class MooParser {
     advance();
     Optional<String> loopVariable = Optional.empty();
     if (current.kind() == TokenKind.IDENTIFIER) {
-      loopVariable = Optional.of(current.lexeme());
+      loopVariable = Optional.of(variableName.apply(current.lexeme()));
       advance();
     }
     Ast.Expression condition = parseParenthesizedExpression("while");
@@ -246,11 +267,13 @@ public final class MooParser {
 
   private Ast.For parseFor() {
     advance();
-    String variable = expect(TokenKind.IDENTIFIER, "loop variable").lexeme();
+    String variable =
+        variableName.apply(expect(TokenKind.IDENTIFIER, "loop variable").lexeme());
     advance();
     Optional<String> indexVariable = Optional.empty();
     if (match(TokenKind.COMMA)) {
-      indexVariable = Optional.of(expect(TokenKind.IDENTIFIER, "loop index variable").lexeme());
+      indexVariable = Optional.of(
+          variableName.apply(expect(TokenKind.IDENTIFIER, "loop index variable").lexeme()));
       advance();
     }
     expectAndAdvance(TokenKind.IN, "in");
@@ -274,7 +297,7 @@ public final class MooParser {
     advance();
     Optional<String> loopVariable = Optional.empty();
     if (current.kind() == TokenKind.IDENTIFIER) {
-      loopVariable = Optional.of(current.lexeme());
+      loopVariable = Optional.of(variableName.apply(current.lexeme()));
       advance();
     }
     Token semicolon = current;
@@ -294,7 +317,7 @@ public final class MooParser {
     advance();
     Optional<String> loopVariable = Optional.empty();
     if (current.kind() == TokenKind.IDENTIFIER) {
-      loopVariable = Optional.of(current.lexeme());
+      loopVariable = Optional.of(variableName.apply(current.lexeme()));
       advance();
     }
     Token semicolon = current;
@@ -313,7 +336,7 @@ public final class MooParser {
     advance();
     Optional<String> taskIdVariable = Optional.empty();
     if (current.kind() == TokenKind.IDENTIFIER) {
-      taskIdVariable = Optional.of(current.lexeme());
+      taskIdVariable = Optional.of(variableName.apply(current.lexeme()));
       advance();
     }
     Ast.Expression delay = parseParenthesizedExpression("fork");
@@ -338,7 +361,7 @@ public final class MooParser {
       advance();
       Optional<String> variable = Optional.empty();
       if (current.kind() == TokenKind.IDENTIFIER) {
-        variable = Optional.of(current.lexeme());
+        variable = Optional.of(variableName.apply(current.lexeme()));
         advance();
       }
       expectAndAdvance(TokenKind.LEFT_PAREN, "'(' after except");
@@ -489,7 +512,7 @@ public final class MooParser {
       case IDENTIFIER -> {
         advance();
         yield new Ast.Identifier(
-            token.lexeme(),
+            variableName.apply(token.lexeme()),
             Optional.of(
                 new Ast.SourceSpan(
                     token.startOffset(), token.endOffset(), token.line(), token.column())));
@@ -679,7 +702,8 @@ public final class MooParser {
           if (match(TokenKind.EQUAL)) {
             defaultValue = Optional.of(parseExpression(ASSIGNMENT_PRECEDENCE));
           }
-          element = new Ast.ScatterElement(identifier.lexeme(), false, true, defaultValue);
+          element = new Ast.ScatterElement(
+              variableName.apply(identifier.lexeme()), false, true, defaultValue);
         } else {
           element = parseExpression(ASSIGNMENT_PRECEDENCE);
         }
