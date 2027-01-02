@@ -1,4 +1,4 @@
-package world.mongoose.banteng.builtin.family;
+package world.mongoose.banteng.value;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 

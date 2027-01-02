@@ -618,9 +618,6 @@ public final class LambdaMooV17Codec implements DbCodec {
 
   private static void writeProgramSource(
       BufferedWriter output, String source, String field) throws IOException {
-    if (source.indexOf('\r') >= 0) {
-      throw new IOException(field + " cannot contain carriage returns");
-    }
     for (String sourceLine : source.split("\\n", -1)) {
       if (sourceLine.equals(".")) {
         throw new IOException(field + " cannot contain a standalone dot line");
@@ -763,7 +760,10 @@ public final class LambdaMooV17Codec implements DbCodec {
               "string value");
       case ErrorValue error -> line(output, error.code());
       case FloatValue floating ->
-          line(output, String.format(Locale.ROOT, "%.19g", floating.value()));
+          line(output, Double.isFinite(floating.value())
+              ? String.format(Locale.ROOT, "%.19g", floating.value())
+              // C's printf writes what toliteral() does, less the ".0".
+              : floating.toLiteral().replace(".0", ""));
       case ListValue list -> {
         line(output, list.size());
         for (MooValue element : list.elements()) {
@@ -1341,8 +1341,8 @@ public final class LambdaMooV17Codec implements DbCodec {
 
   private static void lineString(BufferedWriter output, String value, String field)
       throws IOException {
-    if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
-      throw new IOException(field + " cannot contain a line break in a v17 database");
+    if (value.indexOf('\n') >= 0) {
+      throw new IOException(field + " cannot contain a newline in a v17 database");
     }
     line(output, value);
   }

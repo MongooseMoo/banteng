@@ -1,4 +1,4 @@
-package world.mongoose.banteng.builtin.family;
+package world.mongoose.banteng.value;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -8,7 +8,7 @@ import java.math.BigInteger;
  * parse_float): glibc strtoimax(base 10) and strtod in the C locale. Each returns the value and
  * the index just past the text it consumed; an end equal to the start means nothing was read.
  */
-final class CNumberScan {
+public final class CNumberScan {
   /** The least decimal that rounds to a normal double: 2^-1022 less half the spacing below it. */
   private static final BigDecimal LEAST_NORMAL =
       new BigDecimal(Double.MIN_NORMAL).subtract(new BigDecimal(Double.MIN_VALUE).divide(new BigDecimal(4)));
@@ -16,18 +16,18 @@ final class CNumberScan {
   private CNumberScan() {}
 
   /** A scanned integer and the index after it. */
-  record IntegerScan(long value, int end) {}
+  public record IntegerScan(long value, int end) {}
 
   /** A scanned double and the index after it. */
-  record DoubleScan(double value, int end) {}
+  public record DoubleScan(double value, int end) {}
 
   /** C isspace in the C locale. */
-  static boolean isSpace(char character) {
+  public static boolean isSpace(char character) {
     return character == ' ' || (character >= '\t' && character <= '\r');
   }
 
   /** strtoimax(text + start, &end, 10): saturates at the long range on overflow. */
-  static IntegerScan strtoimax(String text, int start) {
+  public static IntegerScan strtoimax(String text, int start) {
     int index = start;
     while (index < text.length() && isSpace(text.charAt(index))) {
       index++;
@@ -56,7 +56,7 @@ final class CNumberScan {
    * strtod(text + start, &end): leading whitespace, a sign, then "inf"/"infinity", "nan" with an
    * optional "(chars)", a hexadecimal float, or a decimal float, all letters case-insensitive.
    */
-  static DoubleScan strtod(String text, int start) {
+  public static DoubleScan strtod(String text, int start) {
     int index = start;
     while (index < text.length() && isSpace(text.charAt(index))) {
       index++;
@@ -77,7 +77,7 @@ final class CNumberScan {
    * The conversion Toast's {@code (Num) double} cast compiles to on x86-64 (cvttsd2si): NaN and
    * values outside the long range give Long.MIN_VALUE, others truncate toward zero.
    */
-  static long truncateToLong(double value) {
+  public static long truncateToLong(double value) {
     if (Double.isNaN(value) || value >= 0x1p63 || value < -0x1p63) {
       return Long.MIN_VALUE;
     }
@@ -85,7 +85,7 @@ final class CNumberScan {
   }
 
   /** The same for an {@code (int) double} cast (cvttsd2si with a 32-bit result). */
-  static int truncateToInt(double value) {
+  public static int truncateToInt(double value) {
     return value > -0x1p31 - 1 && value < 0x1p31 ? (int) value : Integer.MIN_VALUE;
   }
 
@@ -93,7 +93,7 @@ final class CNumberScan {
    * Whether glibc's strtod sets ERANGE for a whole decimal number it read as {@code value}: when it
    * overflows, or when it is inexact and, rounded to 53 bits, still below the normal range.
    */
-  static boolean isRangeError(String decimal, double value) {
+  public static boolean isRangeError(String decimal, double value) {
     double magnitude = Math.abs(value);
     if (magnitude > Double.MIN_NORMAL) {
       return Double.isInfinite(magnitude);

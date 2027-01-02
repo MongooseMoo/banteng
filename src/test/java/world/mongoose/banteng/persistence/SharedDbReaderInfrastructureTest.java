@@ -123,10 +123,10 @@ final class SharedDbReaderInfrastructureTest {
   }
 
   @Test
-  void readsLatin1AndCrLfAcrossBufferBoundaries() throws IOException {
+  void readsLatin1AndCarriageReturnsAcrossBufferBoundaries() throws IOException {
     String fullBuffer = "é".repeat(65535);
-    try (DbScanner input = input(fullBuffer + "\r\n-2147483648\r+7\n-9223372036854775808")) {
-      assertEquals(fullBuffer, DbScanner.requiredLine(input, "text"));
+    try (DbScanner input = input(fullBuffer + "\r\n-2147483648\n+7\n-9223372036854775808")) {
+      assertEquals(fullBuffer + "\r", DbScanner.requiredLine(input, "text"));
       assertEquals(Integer.MIN_VALUE, DbScanner.readInt(input, "int"));
       assertEquals(7, DbScanner.readInt(input, "int"));
       assertEquals(Long.MIN_VALUE, DbScanner.readLong(input, "long"));

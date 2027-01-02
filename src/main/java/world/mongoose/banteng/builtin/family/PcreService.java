@@ -257,6 +257,9 @@ final class PcreService {
     private final String source;
     private final StringBuilder translated;
     private final List<List<Integer>> javaGroups = new ArrayList<>();
+    /** PCRE's MAX_NAME_SIZE. */
+    private static final int MAX_NAME_LENGTH = 32;
+
     private final Map<Integer, String> names = new LinkedHashMap<>();
     /** Backreferences resolved once every group is known: insertion point and reference. */
     private final List<Map.Entry<Integer, String>> references = new ArrayList<>();
@@ -400,6 +403,9 @@ final class PcreService {
       }
       javaGroups.get(pcreCount).add(javaCount);
       if (name != null) {
+        if (name.length() > MAX_NAME_LENGTH) {
+          throw new PatternSyntaxException("subpattern name is too long", source, index);
+        }
         names.putIfAbsent(pcreCount, name);
       }
       frames.push(new int[] {CAPTURE});

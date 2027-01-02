@@ -64,7 +64,8 @@ public record BytecodeProgram(
 
   /** The source as databases keep it: one statement part to a line, not indented. */
   public String storedSource() {
-    return source.lines().map(String::stripLeading)
+    // Only a newline ends a line: strings in the code may hold a carriage return.
+    return java.util.Arrays.stream(source.split("\n", -1)).map(String::stripLeading)
         .collect(java.util.stream.Collectors.joining("\n"));
   }
 
