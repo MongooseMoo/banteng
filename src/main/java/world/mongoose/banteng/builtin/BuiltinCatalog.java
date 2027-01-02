@@ -184,13 +184,7 @@ public final class BuiltinCatalog {
       if (!world.isWizard(programmer)) return BuiltinResult.error(ErrorValue.E_PERM);
     }
     if (!acceptsArity(spec, arguments.size())) {
-      int minimum = spec.callShapes().stream().mapToInt(shape -> shape.required().size()).min().orElseThrow();
-      int maximum = spec.callShapes().stream().anyMatch(shape -> shape.variadic().isPresent()) ? -1
-          : spec.callShapes().stream().mapToInt(shape -> shape.required().size() + shape.optional().size()).max().orElseThrow();
-      String expected = minimum == maximum ? Integer.toString(minimum) : minimum + "-" + maximum;
-      return BuiltinResult.raised(ErrorValue.E_ARGS,
-          StringValue.of("Incorrect number of arguments (expected " + expected + "; got " + arguments.size() + ")"),
-          new IntegerValue(0));
+      return wrongArity(spec, arguments.size());
     }
     if (!accepts(spec, arguments) && !isPromotedFloatMath(spec, call)) {
       return BuiltinResult.error(ErrorValue.E_TYPE);
@@ -199,6 +193,16 @@ public final class BuiltinCatalog {
       return BuiltinResult.error(ErrorValue.E_PERM);
     }
     return spec.implementation().invoke(call);
+  }
+
+  private static BuiltinResult wrongArity(BuiltinSpec spec, int given) {
+    int minimum = spec.callShapes().stream().mapToInt(shape -> shape.required().size()).min().orElseThrow();
+    int maximum = spec.callShapes().stream().anyMatch(shape -> shape.variadic().isPresent()) ? -1
+        : spec.callShapes().stream().mapToInt(shape -> shape.required().size() + shape.optional().size()).max().orElseThrow();
+    String expected = minimum == maximum ? Integer.toString(minimum) : minimum + "-" + maximum;
+    return BuiltinResult.raised(ErrorValue.E_ARGS,
+        StringValue.of("Incorrect number of arguments (expected " + expected + "; got " + given + ")"),
+        new IntegerValue(0));
   }
 
   /** Float functions take integers too when numbers are promoted. */

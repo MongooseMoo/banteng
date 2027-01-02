@@ -48,6 +48,16 @@ final class PropertyOps {
   static void getProperty(Frame frame, VmState state, WorldTxn world) {
     MooValue name = frame.operandStack.pop();
     MooValue receiver = frame.operandStack.pop();
+    // Each kind has a method of its own: HotSpot inlines no hot method over 325 bytes.
+    if (name instanceof StringValue propertyName && receiver instanceof ObjectValue object) {
+      getObjectProperty(frame, state, world, object, propertyName.text());
+    } else {
+      getOtherProperty(frame, state, world, name, receiver);
+    }
+  }
+
+  private static void getOtherProperty(
+      Frame frame, VmState state, WorldTxn world, MooValue name, MooValue receiver) {
     if (!(name instanceof StringValue propertyName)) {
       propertyTypeMismatch(state, name, receiver, world);
       return;
@@ -126,10 +136,11 @@ final class PropertyOps {
       frame.instructionPointer++;
       return;
     }
-    if (!(receiver instanceof ObjectValue object)) {
-      propertyTypeMismatch(state, name, receiver, world);
-      return;
-    }
+    propertyTypeMismatch(state, name, receiver, world);
+  }
+
+  private static void getObjectProperty(
+      Frame frame, VmState state, WorldTxn world, ObjectValue object, String nameText) {
     if (world.object(object.value()).isEmpty()) {
       // Toast execute.cc OP_GET_PROP: an invalid object gives E_INVIND before any lookup.
       ErrorOps.raise(state, ErrorValue.E_INVIND, world);
@@ -147,7 +158,7 @@ final class PropertyOps {
     MooValue value = property != null && !property.clear() && !WorldProperty.isReservedName(nameText)
         ? property.value() : world.readObjectProperty(object.value(), nameText).orElse(null);
     if (value == null) {
-      ErrorOps.notFound(state, ErrorValue.E_PROPNF, receiver, nameText, world, true);
+      ErrorOps.notFound(state, ErrorValue.E_PROPNF, object, nameText, world, true);
       return;
     }
     frame.operandStack.push(value);

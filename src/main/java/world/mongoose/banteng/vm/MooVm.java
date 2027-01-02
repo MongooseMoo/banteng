@@ -65,16 +65,6 @@ public final class MooVm {
       VmState state, MooValue receiver, ResolvedVerb resolution, ListValue arguments,
       String name, VerbCallKind kind, Optional<MooValue> lifecycleTarget,
       Optional<BuiltinResult.Move> move, Optional<RootVerbCall> root, WorldTxn world) {
-    return callVerb(state, receiver, resolution, arguments, name, null, kind, lifecycleTarget,
-        move, root, world);
-  }
-
-  /** {@code verbValue} is what the verb's {@code verb} variable holds, if the caller has it. */
-  private static boolean callVerb(
-      VmState state, MooValue receiver, ResolvedVerb resolution, ListValue arguments,
-      String name, @Nullable StringValue verbValue, VerbCallKind kind,
-      Optional<MooValue> lifecycleTarget, Optional<BuiltinResult.Move> move,
-      Optional<RootVerbCall> root, WorldTxn world) {
     Frame caller = kind == VerbCallKind.ROOT ? null : state.currentFrame();
     VmState.ReturnMode mode = switch (kind) {
       case ROOT -> VmState.ReturnMode.ROOT;
@@ -91,7 +81,6 @@ public final class MooVm {
         ? Frame.namedSlots(program, named)
         : verbSlots(program, caller, receiver, kind == VerbCallKind.PASS
             ? caller.locals[VERB_SLOT]
-            : verbValue != null ? verbValue
             : StringValue.of(name.startsWith(":") ? name.substring(1) : name), arguments, world);
     long player = slots[PLAYER_SLOT] instanceof ObjectValue object ? object.value() : -1;
     return state.pushFrame(program, named, slots, new VmState.FrameOrigin(
@@ -104,6 +93,23 @@ public final class MooVm {
         move.isPresent() ? OptionalLong.of(move.orElseThrow().position()) : OptionalLong.empty(),
         kind == VerbCallKind.HOOK_ANONYMOUS_RECYCLE
             ? Optional.of((AnonymousObjectValue) receiver) : Optional.empty(), verb.perms().debug(), player));
+  }
+
+  /**
+   * {@link #callVerb} for a plain call in a verb, short enough for HotSpot to inline.
+   * {@code verb} is what the called verb's {@code verb} variable holds.
+   */
+  private static boolean callFromVerb(
+      VmState state, MooValue receiver, ResolvedVerb resolution, ListValue arguments,
+      String name, StringValue verb, WorldTxn world) {
+    WorldVerb called = resolution.verb();
+    MooValue[] slots = verbSlots(
+        called.program(), state.currentFrame(), receiver, verb, arguments, world);
+    return state.pushFrame(called.program(), Map.of(), slots, new VmState.FrameOrigin(
+        VmState.ReturnMode.VERB, called.owner(), receiver, resolution.location(), name,
+        called.names(), Optional.empty(), OptionalLong.empty(), OptionalLong.empty(),
+        OptionalLong.empty(), OptionalLong.empty(), Optional.empty(), called.perms().debug(),
+        ((ObjectValue) slots[PLAYER_SLOT]).value()));
   }
 
   // Toast's SLOT_ numbers (program.h), which open every program's variable table.
@@ -350,8 +356,8 @@ public final class MooVm {
         }
         frame.instructionPointer++;
         boolean named = receiverValue instanceof WaifValue || !verbName.startsWith(":");
-        if (!callVerb(state, receiverValue, resolution, arguments, lookupName,
-            named ? name : null, VerbCallKind.NORMAL, Optional.empty(), Optional.empty(), Optional.empty(), world)) {
+        if (!callFromVerb(state, receiverValue, resolution, arguments, lookupName,
+            named ? name : StringValue.of(verbName.substring(1)), world)) {
           ErrorOps.raise(state, ErrorValue.E_MAXREC, world, false);
         }
       }
@@ -442,7 +448,11 @@ public final class MooVm {
     BuiltinResult result =
         builtins.invoke(spec, builtinCall(state, world, hosts, taskId, arguments.elements(),
             frame.receiver, null));
-    applyBuiltinResult(result, frame, state, world);
+    if (result instanceof BuiltinResult.Value value) {
+      frame.operandStack.push(value.value());
+    } else {
+      applyBuiltinResult(result, frame, state, world);
+    }
   }
 
   private static Optional<String> primitivePrototypeProperty(MooValue value) {

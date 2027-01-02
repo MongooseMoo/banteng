@@ -682,12 +682,32 @@ public final class WorldTxn implements AutoCloseable {
     if (holder == null) {
       return Optional.empty();
     }
-    String normalized = propertyName.toLowerCase(Locale.ROOT);
+    if (WorldProperty.isReservedName(propertyName)) {
+      Optional<MooValue> intrinsic = readIntrinsic(holder, propertyName.toLowerCase(Locale.ROOT));
+      if (intrinsic.isPresent()) {
+        return intrinsic;
+      }
+    }
+    WorldProperty local = localProperty(holder, propertyName).orElse(null);
+    if (local != null && !local.clear()) {
+      return Optional.of(local.value());
+    }
+    for (long parentId : holder.parents()) {
+      Optional<MooValue> inherited = readPropertyFor(parentId, propertyName);
+      if (inherited.isPresent()) {
+        return inherited;
+      }
+    }
+    return Optional.empty();
+  }
+
+  /** A value the server keeps on the holder itself, by its lower-case name. */
+  private static Optional<MooValue> readIntrinsic(PropertyHolder holder, String normalized) {
     if (normalized.equals("name")) {
       return Optional.of(StringValue.of(holder.name()));
     }
     if (holder instanceof WorldObject object) {
-      Optional<MooValue> intrinsic =
+      return
           switch (normalized) {
             case "location" -> Optional.of(new ObjectValue(object.location()));
             case "last_move" -> Optional.of(object.lastMove());
@@ -715,19 +735,6 @@ public final class WorldTxn implements AutoCloseable {
                         (object.flags() & ObjectFlags.FLAG_ANONYMOUS) == 0 ? 0 : 1));
             default -> Optional.empty();
           };
-      if (intrinsic.isPresent()) {
-        return intrinsic;
-      }
-    }
-    WorldProperty local = localProperty(holder, propertyName).orElse(null);
-    if (local != null && !local.clear()) {
-      return Optional.of(local.value());
-    }
-    for (long parentId : holder.parents()) {
-      Optional<MooValue> inherited = readPropertyFor(parentId, propertyName);
-      if (inherited.isPresent()) {
-        return inherited;
-      }
     }
     return Optional.empty();
   }
