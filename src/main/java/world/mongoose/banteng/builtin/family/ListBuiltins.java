@@ -39,7 +39,7 @@ public final class ListBuiltins {
                 new CallShape(
                         List.of(ANY),
                         List.of(),
-                        Optional.empty()))).implementation(call -> length(call.arguments()));
+                        Optional.empty()))).ofArguments(ListBuiltins::length);
     }
 
     public static void registerListEdits(List<BuiltinSpec> entries) {

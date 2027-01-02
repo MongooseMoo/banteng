@@ -37,7 +37,7 @@ public final class MapBuiltins {
                         List.of(Set.of(ArgType.MAP)), List.of(), Optional.of(ANY)))).implementation(call -> mapValues(call.arguments()));
         registrar.builtin("maphaskey", List.of(
                 new CallShape(
-                        List.of(Set.of(ArgType.MAP), ANY), List.of(FLAG), Optional.empty()))).implementation(call -> mapHasKey(call.arguments()));
+                        List.of(Set.of(ArgType.MAP), ANY), List.of(FLAG), Optional.empty()))).ofArguments(MapBuiltins::mapHasKey);
         registrar.builtin("is_member", List.of(
                 new CallShape(List.of(ANY, ANY), List.of(FLAG), Optional.empty())))
                 .implementation(call -> isMember(call.arguments(), call.hosts().valueSemantics()));

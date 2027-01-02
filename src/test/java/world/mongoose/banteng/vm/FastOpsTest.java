@@ -32,6 +32,11 @@ final class FastOpsTest {
           + "~{E_TYPE, E_RANGE, E_VARNF, E_TYPE, E_RANGE}",
       "return {1.5 + 2.0, \"a\" + \"b\", 2.0 > 1.0, \"A\" == \"a\", #1 == #1, {1} == {1}};"
           + "~{3.5, \"ab\", 1, 1, 1, 1}",
+      "l = {3, 4}; return {length(l) + max(1, length(\"abc\"), 2), typeof(l) == LIST, toint(\"7\"),"
+          + " index(\"abc\", \"c\"), {@l, abs(-5)}};~{5, 1, 7, 3, {3, 4, 5}}",
+      "return {`length(1) ! ANY', `length() ! ANY', `length({}, 2) ! ANY', `abs(\"a\") ! ANY',"
+          + " `#-1.name ! ANY', `(1).(\"x\") ! ANY', length(@{{1}})};"
+          + "~{E_TYPE, E_ARGS, E_ARGS, E_TYPE, E_INVIND, E_TYPE, 1}",
   })
   void goesOnFromWhereverItStops(String source, String expected) {
     BytecodeProgram program = new MooCompiler().compile(source);

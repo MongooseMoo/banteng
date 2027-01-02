@@ -5,6 +5,7 @@ import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.bytecode.BytecodeProgram.Instruction;
 import world.mongoose.banteng.bytecode.BytecodeProgram.Step;
+import world.mongoose.banteng.builtin.BuiltinCatalog;
 import world.mongoose.banteng.builtin.ValueLimits;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.IntegerValue;
@@ -15,6 +16,7 @@ import world.mongoose.banteng.vm.VmState.Frame;
 import world.mongoose.banteng.vm.VmState.IndexContext;
 import world.mongoose.banteng.vm.VmState.LoopCursor;
 import world.mongoose.banteng.vm.VmState.RangeCursor;
+import world.mongoose.banteng.world.WorldTxn;
 
 /**
  * Runs the commonest instructions in their commonest cases without leaving one small loop.
@@ -36,7 +38,10 @@ final class FastOps {
    * Every value written to the stack costs a type check and the collector's bookkeeping, far more
    * than the instruction itself.
    */
-  static void run(Frame frame, TaskBudget budget, ValueSemantics semantics) {
+  static void run(
+      Frame frame, VmState state, WorldTxn world, BuiltinCatalog builtins,
+      ValueSemantics semantics) {
+    TaskBudget budget = state.budget();
     List<Instruction> code = frame.program.instructions();
     OperandStack stack = frame.operandStack;
     MooValue[] locals = frame.locals;
@@ -134,6 +139,27 @@ final class FastOps {
             held = list.elements().get((int) index.value() - 1);
           } else {
             after = -1;
+          }
+        }
+        case Step.CALL -> {
+          if (held == null) held = stack.pop();
+          MooValue value = held instanceof ListValue arguments
+              ? builtins.valueOfArguments(instruction, arguments.elements()) : null;
+          if (value == null) {
+            after = -1;
+          } else {
+            held = value;
+          }
+        }
+        case Step.GET_PROPERTY -> {
+          if (held == null) held = stack.pop();
+          if (under == null) under = stack.pop();
+          MooValue value = PropertyOps.plainValue(under, held, state, world);
+          if (value == null) {
+            after = -1;
+          } else {
+            held = value;
+            under = null;
           }
         }
         case Step.JUMP -> after = instruction.intOperand();

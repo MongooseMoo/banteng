@@ -199,7 +199,7 @@ public final class MooVm {
     state.ensureRoot(program);
     while (state.outcome() == VmState.Outcome.RUNNING) {
       Frame frame = state.currentFrame();
-      FastOps.run(frame, state.budget(), valueSemantics);
+      FastOps.run(frame, state, world, builtins, valueSemantics);
       if (frame.instructionPointer >= frame.program.instructions().size()) {
         LoopOps.routeReturn(state, new IntegerValue(0), world);
         continue;

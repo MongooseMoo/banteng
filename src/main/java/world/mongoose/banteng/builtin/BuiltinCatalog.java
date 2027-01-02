@@ -15,6 +15,7 @@ import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.bytecode.BytecodeProgram;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.Function;
 import world.mongoose.banteng.builtin.family.ConversionBuiltins;
 import world.mongoose.banteng.builtin.family.ConnectionBuiltins;
 
@@ -187,6 +188,21 @@ public final class BuiltinCatalog {
       call.setLink(new Link(this, found));
     }
     return found;
+  }
+
+  /**
+   * What a CALL instruction's builtin gives when that takes only a look at its arguments, else null:
+   * {@link #invoke} then does the call whole, every refusal and error included.
+   */
+  public @Nullable MooValue valueOfArguments(
+      BytecodeProgram.Instruction call, List<MooValue> arguments) {
+    BuiltinSpec spec = spec(call);
+    if (spec == null) return null;
+    Function<List<MooValue>, BuiltinResult> function = spec.ofArguments();
+    if (function == null || !accepts(spec, arguments)) return null;
+    Set<String> guarded = serverOptions.protectedFunctions();
+    if (!guarded.isEmpty() && guarded.contains(spec.name())) return null;
+    return function.apply(arguments) instanceof BuiltinResult.Value value ? value.value() : null;
   }
 
   /** Validates and invokes one exact manifest entry. */

@@ -34,9 +34,9 @@ public final class MathBuiltins {
 
     public static void register(List<BuiltinSpec> entries) {
         BuiltinRegistrar registrar = new BuiltinRegistrar(entries);
-        registrar.builtin("min", List.of(new CallShape(List.of(NUMBER), List.of(), Optional.of(ANY)))).implementation(call -> minimum(call.arguments()));
-        registrar.builtin("max", List.of(new CallShape(List.of(NUMBER), List.of(), Optional.of(ANY)))).implementation(call -> maximum(call.arguments()));
-        registrar.builtin("abs", List.of(new CallShape(List.of(NUMBER), List.of(), Optional.empty()))).implementation(call -> absoluteValue(call.arguments()));
+        registrar.builtin("min", List.of(new CallShape(List.of(NUMBER), List.of(), Optional.of(ANY)))).ofArguments(MathBuiltins::minimum);
+        registrar.builtin("max", List.of(new CallShape(List.of(NUMBER), List.of(), Optional.of(ANY)))).ofArguments(MathBuiltins::maximum);
+        registrar.builtin("abs", List.of(new CallShape(List.of(NUMBER), List.of(), Optional.empty()))).ofArguments(MathBuiltins::absoluteValue);
         registrar.builtin("acos", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::acos));
         registrar.builtin("acosh", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::acosh));
         registrar.builtin("asin", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::asin));
@@ -69,7 +69,7 @@ public final class MathBuiltins {
                 new CallShape(
                         List.of(Set.of(ArgType.FLOAT), INTEGER),
                         List.of(ANY),
-                        Optional.empty()))).implementation(call -> floatstr(call.arguments()));
+                        Optional.empty()))).ofArguments(MathBuiltins::floatstr);
         registrar.builtin("floor", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::floor));
         registrar.builtin("log", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::log));
         registrar.builtin("log10", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::log10));
@@ -78,13 +78,13 @@ public final class MathBuiltins {
                         List.of(Set.of(ArgType.LIST), Set.of(ArgType.LIST)),
                         List.of(),
                         Optional.empty()))).implementation(call -> relativeHeading(call.arguments()));
-        registrar.builtin("round", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(call -> round(call.arguments()));
+        registrar.builtin("round", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).ofArguments(MathBuiltins::round);
         registrar.builtin("sin", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::sin));
         registrar.builtin("sinh", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::sinh));
         registrar.builtin("sqrt", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(MathBuiltins::sqrt));
         registrar.builtin("tan", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::tan));
         registrar.builtin("tanh", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(unaryFloatBuiltin(Math::tanh));
-        registrar.builtin("trunc", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).implementation(call -> trunc(call.arguments()));
+        registrar.builtin("trunc", List.of(new CallShape(List.of(Set.of(ArgType.FLOAT)), List.of(), Optional.empty()))).ofArguments(MathBuiltins::trunc);
     }
 
     private static BuiltinResult minimum(List<MooValue> arguments) {

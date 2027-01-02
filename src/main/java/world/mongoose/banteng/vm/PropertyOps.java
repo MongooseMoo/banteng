@@ -1,6 +1,7 @@
 package world.mongoose.banteng.vm;
 
 import java.util.Locale;
+import org.jspecify.annotations.Nullable;
 import world.mongoose.banteng.builtin.BuiltinCatalog;
 import world.mongoose.banteng.value.MooValue;
 import world.mongoose.banteng.value.MooValue.AnonymousObjectValue;
@@ -43,6 +44,26 @@ final class PropertyOps {
     MooValue.Type incorrect = name instanceof StringValue ? receiver.type() : name.type();
     ErrorOps.typeMismatch(state, incorrect, world,
         incorrect == MooValue.Type.STRING ? MooValue.Type.OBJECT : MooValue.Type.STRING);
+  }
+
+  /**
+   * The value of a property that someone added to an object and the running verb may read, or null
+   * if reading it takes {@link #getProperty}: a built-in name, another kind of receiver, or an error.
+   */
+  static @Nullable MooValue plainValue(
+      MooValue receiver, MooValue name, VmState state, WorldTxn world) {
+    if (!(name instanceof StringValue propertyName) || !(receiver instanceof ObjectValue object)
+        || world.object(object.value()).isEmpty()) {
+      return null;
+    }
+    String nameText = propertyName.text();
+    WorldProperty property = world.property(object.value(), nameText).orElse(null);
+    if (property == null || WorldProperty.isReservedName(nameText)
+        || !Access.canRead(world, state.programmer(), property.owner(), property.perms())) {
+      return null;
+    }
+    return property.clear() ? world.readObjectProperty(object.value(), nameText).orElse(null)
+        : property.value();
   }
 
   static void getProperty(
