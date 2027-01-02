@@ -42,6 +42,8 @@ final class WorldPropertiesTest {
       assertEquals(rebuilt.definedNames(), after.definedNames());
       assertEquals(rebuilt.definitionCount(), after.definitionCount());
       assertEquals(rebuilt.unclearedBytesWithoutWaifs(), after.unclearedBytesWithoutWaifs());
+      assertTrue(after.sharesLayout(before));
+      assertFalse(rebuilt.sharesLayout(before));
       MooValue waif = new WaifValue(new ObjectValue(2), new ObjectValue(1));
       WorldProperties holding = after.withValue(0, waif);
       assertEquals(List.of(holding.get(0)), holding.collectibleProperties());
@@ -49,5 +51,13 @@ final class WorldPropertiesTest {
       assertTrue(after.hasOwner(3));
       assertFalse(after.hasOwner(4));
     }
+  }
+
+  @Test
+  void aNewDefaultForWaifsIsANewLayout() {
+    WorldProperties before = WorldProperties.copyOf(
+        List.of(slot(":kind", new IntegerValue(1), true), slot("size", new IntegerValue(2), true)));
+    assertTrue(before.withValue(1, new IntegerValue(3)).sharesLayout(before));
+    assertFalse(before.withValue(0, new IntegerValue(3)).sharesLayout(before));
   }
 }

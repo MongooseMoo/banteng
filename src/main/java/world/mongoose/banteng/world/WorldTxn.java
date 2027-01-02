@@ -1906,7 +1906,31 @@ public final class WorldTxn implements AutoCloseable {
     } else {
       recordWrites.add(replacement.id());
     }
+    keepReads(replacement, working.objects(), next.objects());
     working = next;
+  }
+
+  /** Carries what was remembered of the objects over to a revision with one of them replaced. */
+  @SuppressWarnings("ReferenceEquality") // what was remembered is for one revision of the objects
+  private void keepReads(
+      WorldObject replacement, Map<Long, WorldObject> from, Map<Long, WorldObject> to) {
+    WorldObject before = from.get(replacement.id());
+    if (before == null) {
+      return;
+    }
+    if (recentlyReadIn == from) {
+      int slot = (int) replacement.id() & (recentlyRead.length - 1);
+      Optional<WorldObject> recent = recentlyRead[slot];
+      if (recent != null && recent.orElseThrow().id() == replacement.id()) {
+        recentlyRead[slot] = Optional.of(replacement);
+      }
+      recentlyReadIn = to;
+    }
+    if (waifPropdefsObjects == from && before.parents().equals(replacement.parents())
+        && ((WorldProperties) before.properties())
+            .sharesLayout((WorldProperties) replacement.properties())) {
+      waifPropdefsObjects = to;
+    }
   }
 
   private void replacePropertyHolder(Object identity, PropertyHolder replacement) {

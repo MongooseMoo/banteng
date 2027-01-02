@@ -16,6 +16,8 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
   private final List<WorldProperty> properties;
   private final List<WorldProperty> collectibleProperties;
   private final int definitionCount;
+  /** One for all the bodies that came from each other by changing values, except WAIF defaults. */
+  private final Object layout;
   // The first slot of each folded name; bodies that differ only in values share it.
   private volatile @Nullable Map<String, Integer> slotsByName;
   private volatile @Nullable ListValue definedNames;
@@ -30,6 +32,7 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
       if (property.defined() && definitions == index) definitions++;
     }
     definitionCount = definitions;
+    layout = new Object();
     collectibleProperties = collectible(this.properties);
   }
 
@@ -52,6 +55,7 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
     slots[slot] = changed;
     properties = List.of(slots);
     definitionCount = before.definitionCount;
+    layout = WaifPropdefs.isWaifPropertyName(changed.name()) ? new Object() : before.layout;
     slotsByName = before.slotsByName;
     definedNames = before.definedNames;
     if (old.owner() == changed.owner()) owners = before.owners;
@@ -117,6 +121,12 @@ final class WorldProperties extends AbstractList<WorldProperty> implements Rando
   @Nullable WorldProperty findByName(String name) {
     int slot = slotOf(name);
     return slot < 0 ? null : properties.get(slot);
+  }
+
+  /** Whether the two are known to have the same slots and the same defaults for WAIFs. */
+  @SuppressWarnings("ReferenceEquality") // the layout is a mark, not a value
+  boolean sharesLayout(WorldProperties other) {
+    return layout == other.layout;
   }
 
   /** The position of the first slot of a name, or -1. */
