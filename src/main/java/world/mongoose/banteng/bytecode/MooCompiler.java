@@ -286,7 +286,12 @@ public final class MooCompiler {
     List<String> spellings = new ArrayList<>(variables.spellings());
     collectTemporaryNames(instructions, forkVectors, names);
     spellings.addAll(names.subList(spellings.size(), names.size()));
-    return slotProgram(new BytecodeProgram(instructions, forkVectors, unparse(program)), names, spellings);
+    Map<String, Integer> slots = HashMap.newHashMap(names.size());
+    for (int slot = 0; slot < names.size(); slot++) {
+      slots.putIfAbsent(names.get(slot), slot);
+    }
+    return slotProgram(
+        new BytecodeProgram(instructions, forkVectors, unparse(program)), slots, names, spellings);
   }
 
   /** Toast unparse.cc prints a variable from the program's name table, so with its first spelling. */
@@ -305,30 +310,41 @@ public final class MooCompiler {
     for (BytecodeProgram fork : forks) collectTemporaryNames(fork.instructions(), fork.forkVectors(), names);
   }
 
-  private static BytecodeProgram slotProgram(BytecodeProgram program, List<String> names,
-      List<String> spellings) {
-    List<Instruction> code = new ArrayList<>();
+  private static int slot(Map<String, Integer> slots, String name) {
+    return slots.getOrDefault(name.toLowerCase(java.util.Locale.ROOT), -1);
+  }
+
+  private static BytecodeProgram slotProgram(BytecodeProgram program, Map<String, Integer> slots,
+      List<String> names, List<String> spellings) {
+    List<Instruction> code = new ArrayList<>(program.instructions().size());
     for (Instruction instruction : program.instructions()) {
       Opcode opcode = instruction.opcode();
       boolean local = opcode == Opcode.LOAD_LOCAL || opcode == Opcode.STORE_LOCAL;
+      boolean assigns = opcode == Opcode.SCATTER || opcode == Opcode.ITERATE
+          || opcode == Opcode.ITERATE_RANGE;
+      if (!local && !assigns && instruction.handler().isEmpty()) {
+        // It names no variable.
+        code.add(instruction);
+        continue;
+      }
       List<Integer> destinations = new ArrayList<>();
       if (opcode == Opcode.SCATTER) {
         for (var binding : instruction.scatterBindings()) {
-          destinations.add(names.indexOf(binding.name().toLowerCase(java.util.Locale.ROOT)));
+          destinations.add(slot(slots, binding.name()));
         }
-      } else if (opcode == Opcode.ITERATE || opcode == Opcode.ITERATE_RANGE) {
+      } else if (assigns) {
         for (String encoded : instruction.text().orElseThrow().split(",", -1)) {
-          String name = encoded.replaceFirst("^[@?$]", "");
-          destinations.add(names.indexOf(name.toLowerCase(java.util.Locale.ROOT)));
+          boolean marked = !encoded.isEmpty() && "@?$".indexOf(encoded.charAt(0)) >= 0;
+          destinations.add(slot(slots, marked ? encoded.substring(1) : encoded));
         }
       }
       Optional<HandlerSpec> handler = instruction.handler().map(spec -> new HandlerSpec(
           spec.catchTarget(), spec.catchVariable(), spec.catchesAny(), spec.caughtErrors(),
           spec.structuredCatchBinding(), spec.finallyTarget(), spec.endTarget(),
-          spec.catchVariable().map(names::indexOf).orElse(-1), spec.dynamicErrors(),
+          spec.catchVariable().map(name -> slots.getOrDefault(name, -1)).orElse(-1),
+          spec.dynamicErrors(),
           spec.start()));
-      int slot = local ? names.indexOf(instruction.text().orElseThrow()
-          .toLowerCase(java.util.Locale.ROOT)) : -1;
+      int slot = local ? slot(slots, instruction.text().orElseThrow()) : -1;
       code.add(new Instruction(opcode,
           local ? java.util.OptionalLong.of(slot) : instruction.operand(),
           opcode == Opcode.LOAD_LOCAL ? Optional.of(spellings.get(slot))
@@ -338,52 +354,52 @@ public final class MooCompiler {
     }
     clearLastReads(code);
     return new BytecodeProgram(code, program.forkVectors().stream()
-        .map(fork -> slotProgram(fork, names, spellings)).toList(), program.source(), names, spellings);
+        .map(fork -> slotProgram(fork, slots, names, spellings)).toList(), program.source(), names, spellings);
   }
 
   /** Toast's reverse basic-block pass: only definite replacement/end makes a read clearable. */
   private static void clearLastReads(List<Instruction> code) {
-    java.util.SortedSet<Integer> boundaries = new java.util.TreeSet<>();
+    java.util.BitSet boundaries = new java.util.BitSet(code.size() + 1);
     java.util.BitSet insideHandler = new java.util.BitSet(code.size());
     int protectedUntil = 0;
-    boundaries.add(0);
-    boundaries.add(code.size());
+    boundaries.set(0);
+    boundaries.set(code.size());
     for (int index = 0; index < code.size(); index++) {
       if (index < protectedUntil) insideHandler.set(index);
       Instruction instruction = code.get(index);
       switch (instruction.opcode()) {
         case JUMP, JUMP_IF_FALSE, JUMP_IF_TRUE, ITERATE, ITERATE_RANGE -> {
-          boundaries.add(index + 1);
-          boundaries.add(Math.toIntExact(instruction.operand().orElseThrow()));
+          boundaries.set(index + 1);
+          boundaries.set(Math.toIntExact(instruction.operand().orElseThrow()));
         }
         case ENTER_HANDLER -> {
-          boundaries.add(index); boundaries.add(index + 1);
+          boundaries.set(index); boundaries.set(index + 1);
           HandlerSpec handler = instruction.handler().orElseThrow();
           int protectedEnd =
               handler.finallyTarget() >= 0 ? handler.finallyTarget() : handler.endTarget();
           if (handler.catchTarget() >= 0) protectedEnd = Math.min(protectedEnd, handler.catchTarget());
           protectedUntil = Math.max(protectedUntil, protectedEnd);
-          if (handler.catchTarget() >= 0) boundaries.add(handler.catchTarget());
-          if (handler.finallyTarget() >= 0) boundaries.add(handler.finallyTarget());
-          boundaries.add(handler.endTarget());
+          if (handler.catchTarget() >= 0) boundaries.set(handler.catchTarget());
+          if (handler.finallyTarget() >= 0) boundaries.set(handler.finallyTarget());
+          boundaries.set(handler.endTarget());
         }
         case SCATTER -> {
-          boundaries.add(index);
-          boundaries.add(Math.toIntExact(instruction.operand().orElseThrow()));
+          boundaries.set(index);
+          boundaries.set(Math.toIntExact(instruction.operand().orElseThrow()));
           for (var binding : instruction.scatterBindings()) {
-            if (binding.defaultTarget() >= 0) boundaries.add(binding.defaultTarget());
+            if (binding.defaultTarget() >= 0) boundaries.set(binding.defaultTarget());
           }
         }
         case FORK, LEAVE_HANDLER, END_FINALLY, LEAVE_LOOP -> {
-          boundaries.add(index); boundaries.add(index + 1);
+          boundaries.set(index); boundaries.set(index + 1);
         }
         default -> {}
       }
     }
-    List<Integer> blocks = new ArrayList<>(boundaries);
-    for (int block = 1; block < blocks.size(); block++) {
+    int[] blocks = boundaries.stream().toArray();
+    for (int block = 1; block < blocks.length; block++) {
       java.util.BitSet unused = new java.util.BitSet();
-      for (int index = blocks.get(block) - 1; index >= blocks.get(block - 1); index--) {
+      for (int index = blocks[block] - 1; index >= blocks[block - 1]; index--) {
         Instruction instruction = code.get(index);
         int slot = switch (instruction.opcode()) {
           case LOAD_LOCAL, STORE_LOCAL ->
