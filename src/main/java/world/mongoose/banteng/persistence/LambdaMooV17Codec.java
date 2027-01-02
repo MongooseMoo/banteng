@@ -1017,7 +1017,7 @@ public final class LambdaMooV17Codec implements DbCodec {
     List<Long> children = readObjectLinks(input, context, field + " children", false);
 
     int verbCount = readCount(input, field + " verb count");
-    List<RawVerb> verbs = verbCount == 0 ? List.of() : new ArrayList<>(verbCount);
+    List<RawVerb> verbs = verbCount == 0 ? List.of() : new ArrayList<>(DbScanner.capacity(verbCount));
     for (int index = 0; index < verbCount; index++) {
       verbs.add(
           new RawVerb(
@@ -1028,13 +1028,13 @@ public final class LambdaMooV17Codec implements DbCodec {
     }
 
     int propertyNameCount = readCount(input, field + " property-name count");
-    List<String> propertyNames = propertyNameCount == 0 ? List.of() : new ArrayList<>(propertyNameCount);
+    List<String> propertyNames = propertyNameCount == 0 ? List.of() : new ArrayList<>(DbScanner.capacity(propertyNameCount));
     for (int index = 0; index < propertyNameCount; index++) {
       propertyNames.add(DbScanner.readPropertyName(input));
     }
     int propertyValueCount = readCount(input, field + " property-value count");
     List<RawPropertySlot> propertySlots =
-        propertyValueCount == 0 ? List.of() : new ArrayList<>(propertyValueCount);
+        propertyValueCount == 0 ? List.of() : new ArrayList<>(DbScanner.capacity(propertyValueCount));
     for (int index = 0; index < propertyValueCount; index++) {
       try {
         int tag = readInt(input, "property value tag");
@@ -1539,7 +1539,7 @@ public final class LambdaMooV17Codec implements DbCodec {
     }
     int count = readCount(input, "list count");
     if (count == 0) return List.of();
-    List<Long> result = new ArrayList<>(count);
+    List<Long> result = new ArrayList<>(DbScanner.capacity(count));
     boolean invalidElement = false;
     for (int index = 0; index < count; index++) {
       int elementTag;

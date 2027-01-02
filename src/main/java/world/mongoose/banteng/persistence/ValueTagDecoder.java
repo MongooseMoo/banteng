@@ -60,7 +60,7 @@ final class ValueTagDecoder {
       }
       case LIST -> {
         int count = readCount(input, "list count");
-        List<MooValue> values = new ArrayList<>(count);
+        List<MooValue> values = new ArrayList<>(DbScanner.capacity(count));
         for (int index = 0; index < count; index++) {
           values.add(nestedValueDecoder.read(input, index));
         }

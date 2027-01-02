@@ -149,6 +149,11 @@ final class DbScanner implements Closeable {
     return count(readInt(input, field), field);
   }
 
+  /** How many elements to make room for at first: a count is only what the file says. */
+  static int capacity(int count) {
+    return Math.min(count, 1 << 16);
+  }
+
   static int parseCount(String text, String field) throws IOException {
     return count(parseInt(text, field), field);
   }
