@@ -1,6 +1,7 @@
 package world.mongoose.banteng.vm;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -15,21 +16,23 @@ import world.mongoose.banteng.world.WorldTxn;
 
 /** List and map construction operations. */
 final class ListOps {
+  private static final ListValue EMPTY_LIST = new ListValue(List.of());
+
   private ListOps() {}
 
   static void buildList(Frame frame, int count) {
-    List<MooValue> elements = new ArrayList<>(count);
-    for (int index = 0; index < count; index++) {
-      elements.add(frame.operandStack.pop());
+    MooValue[] elements = new MooValue[count];
+    for (int index = count - 1; index >= 0; index--) {
+      elements[index] = frame.operandStack.pop();
     }
-    frame.operandStack.push(new ListValue(elements.reversed()));
+    frame.operandStack.push(new ListValue(Arrays.asList(elements)));
     frame.instructionPointer++;
   }
 
   static void appendList(Frame frame, VmState state, WorldTxn world, boolean first) {
     MooValue value = frame.operandStack.pop();
     if (first) {
-      frame.operandStack.push(new ListValue(List.of(value)));
+      frame.operandStack.push(EMPTY_LIST.append(value));
       frame.instructionPointer++;
       return;
     }
